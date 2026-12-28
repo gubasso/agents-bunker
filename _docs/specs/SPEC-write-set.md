@@ -117,7 +117,7 @@ The jail MUST show `.git/hooks` and `.git/config` of each main checkout in the w
 
 No change of a parent folder gets around this, by `jail:read-only-inside-writable`.
 
-The user documentation lists three limits. A linked worktree has no such protection, because git could then not remove it. When a program of the host replaces `.git/config`, the new file is writable until the session ends. A command can create `.git/commondir`, which sends git to the hooks of another folder.
+The user documentation says that this protection stops a direct change only, and that a git hook on the host is not safe from an agent. It lists three limits. A linked worktree has no such protection, because git could then not remove it. When a program of the host replaces `.git/config`, the new file is writable until the session ends. A command can create `.git/commondir`, which sends git to the hooks of another folder.
 
 #### Scenario: A planted hook
 
