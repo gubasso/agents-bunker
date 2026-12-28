@@ -1,0 +1,16 @@
+# The commit stage: the unit and property tests in src/.
+[profile.pre-commit]
+default-filter = "kind(bin)"
+fail-fast = true
+
+# The push stage: the tests in tests/ that need no systemd.
+[profile.pre-push]
+default-filter = "kind(test)"
+fail-fast = false
+
+# The virtual machine: only the tests that need systemd. No test needs it yet.
+# The change that adds the first one names it here, and takes it out of the
+# filter of the profile pre-push.
+[profile.vm]
+default-filter = "none()"
+fail-fast = false

@@ -1,0 +1,10 @@
+# The limits of the clippy lints. Cargo.toml sets the lint levels.
+cognitive-complexity-threshold = 25
+too-many-arguments-threshold = 7
+too-many-lines-threshold = 100
+type-complexity-threshold = 250
+
+# A test fails by a panic, so these lints judge only the program.
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-unwrap-in-tests = true

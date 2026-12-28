@@ -1,0 +1,23 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Nix and direnv
+/.direnv/
+/result
+/result-*
+
+# Secrets and environment files
+.env
+.env.*
+*.pem
+*.key
+
+# The cache of the link check, which lychee.toml configures
+/.lycheecache
+
+# Operating systems and editors
+.DS_Store
+*.swp
+.idea/
+.vscode/

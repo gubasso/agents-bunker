@@ -1,0 +1,26 @@
+# The editorconfig-checker hook holds the tree to this file. The hooks
+# end-of-file-fixer and trailing-whitespace own the final newline and the
+# trailing whitespace, and each formatter owns the indentation of its files.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.rs]
+indent_style = space
+indent_size = 4
+
+[*.{json,jsonc,json5,nix,toml,yaml,yml}]
+indent_style = space
+indent_size = 2
+
+[justfile]
+indent_style = space
+indent_size = 4
+
+# Two spaces at the end of a Markdown line are a hard line break.
+[*.md]
+trim_trailing_whitespace = false
