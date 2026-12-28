@@ -29,11 +29,19 @@ The program MUST read each secret from the source that the configuration names, 
 
 A command that asks for input, or that runs longer than 30 seconds, counts as failed.
 
+The gateway cannot see a new output of a command. It runs the command again after the service answers 401, and uses the new output for the next request.
+
 #### Scenario: A password manager
 
 - GIVEN `services.jira.token` is `{ command = "pass show jira" }`
 - WHEN an agent reads an issue of Jira
 - THEN the request passes with the output of that command as the token, without its last line break
+
+#### Scenario: A command gives a new token
+
+- GIVEN the source of a token is a `command`, its output changed, and the service refuses the old token with 401
+- WHEN a client sends two allowed requests, one after the other
+- THEN the answer to the first is 401, and the second passes with the new token
 
 Verify: `cargo nextest run --test acceptance -E 'test(=tokens::secret_has_a_source)'`
 

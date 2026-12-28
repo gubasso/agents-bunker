@@ -184,6 +184,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::refusal_has_the_
 
 When the credential of a service changes, the gateway MUST use the new one for the next request.
 
+A source with `command` follows `tokens:secret-has-a-source`.
+
 #### Scenario: A token is replaced during a session
 
 - GIVEN a session uses GitLab
