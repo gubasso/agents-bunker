@@ -263,7 +263,7 @@ repos:
 
   # --- The development environment ---
   - repo: https://github.com/gubasso/exobrain-tech
-    rev: v3.0.0
+    rev: v4.0.0
     hooks:
       - id: no-path-flake-reference
         groups: [lint, cheap]
