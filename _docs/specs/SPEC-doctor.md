@@ -33,7 +33,7 @@ The diagnosis: which conditions the program checks, how it reports them, and whi
 
 When the user runs `agents-bunker doctor`, the program MUST print each check with its id, its result, and, for a check that does not pass, the next step.
 
-A hard check that fails means that a session or a service does not work or is not protected. A soft check warns.
+A hard check that fails means that a session or a service does not work, loses a function, or is not protected. A soft check warns.
 
 #### Scenario: The gateway is stopped
 

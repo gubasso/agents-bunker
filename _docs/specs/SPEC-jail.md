@@ -211,7 +211,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::read_only_inside_wr
 
 Where a list names an environment variable in place of a path, the jail MUST use the folder that the variable holds when the session starts.
 
-A variable that is unset adds nothing. Where the value is a relative path or holds a `..` part, the start stops with exit code 78 and names the variable.
+A variable that is unset or empty adds nothing. Where the value is a relative path or holds a `..` part, the start stops with exit code 78 and names the variable, also when the folder does not exist.
 
 #### Scenario: A caller picks the state folder
 
