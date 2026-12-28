@@ -79,6 +79,12 @@ While a command runs in the jail, the jail MUST show each configuration and cata
 - WHEN an agent writes to the link, to the file behind it, or to the catalog folder of the user
 - THEN each write fails, and the gateway still refuses the push
 
+#### Scenario: An agent renames the folder of the file
+
+- GIVEN `config.toml` is a link to `conf/config.toml` in a repository that the session can write
+- WHEN an agent renames `conf`, and then writes a new `conf/config.toml`
+- THEN the rename fails, the write fails, and the next session uses the same configuration
+
 Verify: `cargo nextest run --test acceptance -E 'test(=config::configuration_is_read_only_in_the_jail)'`
 
 ### `config:most-specific-level-wins` — The most specific level wins

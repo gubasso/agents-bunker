@@ -45,9 +45,9 @@ An agent can change the files that lead from one of these to another. A git fold
 
 A folder of `jail.projects` itself never counts, and neither does a worktree that holds the main checkout.
 
-Where the `.git` of the start folder leads to a place outside its checkout that does not name it back, that place is not in the write set. The session starts, and stderr names the file and the place. The user documentation says that `git worktree repair` corrects a worktree that the user moved, and that the user first makes sure that the place is the right repository.
+Where the `.git` of the start folder leads to a place outside its checkout that does not name it back, that place is not in the write set, unless a pattern opens it. The session starts, and stderr names the file and the place. The user documentation says that `git worktree repair` corrects a worktree that the user moved, and that the user first makes sure that the place is the right repository.
 
-The user documentation lists two limits. An agent can make a folder above the project a repository, or replace the project with a link to a neighbor. The next session there can then write in that folder.
+The user documentation lists two limits. An agent can make a folder above the project a repository, or a worktree of a repository that has no main checkout in it. An agent can also replace the project with a link to a neighbor. The next session there can then write in that folder.
 
 #### Scenario: A start in a linked worktree
 
@@ -123,7 +123,7 @@ Where `jail.write_projects` holds patterns, the write set MUST hold each path th
 
 A later pattern that starts with `!` removes its matches, and everything under them, from the matches of the earlier patterns.
 
-A wildcard follows no symbolic link and matches none.
+A path with a symbolic link below a projects folder matches no pattern, with or without a wildcard.
 
 #### Scenario: Every workspace except one group
 
@@ -167,9 +167,9 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::bad_pattern_st
 
 The jail MUST show `.git/hooks` and `.git/config` of each main checkout in the write set read-only, and create `.git/hooks` when it is missing.
 
-Where a part of such a path is a symbolic link, the jail does not protect it, and `jail:read-only-inside-writable` states the rest.
+Where a part of such a path is a symbolic link, the jail does not protect it, because a command can replace the link. The session starts, and stderr names the path. The jail follows no link there, creates nothing, and shows no new file for the path.
 
-The user documentation says that this protection stops a direct change only, and that a git hook on the host is not safe from an agent. It lists four limits. A command can rename `.git` or a folder above it, and create a new one. A linked worktree has no such protection, because git could then not remove it. When a program of the host replaces `.git/config`, the new file is writable until the session ends. A command can create `.git/commondir`, which sends git to the hooks of another folder.
+The user documentation says that this protection stops a direct change only, and that a git hook on the host is not safe from an agent. It lists five limits. A command can replace a symbolic link in the path. A command can rename `.git` or a folder above it, and create a new one. A linked worktree has no such protection, because git could then not remove it. When a program of the host replaces `.git/config`, the new file is writable until the session ends. A command can create `.git/commondir`, which sends git to the hooks of another folder.
 
 #### Scenario: A planted hook
 
@@ -189,7 +189,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::git_hooks_stay
 
 Where the agent file in use or the configuration lists a file under `protected_project_files`, the jail MUST show each existing file of that name in each main checkout of the write set read-only.
 
-Where a part of such a path is a symbolic link, the jail does not protect it, and `jail:read-only-inside-writable` states the rest.
+A symbolic link in such a path has the same result as in `write-set:git-hooks-stay-protected`.
 
 A listed file that is missing when the session starts is not protected, and the program does not create it, so the project gets no new file. A command can also rename the folder of the file and create a new one. The user documentation lists both limits.
 

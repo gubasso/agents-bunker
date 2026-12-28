@@ -166,9 +166,11 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::links_stay_links)'`
 
 Where the configuration lists a folder under `jail.protected`, the jail MUST show it read-only inside its writable parent, and create it when it is missing.
 
-Where a path inside a writable folder of the host is in `jail.protected`, masked, or hidden, no command in the jail can rename or remove a folder that leads to it from that writable folder. A new entry can then never take the place of the path. A rename out of such a folder or into it fails, as between two file systems. In the private home folder, such a rename changes nothing on the host and can pass.
+Where a path that the configuration or a catalog file names is inside a writable folder of the host, and it is read-only, masked, or hidden, no command in the jail can rename or remove a folder that leads to it from that writable folder. The same holds for a configuration or catalog file and for the file behind its link. A new entry can then never take the place of the path. A rename out of such a folder or into it fails, as between two file systems. In the private home folder, such a rename changes nothing on the host and can pass.
 
-Where a part of such a path inside the writable folder is a symbolic link, the jail still hides a masked or hidden path and its target. It does not protect a path of `jail.protected` there, because a command can replace the link. It then follows no link, creates nothing, shows no new file for the path, and names the path on stderr. The user documentation lists that limit.
+Where a part of such a path inside the writable folder is a symbolic link, the start stops with exit code 78 and names the path, because a command can point the link to another place. The same holds for a path that is writable itself.
+
+The files of a project follow `write-set:git-hooks-stay-protected` and `write-set:protected-files-join-the-guard` in place of this rule.
 
 #### Scenario: A run folder inside a state folder
 
@@ -182,11 +184,11 @@ Where a part of such a path inside the writable folder is a symbolic link, the j
 - WHEN a command renames `~/.local/state/foo/a`, and then writes to `~/.local/state/foo/a/run`
 - THEN the rename fails, and the write fails
 
-#### Scenario: A protected path that is a link
+#### Scenario: A listed path that is a link
 
-- GIVEN `~/.local/state/foo` is writable, and an agent replaced the protected `~/.local/state/foo/run` with a symbolic link to `~/private`, which no list opens
-- WHEN the next session starts, and a command reads a file in `~/.local/state/foo/run`
-- THEN the session starts, stderr names the protected path, and the read fails
+- GIVEN `~/.local/state/foo` is writable, a list names `~/.local/state/foo/run` as protected, read-only, masked, or hidden, and an agent replaced it with a symbolic link to `~/private`
+- WHEN the user runs `agents-bunker run -- true`
+- THEN the exit code is 78, and stderr names `~/.local/state/foo/run`
 
 Verify: `cargo nextest run --test acceptance -E 'test(=jail::read_only_inside_writable)'`
 
