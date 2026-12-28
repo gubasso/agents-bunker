@@ -166,11 +166,19 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::links_stay_links)'`
 
 Where the configuration lists a folder under `jail.protected`, the jail MUST show it read-only inside its writable parent, and create it when it is missing.
 
+Where a path inside a writable folder is read-only, masked, or hidden, no command in the jail can rename or remove a folder that leads to it from that writable folder. A new entry can then never take the place of the path. A rename out of such a folder or into it fails, as between two file systems.
+
 #### Scenario: A run folder inside a state folder
 
 - GIVEN `~/.local/state/foo` is writable and `~/.local/state/foo/run` is protected and missing
 - WHEN a session starts, and a command writes to both
 - THEN the write to the parent passes, and the write to `run` fails
+
+#### Scenario: A renamed parent folder
+
+- GIVEN `~/.local/state/foo` is writable, and `~/.local/state/foo/a/run` is protected
+- WHEN a command renames `~/.local/state/foo/a`, and then writes to `~/.local/state/foo/a/run`
+- THEN the rename fails, and the write fails
 
 Verify: `cargo nextest run --test acceptance -E 'test(=jail::read_only_inside_writable)'`
 

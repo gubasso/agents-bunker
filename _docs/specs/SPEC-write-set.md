@@ -113,9 +113,11 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::bad_pattern_st
 
 ### `write-set:git-hooks-stay-protected` — The git hooks and configuration stay protected
 
-The jail MUST show the existing `.git/hooks` and `.git/config` of each main checkout in the write set read-only.
+The jail MUST show `.git/hooks` and `.git/config` of each main checkout in the write set read-only, and create `.git/hooks` when it is missing.
 
-A linked worktree has no such protection, because git could then not remove it. The user documentation lists that limit.
+No change of a parent folder gets around this, by `jail:read-only-inside-writable`.
+
+The user documentation lists three limits. A linked worktree has no such protection, because git could then not remove it. When a program of the host replaces `.git/config`, the new file is writable until the session ends. A command can create `.git/commondir`, which sends git to the hooks of another folder.
 
 #### Scenario: A planted hook
 
@@ -123,17 +125,45 @@ A linked worktree has no such protection, because git could then not remove it. 
 - WHEN a command writes `.git/hooks/pre-commit` there
 - THEN the write fails, and a commit still passes
 
+#### Scenario: A renamed git folder
+
+- GIVEN `~/Projects/a.ws` is writable and holds the repository `sub/a`
+- WHEN a command renames `sub/a/.git`, then `sub/a`, and then `sub`
+- THEN each rename fails, and a commit still passes
+
+#### Scenario: A repository with no hooks folder
+
+- GIVEN a repository has no `.git/hooks`
+- WHEN a session starts there, and a command writes `.git/hooks/pre-commit`
+- THEN the write fails
+
 Verify: `cargo nextest run --test acceptance -E 'test(=write_set::git_hooks_stay_protected)'`
 
 ### `write-set:protected-files-join-the-guard` — More project files can be protected
 
 Where the agent file in use or the configuration lists a file under `protected_project_files`, the jail MUST show each existing file of that name in each main checkout of the write set read-only.
 
+No change of a parent folder gets around this, by `jail:read-only-inside-writable`.
+
+A listed file that is missing when the session starts is not protected, and the program does not create it, so the project gets no new file. The user documentation lists that limit.
+
 #### Scenario: Protect the environment file
 
 - GIVEN the user adds `.envrc` to the list
 - WHEN a command in the session changes `.envrc` of the project
 - THEN the write fails
+
+#### Scenario: A renamed settings folder
+
+- GIVEN the list holds `.tool/settings.json`, and the project has that file
+- WHEN a command renames `.tool`, and then writes `.tool/settings.json`
+- THEN the rename fails, and the write fails
+
+#### Scenario: A listed file that is missing
+
+- GIVEN the list holds `.tool/settings.json`, and the project has no `.tool`
+- WHEN a session starts
+- THEN the project on the host still has no `.tool`
 
 Verify: `cargo nextest run --test acceptance -E 'test(=write_set::protected_files_join_the_guard)'`
 
