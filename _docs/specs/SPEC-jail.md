@@ -192,6 +192,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::variables_can_name_
 
 Where an entry masks a folder, the jail MUST show an empty private folder that holds only the subfolders that the entry keeps.
 
+Where the masked folder does not exist, the jail creates it, so that it stays hidden when the host fills it later.
+
 #### Scenario: A state folder with a login file
 
 - GIVEN a folder holds `login.json` and `history/`, and its entry masks it and keeps `history`
