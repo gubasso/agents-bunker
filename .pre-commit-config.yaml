@@ -1,0 +1,469 @@
+# The checks of the project. The commit stage holds the cheap checks, and the
+# push stage holds the costly ones. The two stages together run every check of
+# CI, except the ones that CONTRIBUTING.md lists.
+#
+# `groups` labels a hook with its kind and its cost. The group `local-only`
+# marks a hook that CI cannot run, with the reason in the comment above it.
+#
+# The host supplies prek (host-requirements.toml). This is the oldest one that
+# reads this file.
+minimum_prek_version: "0.5.7"
+# `rk integrate` runs the pre-merge-commit stage.
+default_install_hook_types: [pre-commit, commit-msg, pre-push, pre-merge-commit]
+default_stages: [pre-commit, pre-merge-commit]
+# A node hook runs on the nodejs of the devshell, and prek downloads none.
+default_language_version:
+  node: system
+
+repos:
+# BEGIN release-kit
+# The release convention's hooks. Install every stage they run at with
+# the hook manager this project uses, for example:
+# prek install --hook-type pre-commit --hook-type commit-msg --hook-type pre-push --hook-type pre-merge-commit
+# A hook that CI cannot run carries groups: [local-only], with its reason
+# above it, and a hook that only CI runs carries stages: [manual] and
+# groups: [ci-only]. Mark each hook of this project the same way. CI runs
+# each stage with its group filter, through the project's environment, and
+# no committed file sets SKIP. A group filter with no --stage also runs the
+# manual hooks, so each step names its stage:
+#   prek run --all-files --stage pre-commit --no-group local-only
+#   prek run --all-files --stage pre-push --no-group local-only
+#   prek run --all-files --stage manual --group ci-only
+# prek refuses a --group that matches no hook, so leave the third step out
+# where no hook carries ci-only.
+# rk integrate runs this clone's pre-merge-commit hook through git, on the
+# change the integration squashes, and refuses where none is installed.
+# Tag pre-merge-commit on every check that must pass before work reaches
+# the trunk, and add it to default_stages where this file sets them. Have
+# continuous integration invoke the same checks: a check that runs on one
+# side of the boundary alone guards one side alone. prek runs each nested
+# .pre-commit-config.yaml as a project of its own, so a project that runs
+# prek lists a directory of fixtures in a root .prekignore.
+  - repo: local
+    hooks:
+      - id: rk-no-hand-authored-tag
+        name: rk no hand-authored tag
+        stages: [pre-push]
+        language: system
+        always_run: true
+        pass_filenames: false
+        entry: sh -c 'case "$PRE_COMMIT_REMOTE_BRANCH" in refs/tags/v*) echo "never author a tag; the release automation mints every v* tag" >&2; exit 1;; esac'
+      - id: rk-status-check
+        name: rk status check
+        language: system
+        pass_filenames: false
+        entry: rk status --check --target .
+        files: '^(\.github/workflows/|\.gitlab-ci\.yml$|\.gitlab/ci/|AGENTS\.md$|\.release-kit/|\.pre-commit-config\.yaml$|release-plz\.toml$|dist-workspace\.toml$|cliff\.toml$|VERSION$)'
+# END release-kit
+  # The fixers leave out each file that a tool writes.
+  - repo: builtin
+    hooks:
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+        stages: [pre-commit, pre-merge-commit]
+        groups: [format, cheap]
+        exclude: &generated '^(SECURITY\.md|Cargo\.lock|flake\.lock|\.release-kit/manifest\.json|\.spec-driven-docs/manifest\.json|\.github/workflows/(pr-title|release|release-plz)\.yml|_docs/\.markdownlint-cli2\.jsonc|_docs/(.*/)?TEMPLATE-[^/]*\.md)$|^\.(agents|claude)/skills/(rk-release|rk-setup|sdd-setup|sdd-write-docs)/'
+      - id: end-of-file-fixer
+        stages: [pre-commit, pre-merge-commit]
+        groups: [format, cheap]
+        exclude: *generated
+      - id: mixed-line-ending
+        args: [--fix=lf]
+        groups: [format, cheap]
+        exclude: *generated
+      - id: check-added-large-files
+        args: [--maxkb=2048]
+        stages: [pre-commit, pre-merge-commit]
+        groups: [lint, cheap]
+      - id: check-case-conflict
+        groups: [lint, cheap]
+      - id: check-merge-conflict
+        args: [--assume-in-merge]
+        groups: [lint, cheap]
+      - id: check-symlinks
+        groups: [lint, cheap]
+      - id: destroyed-symlinks
+        stages: [pre-commit, pre-merge-commit]
+        groups: [lint, cheap]
+      - id: check-executables-have-shebangs
+        stages: [pre-commit, pre-merge-commit]
+        groups: [lint, cheap]
+      - id: check-shebang-scripts-are-executable
+        stages: [pre-commit, pre-merge-commit]
+        groups: [lint, cheap]
+      - id: check-yaml
+        args: [--disallow-unknown-tags]
+        groups: [lint, cheap]
+      - id: check-toml
+        groups: [lint, cheap]
+      # The hook parses JSON with comments and trailing commas too.
+      - id: check-json5
+        types: [file]
+        types_or: [json, json5, jsonc]
+        groups: [lint, cheap]
+      - id: detect-private-key
+        groups: [security, cheap]
+
+  # .editorconfig-checker.json leaves out the generated files. The hook leaves
+  # out Markdown, because the checker reads fenced code as text.
+  - repo: https://github.com/editorconfig-checker/editorconfig-checker
+    rev: v4.0.2
+    hooks:
+      - id: editorconfig-checker
+        alias: ec
+        args: [-disable-insert-final-newline, -disable-indent-size]
+        exclude: '\.md$'
+        groups: [format, cheap]
+
+  # The hook corrects nothing. Correct a real mistake by hand, and list a false
+  # one in _typos.toml.
+  - repo: https://github.com/crate-ci/typos
+    rev: v1.52.2
+    hooks:
+      - id: typos
+        args: [--force-exclude]
+        stages: [pre-commit, pre-merge-commit]
+        groups: [lint, cheap]
+
+  # The secret scan: ripsecrets reads the files of a commit, and gitleaks reads
+  # the whole history before a push.
+  - repo: https://github.com/sirwart/ripsecrets
+    rev: v0.1.11
+    hooks:
+      - id: ripsecrets
+        groups: [security, cheap]
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+        entry: gitleaks git --redact --verbose --no-banner
+        pass_filenames: false
+        stages: [pre-push]
+        groups: [security, expensive]
+
+  # committed.toml holds the rules of a commit message.
+  - repo: https://github.com/crate-ci/committed
+    rev: v1.1.12
+    hooks:
+      - id: committed
+        stages: [commit-msg]
+
+  # --- Rust ---
+  - repo: local
+    hooks:
+      # owner: devshell (project-environment) cargo fmt is part of the Rust toolchain that the devshell pins.
+      - id: cargo-fmt
+        name: cargo fmt check
+        entry: cargo fmt --check
+        language: system
+        files: '(\.rs|(^|/)Cargo\.(toml|lock)|^rust-toolchain\.toml)$'
+        pass_filenames: false
+        groups: [format, cheap]
+      # owner: devshell (project-environment) cargo clippy is part of the Rust toolchain and builds the crate.
+      - id: cargo-clippy
+        name: cargo clippy
+        entry: cargo clippy --all-targets --all-features -- -D warnings
+        language: system
+        files: '(\.rs|(^|/)Cargo\.(toml|lock)|^(rust-toolchain|clippy)\.toml)$'
+        pass_filenames: false
+        groups: [lint, cheap]
+      # --bins builds and runs only the tests in src/.
+      # owner: devshell (project-environment) cargo nextest runs the test suite of the crate.
+      - id: unit-tests
+        name: unit and property tests
+        entry: cargo nextest run --bins --all-features --profile pre-commit --no-tests=pass
+        language: system
+        files: '(^src/.*|(^|/)Cargo\.(toml|lock)|^rust-toolchain\.toml|^\.config/nextest\.toml)$'
+        pass_filenames: false
+        groups: [unit, cheap]
+      # owner: devshell (project-environment) cargo deny is a cargo subcommand that reads the lock file of the crate.
+      - id: cargo-deny
+        name: cargo deny
+        entry: cargo deny check
+        language: system
+        always_run: true
+        pass_filenames: false
+        stages: [pre-push]
+        groups: [security, expensive]
+  - repo: https://github.com/bnjbvr/cargo-machete
+    rev: v0.10.1
+    hooks:
+      - id: cargo-machete
+        stages: [pre-push]
+        groups: [lint, expensive]
+
+  # --- Nix ---
+  - repo: https://github.com/astro/deadnix
+    rev: v1.3.2
+    hooks:
+      - id: deadnix
+        groups: [lint, cheap]
+  - repo: local
+    hooks:
+      # owner: devshell (outside-caller) nix fmt runs the nixpkgs nixfmt, so the hook runs the same one.
+      - id: nixfmt
+        name: nixfmt
+        entry: nixfmt
+        language: system
+        types: [nix]
+        groups: [format, cheap]
+      # owner: devshell (no-hook-language) statix has no hook in a language that prek builds.
+      - id: statix
+        name: statix
+        entry: statix check
+        language: system
+        types: [nix]
+        pass_filenames: false
+        groups: [lint, cheap]
+      # The check builds the package and runs its unit tests.
+      # owner: host (host-tool) nix has no hook, and host-requirements.toml lists it.
+      - id: nix-flake-check
+        name: nix flake check
+        entry: nix flake check
+        language: system
+        files: '(^src/.*|\.nix|(^|/)(Cargo|flake)\.lock|^(Cargo|rust-toolchain)\.toml)$'
+        pass_filenames: false
+        stages: [pre-push]
+        groups: [lint, expensive]
+
+  # --- Release ---
+  - repo: local
+    hooks:
+      # owner: devshell (no-hook-language) cargo-dist publishes no hook.
+      - id: dist-generate
+        name: release.yml matches dist-workspace.toml
+        entry: dist generate --check
+        language: system
+        files: '^(dist-workspace\.toml|Cargo\.toml|\.github/workflows/release\.yml)$'
+        pass_filenames: false
+        stages: [pre-push]
+        groups: [lint, expensive]
+      # owner: devshell (no-hook-language) cargo-dist publishes no hook.
+      - id: dist-plan
+        name: dist plans a release
+        entry: dist plan
+        language: system
+        files: '^(dist-workspace\.toml|Cargo\.(toml|lock))$'
+        pass_filenames: false
+        stages: [pre-push]
+        groups: [lint, expensive]
+
+  # --- Links ---
+  #
+  # local-only: an outside site answers a CI runner with a block or a timeout.
+  - repo: https://github.com/lycheeverse/lychee
+    rev: lychee-v0.24.2
+    hooks:
+      # owner: devshell (no-hook-language) upstream lychee offers only script, docker_image, and system ids.
+      - id: lychee-system
+        args: [--no-progress]
+        types: [markdown]
+        stages: [pre-push]
+        groups: [lint, expensive, local-only]
+
+  # --- The development environment ---
+  - repo: https://github.com/gubasso/exobrain-tech
+    rev: v3.0.0
+    hooks:
+      - id: no-path-flake-reference
+        groups: [lint, cheap]
+      - id: no-hook-runner-in-flake
+        groups: [lint, cheap]
+      # owner: host (host-tool) the hook runs the exobrain that host-requirements.toml lists.
+      - id: host-requirements
+        groups: [lint, cheap]
+      # owner: host (host-tool) the hook runs the exobrain that host-requirements.toml lists.
+      - id: hook-revisions
+        args: [--set, common, --set, rust, --set, nix]
+        groups: [lint, cheap]
+
+  - repo: meta
+    hooks:
+      - id: check-useless-excludes
+        groups: [lint, cheap]
+# BEGIN spec-driven-docs managed
+  - repo: local
+    hooks:
+      - id: spec-driven-docs-verify
+        name: verify spec-driven docs instance
+        entry: sdd verify
+        language: system
+        always_run: true
+        pass_filenames: false
+      - id: adr-cites-a-live-rule
+        name: 'decision record citations resolve'
+        entry: sdd gate adr-cites-a-live-rule
+        language: system
+        always_run: true
+        pass_filenames: false
+      - id: adr-filename-shape
+        name: 'decision record filename shape'
+        entry: sdd gate adr-filename-shape
+        language: system
+        files: '^_docs/decisions/[^/]*\.md$'
+      - id: adr-word-cap
+        name: 'decision record word cap'
+        entry: sdd gate adr-word-cap
+        language: system
+        always_run: true
+        pass_filenames: false
+      - id: agents-digest-size
+        name: 'agent digest size'
+        entry: sdd gate agents-digest-size
+        language: system
+        always_run: true
+        pass_filenames: false
+      - id: chapter-size-cap
+        name: 'chapter and catalog size'
+        entry: sdd gate chapter-size-cap
+        language: system
+        always_run: true
+        pass_filenames: false
+      - id: comparison-dated-tables
+        name: 'comparison tables are dated'
+        entry: sdd gate comparison-dated-tables
+        language: system
+        files: '^(?:.*/)?COMPARISON-[^/]*\.md$'
+      - id: comparison-escaped-pipes
+        name: 'comparison table pipes are escaped'
+        entry: sdd gate comparison-escaped-pipes
+        language: system
+        files: '^(?:.*/)?COMPARISON-[^/]*\.md$'
+      - id: comparison-legend
+        name: 'comparison legend'
+        entry: sdd gate comparison-legend
+        language: system
+        files: '^(?:.*/)?COMPARISON-[^/]*\.md$'
+      - id: comparison-one-reference-per-cell
+        name: 'one reference per comparison cell'
+        entry: sdd gate comparison-one-reference-per-cell
+        language: system
+        files: '^(?:.*/)?COMPARISON-[^/]*\.md$'
+      - id: comparison-verdict-word
+        name: 'comparison verdict word'
+        entry: sdd gate comparison-verdict-word
+        language: system
+        files: '^(?:.*/)?COMPARISON-[^/]*\.md$'
+      - id: gate-message-cites-a-rule
+        name: 'gate messages cite a rule'
+        entry: sdd gate gate-message-cites-a-rule
+        language: system
+        always_run: true
+        pass_filenames: false
+      - id: instance-manifest
+        name: 'instance manifest'
+        entry: sdd gate instance-manifest
+        language: system
+        always_run: true
+        pass_filenames: false
+      - id: ki-bugzilla-report-width
+        name: 'Bugzilla report width'
+        entry: sdd gate ki-bugzilla-report-width
+        language: system
+        always_run: true
+        pass_filenames: false
+      - id: ki-checked-date
+        name: 'known issue last-check date'
+        entry: sdd gate ki-checked-date
+        language: system
+        always_run: true
+        pass_filenames: false
+      - id: ki-filename-shape
+        name: 'known issue filename shape'
+        entry: sdd gate ki-filename-shape
+        language: system
+        files: '^_docs/reference/known-issues/[^/]*\.md$'
+      - id: ki-filing
+        name: 'known issue filing state'
+        entry: sdd gate ki-filing
+        language: system
+        always_run: true
+        pass_filenames: false
+      - id: ki-mechanism-walkthrough
+        name: 'known issue mechanism walkthrough'
+        entry: sdd gate ki-mechanism-walkthrough
+        language: system
+        always_run: true
+        pass_filenames: false
+      - id: ki-report-body
+        name: 'known issue report body'
+        entry: sdd gate ki-report-body
+        language: system
+        always_run: true
+        pass_filenames: false
+      - id: ki-retire-when
+        name: 'known issue retirement condition'
+        entry: sdd gate ki-retire-when
+        language: system
+        always_run: true
+        pass_filenames: false
+      - id: ki-state
+        name: 'known issue state'
+        entry: sdd gate ki-state
+        language: system
+        always_run: true
+        pass_filenames: false
+      - id: no-personal-path
+        name: 'no personal path'
+        entry: sdd gate no-personal-path
+        language: system
+        types: [text]
+      - id: no-self-narration
+        name: 'documents state the present'
+        entry: sdd gate no-self-narration
+        language: system
+        files: '^_docs/(?:specs|decisions|guides|reference|explanation)/(?:.*/)?[^/]*\.md$'
+        types: [markdown]
+        exclude: '^_docs/decisions/.*$'
+      - id: prose-stays-unwrapped
+        name: 'prose lines stay unwrapped'
+        entry: sdd gate prose-stays-unwrapped
+        language: system
+        files: '^_docs/(?:specs|decisions|guides|reference|explanation)/(?:.*/)?[^/]*\.md$'
+        types: [markdown]
+      - id: spec-requirement-parts
+        name: 'spec requirement parts'
+        entry: sdd gate spec-requirement-parts
+        language: system
+        files: '^_docs/specs/SPEC-[^/]*\.md$'
+      - id: spec-rule-id-unique
+        name: 'spec rule IDs are unique'
+        entry: sdd gate spec-rule-id-unique
+        language: system
+        always_run: true
+        pass_filenames: false
+      - id: spec-size-cap
+        name: 'spec size cap'
+        entry: sdd gate spec-size-cap
+        language: system
+        always_run: true
+        pass_filenames: false
+      - id: spec-trailing-section
+        name: 'spec trailing section'
+        entry: sdd gate spec-trailing-section
+        language: system
+        files: '^_docs/specs/SPEC-[^/]*\.md$'
+      - id: spec-verify-hooks-exist
+        name: 'spec hook references exist'
+        entry: sdd gate spec-verify-hooks-exist
+        language: system
+        always_run: true
+        pass_filenames: false
+      - id: suppression-names-its-case
+        name: 'suppressions name a known issue'
+        entry: sdd gate suppression-names-its-case
+        language: system
+        always_run: true
+        pass_filenames: false
+      - id: tracking-registry
+        name: 'tracking registry is valid and current'
+        entry: sdd gate tracking-registry
+        language: system
+        always_run: true
+        pass_filenames: false
+  - repo: https://github.com/DavidAnson/markdownlint-cli2
+    rev: v0.24.0
+    hooks:
+      - id: markdownlint-cli2
+        additional_dependencies: ['markdownlint-rule-relative-links@5.1.3']
+# END spec-driven-docs managed

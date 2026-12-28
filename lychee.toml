@@ -1,0 +1,5 @@
+# The link check of the push stage, over every tracked Markdown file.
+
+# Git ignores the cache, .lycheecache.
+cache = true
+max_cache_age = "1d"

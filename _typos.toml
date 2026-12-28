@@ -1,0 +1,22 @@
+# The files that a tool writes. typos judges none of them.
+[files]
+extend-exclude = [
+  "/SECURITY.md",
+  "/.agents/skills/rk-release/",
+  "/.agents/skills/rk-setup/",
+  "/.agents/skills/sdd-setup/",
+  "/.agents/skills/sdd-write-docs/",
+  "/.claude/skills/rk-release/",
+  "/.claude/skills/rk-setup/",
+  "/.claude/skills/sdd-setup/",
+  "/.claude/skills/sdd-write-docs/",
+  "/.github/workflows/pr-title.yml",
+  "/.github/workflows/release-plz.yml",
+  "/.github/workflows/release.yml",
+  "/.release-kit/manifest.json",
+  "/.spec-driven-docs/manifest.json",
+  "/_docs/**/TEMPLATE-*.md",
+  "/_docs/.markdownlint-cli2.jsonc",
+  "Cargo.lock",
+  "flake.lock",
+]

@@ -1,0 +1,22 @@
+# The rules of a commit message, which the committed hook reads: Conventional
+# Commits, with a header of about 50 characters and no line over 72.
+style = "conventional"
+line_length = 72
+subject_length = 72
+subject_capitalized = false
+subject_not_punctuated = true
+# The check of the mood is a guess, and it refuses good subjects.
+imperative_subject = false
+allowed_types = [
+  "feat",
+  "fix",
+  "docs",
+  "style",
+  "refactor",
+  "perf",
+  "test",
+  "build",
+  "ci",
+  "chore",
+  "revert",
+]
