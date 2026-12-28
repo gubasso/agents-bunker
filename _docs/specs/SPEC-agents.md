@@ -121,6 +121,8 @@ The jail MUST keep each agent away from a server of that agent that runs outside
 
 Such a server runs the tools of the agent, so its commands would run outside the jail. The rule also holds where a command in the jail starts the agent itself.
 
+An agent whose server needs a port that is in use stops with its own error. The user documentation names this limit for OpenCode, and `--standalone` as the way to start it from a command in the jail.
+
 #### Scenario: A server of OpenCode on the host
 
 - GIVEN a server of OpenCode runs on the host, and its files hold its address and its password
