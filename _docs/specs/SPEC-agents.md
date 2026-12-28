@@ -65,7 +65,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=agents::agent_file_extend
 
 The project MUST state each rule of the jail and of the gateway once, outside the agent files.
 
-A shipped agent file names no path that the default layout of the jail or the credential list also names, and no folder above such a path. The login files of its own agent and the folders of that agent that hold them are the exception.
+A shipped agent file names no path that the default layout of the jail or the credential list also names, and no folder above such a path. The login files of its own agent, the folders of that agent that hold them, and the paths of its `session_files` are the exception.
 
 #### Scenario: A rule for every agent
 
@@ -82,6 +82,8 @@ Where an agent can use the login of the user with no login file in the jail, its
 A provider key in a variable is another login and does not count.
 
 The file stays hidden when it is created or replaced during the session.
+
+Where the file stands directly in a folder that the session can write, the start stops with exit code 78 and names the file and the folder.
 
 A login in the same file as the state of its agent stays visible, and `agents:needed-login-is-an-accepted-risk` covers it.
 

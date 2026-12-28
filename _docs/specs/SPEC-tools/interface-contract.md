@@ -17,19 +17,19 @@ The public interface of `SPEC-tools.md`.
 - Encoding and syntax: UTF-8 TOML, with the common fields of [the catalog](../SPEC-catalog/interface-contract.md#file-formats)
 - Rule: `tools:listed-tool-opens-in-each-session`
 
-| Field                  | Type             | Required | Meaning                                                                                                                                               |
-| ---------------------- | ---------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kind`                 | string           | yes      | `tool`, or `large-files` for a tool that `large_files.tool` can name                                                                                  |
-| `detect.files`         | list of strings  | no       | Paths relative to a project that show the tool, with `*`                                                                                              |
-| `detect.branches`      | list of strings  | no       | Git branches that show the tool                                                                                                                       |
-| `read_only`            | list of paths    | no       | Paths that the tool reads                                                                                                                             |
-| `writable`             | list of paths    | no       | Caches and state of the tool, in the form of `jail.writable`                                                                                          |
-| `env`                  | table of strings | no       | Variables. In a file of the kind `large-files`, `{storage_url}`, `{storage_user}`, and `{storage_password}` stand for the address and the fixed login |
-| `git_config`           | table of strings | no       | Git settings of the session                                                                                                                           |
-| `session_files`        | list of tables   | no       | `{ path, content }`, a client file that the jail shows, apart from the files of the user. The names of `env` also stand in `content`                  |
-| `login.files`          | list of paths    | no       | Login files that the tool renews itself                                                                                                               |
-| `login.visible_reason` | string           | no       | Why they must be in the jail. Required with `login.files`                                                                                             |
-| `host_files`           | list of tables   | no       | `{ path, content }`, text that `setup tool` adds on the host                                                                                          |
+| Field                  | Type             | Required | Meaning                                                                                                                                                                                     |
+| ---------------------- | ---------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`                 | string           | yes      | `tool`, or `large-files` for a tool that `large_files.tool` can name                                                                                                                        |
+| `detect.files`         | list of strings  | no       | Paths relative to a project that show the tool, with `*`                                                                                                                                    |
+| `detect.branches`      | list of strings  | no       | Git branches that show the tool                                                                                                                                                             |
+| `read_only`            | list of paths    | no       | Paths that the tool reads                                                                                                                                                                   |
+| `writable`             | list of paths    | no       | Caches and state of the tool, in the form of `jail.writable`                                                                                                                                |
+| `env`                  | table of strings | no       | Variables. In a file of the kind `large-files`, `{storage_url}`, `{storage_user}`, and `{storage_password}` stand for the address and the fixed login                                       |
+| `git_config`           | table of strings | no       | Git settings of the session                                                                                                                                                                 |
+| `session_files`        | list of tables   | no       | `{ path, content }`, a client file that the jail shows, apart from the files of the user. It stays in place when the host replaces its own file. The names of `env` also stand in `content` |
+| `login.files`          | list of paths    | no       | Login files that the tool renews itself                                                                                                                                                     |
+| `login.visible_reason` | string           | no       | Why they must be in the jail. Required with `login.files`                                                                                                                                   |
+| `host_files`           | list of tables   | no       | `{ path, content }`, text that `setup tool` adds on the host                                                                                                                                |
 
 ## Machine output
 

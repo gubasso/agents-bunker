@@ -124,7 +124,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::layout_has_safe_def
 
 Where the configuration lists a path under `jail.read_only`, `jail.writable`, or `jail.hidden`, the jail MUST show it read-only, show it writable, or hide it.
 
-A path under `jail.hidden` stays hidden when another list holds it or its parent.
+A path under `jail.hidden` stays hidden when another list holds it or its parent. A hidden file that a program of the host replaces during the session can appear in the jail. The user documentation states this risk, and advises to hide a folder in place of a file.
 
 #### Scenario: A hidden folder in an open parent
 
@@ -192,7 +192,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::variables_can_name_
 
 Where an entry masks a folder, the jail MUST show an empty private folder that holds only the subfolders that the entry keeps.
 
-Where the masked folder does not exist, the jail creates it, so that it stays hidden when the host fills it later. Both sentences hold inside a read-only folder and inside a writable one.
+Where the masked folder does not exist and its parent is visible in the jail, the program creates it on the host with mode 0700 before the start, so that it stays hidden when the host fills it later. Both sentences hold inside a read-only folder and inside a writable one.
 
 #### Scenario: A state folder with a login file
 

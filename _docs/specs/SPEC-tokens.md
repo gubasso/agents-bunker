@@ -43,7 +43,7 @@ The jail MUST hide each file that a secret source or a `key` names, also inside 
 
 The file stays hidden when it is created or replaced during the session.
 
-Where the file stands directly in a folder that the session can write, the start stops with exit code 78 and names the file and the folder. In a read-only folder, an entry that the host adds during the session does not have to appear.
+Where the file stands directly in a folder that the session can write, the start stops with exit code 78 and names the file and the folder. In a read-only folder, an entry that the host adds or replaces during the session does not have to appear in its new state.
 
 #### Scenario: A secret in an open folder
 

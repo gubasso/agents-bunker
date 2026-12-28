@@ -131,7 +131,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=doctor::write_patterns_ar
 
 ### `doctor:jail-shows-no-secret` — The jail shows no secret and no host socket
 
-While it checks the jail, the program MUST fail when a path or a socket of the catalog file `checks/credentials` exists, except a login that `agents:needed-login-is-an-accepted-risk` names.
+While it checks the jail, the program MUST fail when a path or a socket of the catalog file `checks/credentials` exists, except a login that `agents:needed-login-is-an-accepted-risk` names and a file that `session_files` puts there.
 
 The user can add to it with `doctor.credential_paths` and `doctor.socket_paths`.
 

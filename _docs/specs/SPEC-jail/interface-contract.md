@@ -60,4 +60,4 @@ These facts serve `jail:run-returns-the-status-of-the-command`, `jail:failed-sta
 - When the command does not exist or is not executable, and when the jail cannot be built, `bwrap` exits with 1.
 - With `--json-status-fd`, it then writes no `exit-code`, but it can still write `child-pid`.
 - For a command that it cannot start, stderr holds `execvp <command>:` and the reason `No such file or directory` or `Permission denied`.
-- A bind over one file ends when a process of the host replaces that file with a rename. The jail then shows the new file. A private folder over the whole folder stays.
+- A bind over one file ends when a process of the host replaces that file with a rename. The jail then shows the new file. A private folder over the whole folder stays when the host changes entries in it. It ends when the host renames or replaces the folder itself.
