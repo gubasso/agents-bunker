@@ -103,7 +103,7 @@ The agent file of Codex MUST make Codex refuse its login file to each command th
 - WHEN it runs `cat` on that file as a shell command
 - THEN the read fails, and Codex still answers the next prompt
 
-Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::codex_commands_cannot_read_the_login)'`
+Verify: reviewer confirms that the scenario passed with the real Codex and a real login for the release
 
 ### `shipped-files:starting-set-of-tools` — The catalog has a starting set of tools
 
@@ -217,6 +217,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::gitlab_tok
 
 ## Unenforced
 
-| Rule                                        | Reviewer confirms                                                                           |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `shipped-files:shipped-tool-file-is-proven` | The test of each shipped large file tool ran against a real storage service for the release |
+| Rule                                                 | Reviewer confirms                                                                           |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `shipped-files:codex-commands-cannot-read-the-login` | The scenario passed with the real Codex and a real login for the release                    |
+| `shipped-files:shipped-tool-file-is-proven`          | The test of each shipped large file tool ran against a real storage service for the release |
