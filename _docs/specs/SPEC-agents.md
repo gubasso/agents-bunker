@@ -81,6 +81,8 @@ Where an agent can use the login of the user with no login file in the jail, its
 
 A provider key in a variable is another login and does not count.
 
+The file stays hidden when it is created or replaced during the session.
+
 A login in the same file as the state of its agent stays visible, and `agents:needed-login-is-an-accepted-risk` covers it.
 
 #### Scenario: An agent that takes its token from the caller
@@ -117,17 +119,21 @@ Verify: `cargo nextest run --test acceptance -E 'test(=agents::needed_login_is_a
 
 ### `agents:agent-uses-no-server-outside` — An agent uses no server outside the jail
 
-The jail MUST keep each agent away from a server of that agent that runs outside the jail, and show no file that holds the login of such a server.
+The jail MUST keep each agent away from a server of that agent that runs outside the jail, and show no file and no socket through which the agent finds or enters such a server.
 
-Such a server runs the tools of the agent, so its commands would run outside the jail. The rule also holds where a command in the jail starts the agent itself.
-
-An agent whose server needs a port that is in use stops with its own error. The user documentation names this limit for OpenCode, and `--standalone` as the way to start it from a command in the jail.
+Such a server runs the tools of the agent, so its commands would run outside the jail. The rule also holds where a command in the jail starts the agent itself, and where the server starts or replaces its files during the session.
 
 #### Scenario: A server of OpenCode on the host
 
 - GIVEN a server of OpenCode runs on the host, and its files hold its address and its password
 - WHEN a session starts OpenCode, with `agents-bunker run` or from a command in the jail
-- THEN that server receives no request, and no file in the jail holds the password
+- THEN OpenCode works, that server receives no request, and no file in the jail holds the password
+
+#### Scenario: A server of Codex starts during the session
+
+- GIVEN a session of Codex runs in the jail
+- WHEN the shared server of Codex starts on the host and opens its socket
+- THEN the socket does not exist in the jail
 
 Verify: `cargo nextest run --test acceptance -E 'test(=agents::agent_uses_no_server_outside)'`
 

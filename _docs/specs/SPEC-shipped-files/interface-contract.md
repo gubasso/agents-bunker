@@ -77,6 +77,8 @@ The file `checks/credentials` serves `doctor:jail-shows-no-secret`. It lists the
 
 The names `claude`, `codex`, `pi`, and `opencode` serve `shipped-files:four-agents-are-shipped`.
 
+The file `opencode` names both `opencode.db` and `auth.json` under `login.files`, with the reason. OpenCode copies the logins of the second file into the first, so hiding only one of them protects nothing.
+
 ## Facts about gh
 
 These facts serve `shipped-files:gh-works-inside-a-clone`. They come from measurements with `gh` 2.108.0, because its public help does not state them.

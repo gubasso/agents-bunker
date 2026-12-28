@@ -41,6 +41,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=tokens::secret_has_a_sour
 
 The jail MUST hide each file that a secret source or a `key` names, also inside a folder that another list opens.
 
+The file stays hidden when it is created or replaced during the session.
+
 #### Scenario: A secret in an open folder
 
 - GIVEN `jail.read_only` holds `~/secrets`, and a service names the file `~/secrets/jira`

@@ -55,8 +55,9 @@ The jail removes `SSH_AUTH_SOCK`, `GPG_AGENT_INFO`, `DBUS_SESSION_BUS_ADDRESS`, 
 
 ## Facts about bwrap
 
-These facts serve `jail:run-returns-the-status-of-the-command` and `jail:failed-start-runs-nothing`. They come from a measurement with bubblewrap 0.13.1.
+These facts serve `jail:run-returns-the-status-of-the-command`, `jail:failed-start-runs-nothing`, and `tokens:secret-file-is-hidden-in-the-jail`. They come from a measurement with bubblewrap 0.13.1.
 
 - When the command does not exist or is not executable, and when the jail cannot be built, `bwrap` exits with 1.
 - With `--json-status-fd`, it then writes no `exit-code`, but it can still write `child-pid`.
 - For a command that it cannot start, stderr holds `execvp <command>:` and the reason `No such file or directory` or `Permission denied`.
+- A bind over one file ends when a process of the host replaces that file with a rename. The jail then shows the new file. A private folder over the whole folder stays.

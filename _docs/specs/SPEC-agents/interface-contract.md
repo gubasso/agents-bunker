@@ -9,21 +9,22 @@ The public interface of `SPEC-agents.md`.
 - Encoding and syntax: UTF-8 TOML, with the common fields of [the catalog](../SPEC-catalog/interface-contract.md#file-formats)
 - Rule: `agents:any-program-can-start-an-agent`
 
-| Field                     | Type             | Required | Meaning                                                                             |
-| ------------------------- | ---------------- | -------- | ----------------------------------------------------------------------------------- |
-| `command`                 | string           | yes      | The base name of the command that selects the file                                  |
-| `extends`                 | string           | no       | The agent file that gives each unset field                                          |
-| `args`                    | list of strings  | no       | Arguments that the program puts before those of the caller                          |
-| `read_only`               | list of paths    | no       | Paths that the agent reads                                                          |
-| `writable`                | list of paths    | no       | Paths that hold the state of the agent, in the form of `jail.writable`              |
-| `masked`                  | list of tables   | no       | `{ path, keep }`, as in `jail.masked`                                               |
-| `env`                     | table of strings | no       | Variables that only this agent needs                                                |
-| `protected_project_files` | list of strings  | no       | Files of a project through which the agent starts commands                          |
-| `skills`                  | path             | no       | The folder where the agent finds the skills of the user                             |
-| `login.files`             | list of paths    | no       | The login files of the agent                                                        |
-| `login.visible_reason`    | string           | no       | Why the login files must be in the jail. Without it, the jail hides them            |
-| `login.token_env`         | string           | no       | The variable in which the caller passes the login token                             |
-| `login.pipe_env`          | string           | no       | The variable that tells the agent the number of the pipe. Required with `token_env` |
+| Field                     | Type             | Required | Meaning                                                                                  |
+| ------------------------- | ---------------- | -------- | ---------------------------------------------------------------------------------------- |
+| `command`                 | string           | yes      | The base name of the command that selects the file                                       |
+| `extends`                 | string           | no       | The agent file that gives each unset field                                               |
+| `args`                    | list of strings  | no       | Arguments that the program puts before those of the caller                               |
+| `read_only`               | list of paths    | no       | Paths that the agent reads                                                               |
+| `writable`                | list of paths    | no       | Paths that hold the state of the agent, in the form of `jail.writable`                   |
+| `masked`                  | list of tables   | no       | `{ path, keep }`, as in `jail.masked`                                                    |
+| `env`                     | table of strings | no       | Variables that only this agent needs                                                     |
+| `protected_project_files` | list of strings  | no       | Files of a project through which the agent starts commands                               |
+| `skills`                  | path             | no       | The folder where the agent finds the skills of the user                                  |
+| `session_files`           | list of tables   | no       | `{ path, content }`, a client file that the jail shows, apart from the files of the user |
+| `login.files`             | list of paths    | no       | The login files of the agent                                                             |
+| `login.visible_reason`    | string           | no       | Why the login files must be in the jail. Without it, the jail hides them                 |
+| `login.token_env`         | string           | no       | The variable in which the caller passes the login token                                  |
+| `login.pipe_env`          | string           | no       | The variable that tells the agent the number of the pipe. Required with `token_env`      |
 
 ## Facts about Claude Code
 
@@ -41,7 +42,8 @@ These facts serve `agents:login-is-hidden-where-possible`, `agents:agent-uses-no
 - OpenCode also takes a key from the variable of a provider, such as `ANTHROPIC_API_KEY`, with no stored login.
 - OpenCode starts one server for each user in the background, and that server stays after the command ends. Each later `opencode` of the user connects to it, and the server runs the tools.
 - `$XDG_STATE_HOME/opencode/service.json` holds the address and the password of that server. `$XDG_CONFIG_HOME/opencode/service.json` holds the same password.
-- With `--standalone`, `opencode` starts a private server in place of the shared one.
+- With `--standalone`, `opencode` starts a private server in place of the shared one. The option works before and after a subcommand.
+- With the key `disabled` set to `true` in the second file, each `opencode` starts a private server, also while a shared server runs on the host.
 - Where `opencode` cannot see the first file, it starts its own server on the fixed port 49374, and stops with an error when that port is in use. The key `port` in the second file sets another port.
 
 ## Facts about pi
@@ -51,3 +53,12 @@ These facts serve `agents:needed-login-is-an-accepted-risk`. They come from a me
 - pi keeps its logins in `auth.json` in the folder `~/.pi/agent`, or in the folder that `PI_CODING_AGENT_DIR` names.
 - When an OAuth login is expired, pi renews it at the next prompt and writes the new access token and the new refresh token into the same file.
 - Where a login is expired and pi cannot write into that folder, pi stops with an error.
+- The help of pi names no shared server.
+
+## Facts about shared servers of Codex and Claude Code
+
+These facts serve `agents:agent-uses-no-server-outside`. They come from a measurement with Codex 0.167.0 and Claude Code 2.1.358.
+
+- Codex connects to a shared server where one listens on `$CODEX_HOME/app-server-control/app-server-control.sock`. Where the socket does not exist, Codex runs without it. With `--no-daemon`, Codex does not connect.
+- Claude Code has one supervisor for each configuration folder. Its socket is `/tmp/cc-daemon-<user id>/<id>/control.sock`. `claude --bg` asks the supervisor to start the session, so the session runs where the supervisor runs.
+- With a private `/tmp`, `claude --bg` in the jail does not reach a supervisor on the host.
