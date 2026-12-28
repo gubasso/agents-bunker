@@ -83,7 +83,7 @@ A provider key in a variable is another login and does not count.
 
 The file stays hidden when it is created or replaced during the session.
 
-Where the file stands directly in a folder that the session can write, the start stops with exit code 78 and names the file and the folder.
+Where the file stands directly in a folder of the host that the session can write, the start stops with exit code 78 and names the file and the folder.
 
 A login in the same file as the state of its agent stays visible, and `agents:needed-login-is-an-accepted-risk` covers it.
 
