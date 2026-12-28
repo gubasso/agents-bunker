@@ -243,10 +243,18 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::start_folder_i
 
 The write set MUST leave out each git folder, main checkout, and worktree that is outside the folders of `jail.projects`, except a path that a pattern names.
 
+The resolved path decides, so a `..` or a link in a name opens nothing outside. A `..` alone is no reason to refuse a name, because git writes relative paths too.
+
 #### Scenario: A changed git file
 
 - GIVEN an agent changed the `.git` file of a worktree so that it names a folder in `/srv`
 - WHEN the next session starts in that worktree
 - THEN the folder in `/srv` is not in the write set
+
+#### Scenario: A name with two dots
+
+- GIVEN an agent added a worktree entry to the git folder of `~/Projects/foo`, and its `gitdir` holds the full path of `~/Projects/../private/.git`
+- WHEN the next session starts in `foo`, and a command reads a file in `~/private`
+- THEN the read fails
 
 Verify: `cargo nextest run --test acceptance -E 'test(=write_set::git_folders_stay_inside_the_projects)'`

@@ -62,11 +62,19 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::run_returns_the_sta
 
 If the jail cannot start, then `agents-bunker run` MUST exit with 70, name the cause, and leave the command unstarted.
 
+Where a program that the jail needs is missing or too old, stderr names that program and the oldest version that works.
+
 #### Scenario: User namespaces are off
 
 - GIVEN the kernel refuses user namespaces
 - WHEN the user runs `agents-bunker run -- touch ran` in a project
 - THEN the exit code is 70, stderr names user namespaces, and the project holds no file `ran`
+
+#### Scenario: An old bubblewrap
+
+- GIVEN the `bwrap` of the host reports version 0.8.0
+- WHEN the user runs `agents-bunker run -- touch ran` in a project
+- THEN the exit code is 70, stderr names `bwrap` and the oldest version that works, and the project holds no file `ran`
 
 Verify: `cargo nextest run --test acceptance -E 'test(=jail::failed_start_runs_nothing)'`
 
