@@ -26,3 +26,12 @@ The grammar has no `?`, no `[...]`, no backslash, no `.` or `..` segment, no `**
 | `jail.projects`                | list of paths   | `["~/Projects"]` | folders                           | `write-set:projects-are-read-only`         |
 | `jail.write_projects`          | list of strings | `[]`             | patterns                          | `write-set:patterns-open-more-folders`     |
 | `jail.protected_project_files` | list of strings | `[]`             | paths relative to a main checkout | `write-set:protected-files-join-the-guard` |
+
+## Facts about git
+
+These facts serve `write-set:session-writes-its-repository`. They come from a measurement with git 2.56.1.
+
+- The `.git` file of a linked worktree holds `gitdir: <git folder>/worktrees/<name>`. The file `gitdir` of that entry holds the path of the `.git` file. Both paths are relative when the worktree was made with `--relative-paths`.
+- The `.git` file of a submodule names a folder in `.git/modules` of the outer repository. The `core.worktree` in its configuration names the folder of the submodule.
+- A repository made with `git init --separate-git-dir` has no such name back, so a pattern must open its git folder.
+- `git rev-parse` and `git worktree list` follow a changed `.git` file, a link, a `commondir` file, and `core.worktree` with no check that both sides agree.

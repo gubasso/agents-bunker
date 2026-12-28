@@ -55,12 +55,12 @@ The jail removes `SSH_AUTH_SOCK`, `GPG_AGENT_INFO`, `DBUS_SESSION_BUS_ADDRESS`, 
 
 ## Facts about bwrap
 
-These facts serve `jail:run-returns-the-status-of-the-command`, `jail:failed-start-runs-nothing`, `tokens:secret-file-is-hidden-in-the-jail`, `jail:read-only-inside-writable`, and `write-set:git-hooks-stay-protected`. They come from a measurement with bubblewrap 0.13.1.
+These facts serve `jail:run-returns-the-status-of-the-command`, `jail:failed-start-runs-nothing`, `tokens:secret-file-is-hidden-in-the-jail`, and `jail:read-only-inside-writable`. They come from a measurement with bubblewrap 0.13.1.
 
 - When the command does not exist or is not executable, and when the jail cannot be built, `bwrap` exits with 1.
 - With `--json-status-fd`, it then writes no `exit-code`, but it can still write `child-pid`.
 - For a command that it cannot start, stderr holds `execvp <command>:` and the reason `No such file or directory` or `Permission denied`.
 - A bind over one file ends when a process of the host replaces that file with a rename. The jail then shows the new file. A private folder over the whole folder stays when the host changes entries in it. It ends when the host renames or replaces the folder itself.
 - A command in the jail can rename a writable folder that holds a read-only bind. A new folder with the old name is then writable, and its files reach the host. Linux refuses the rename and the removal with `Device or resource busy` when the folder is itself a mount point, for example a bind of the folder onto itself. The refusal also holds in a user namespace that the command creates.
-- With such binds on a repository, its `.git`, and each folder above them in the writable folder, `git commit` and `git gc` pass, and so do `git worktree add`, `move`, and `remove` of a worktree beside the repository. `mv` of a file across such a bind passes, because it copies the file. `git mv` and `git worktree move` across such a bind fail, because git does not copy.
+- `mv` of a file across such a bind passes, because it copies the file. `git mv` and `git worktree move` across such a bind fail, because git does not copy.
 - `bwrap` refuses a bind onto a symbolic link with `Can't mount on symlink destination`, and then starts nothing. A bind onto the target works.

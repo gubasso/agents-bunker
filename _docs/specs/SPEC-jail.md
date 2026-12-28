@@ -166,7 +166,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::links_stay_links)'`
 
 Where the configuration lists a folder under `jail.protected`, the jail MUST show it read-only inside its writable parent, and create it when it is missing.
 
-Where a path inside a writable folder of the host is read-only, masked, or hidden, no command in the jail can rename or remove a folder that leads to it from that writable folder. A new entry can then never take the place of the path. A rename out of such a folder or into it fails, as between two file systems. In the private home folder, such a rename changes nothing on the host and can pass.
+Where a path inside a writable folder of the host is in `jail.protected`, masked, or hidden, no command in the jail can rename or remove a folder that leads to it from that writable folder. A new entry can then never take the place of the path. A rename out of such a folder or into it fails, as between two file systems. In the private home folder, such a rename changes nothing on the host and can pass.
 
 Where the path or a folder above it is a symbolic link, the jail protects the target, and a command can still replace the link. The user documentation lists that limit.
 
