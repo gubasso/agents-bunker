@@ -34,7 +34,7 @@ The local server that stands between an agent and each service: where it listens
 
 ### `gateway:one-local-port-per-service` — Each enabled service has one local port
 
-While the gateway runs, the gateway MUST listen on one port of `127.0.0.1` for each enabled service, and on no other address.
+While the gateway runs, the gateway MUST listen on one port of `127.0.0.1` for each enabled service, and on no other network address.
 
 #### Scenario: Another machine of the network
 

@@ -74,3 +74,12 @@ The file `checks/credentials` serves `doctor:jail-shows-no-secret`. It lists the
 ## Agent files
 
 The names `claude`, `codex`, `pi`, and `opencode` serve `shipped-files:four-agents-are-shipped`.
+
+## Facts about gh
+
+These facts serve `shipped-files:gh-works-inside-a-clone`. They come from measurements with `gh` 2.108.0, because its public help does not state them.
+
+- `gh` finds the repository of the current folder from the address of a git remote. It reads the address that git gives after each `insteadOf` setting.
+- `gh` compares `GH_HOST` with the host of that address without a port. With a port in `GH_HOST`, it finds no repository in any clone.
+- `GH_REPO` in the form `<host>:<port>/<owner>/<repo>` works with a port. It names one repository, the same in every folder.
+- With the configuration key `http_unix_socket`, `gh` sends each API request as plain HTTP through that Unix socket, also where the address is `https`. The request keeps the host `api.github.com`. With a remote on `github.com` and no `insteadOf` setting for it, `gh` uses the repository of the current clone.
