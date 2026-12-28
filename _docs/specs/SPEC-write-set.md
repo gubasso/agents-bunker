@@ -41,11 +41,11 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::projects_are_r
 
 When a session starts strictly inside a projects folder and in a git repository, the write set MUST hold the start folder, the git folder, the main checkout, and each linked worktree.
 
-An agent can change the files that lead from one of these to another. A git folder, a main checkout, or a worktree that is not in the checkout of the start folder counts only when both sides name each other. The `.git` file of a worktree names its entry in the git folder, and that entry names the `.git` file. For a submodule, `core.worktree` names its folder. The program follows no other name, and a name with a symbolic link in its path does not count.
+An agent can change the files that lead from one of these to another. A git folder, a main checkout, or a worktree that is not in the checkout of the start folder counts only when both sides name each other. The `.git` file of a worktree names its entry in the git folder, and that entry names the `.git` file. For a submodule, `core.worktree` names its folder. The program follows no other name. It resolves the links of a projects folder and of the folders above it. A name with another symbolic link in its path does not count.
 
 A folder of `jail.projects` itself never counts, and neither does a worktree that holds the main checkout.
 
-Where the `.git` of the start folder leads to a place that does not name it back, the session starts with that place read-only, and stderr names the file.
+Where the `.git` of the start folder leads to a place outside its checkout that does not name it back, that place is not in the write set. The session starts, and stderr names the file and the place. The user documentation says that `git worktree repair` corrects a worktree that the user moved, and that the user first makes sure that the place is the right repository.
 
 The user documentation lists two limits. An agent can make a folder above the project a repository, or replace the project with a link to a neighbor. The next session there can then write in that folder.
 
@@ -54,6 +54,12 @@ The user documentation lists two limits. An agent can make a folder above the pr
 - GIVEN `foo` has a linked worktree `foo@fix`
 - WHEN a session starts in `foo@fix` and commits
 - THEN the commit is in the git folder of `foo`, and the session can also write in `foo`
+
+#### Scenario: A bare repository in a hidden folder
+
+- GIVEN `~/Projects/h/.git` is a file that names `~/Projects/h/.bare`, a bare repository with the worktree `~/Projects/h/main`
+- WHEN one session starts in `h` and another in `h/main`, and each one makes a commit in `h/main`
+- THEN both commits pass
 
 #### Scenario: A changed git file that names a neighbor
 
