@@ -799,6 +799,21 @@ fn four_agents_are_shipped() {
         );
         assert_eq!(run("hello"), "answer 2\n", "{name} lost its state");
     }
+
+    // OpenCode keeps its sessions in one database, and pi writes a renewed login
+    // into the file of the old one.
+    for (agent, file) in [
+        (&agents[3], "~/.local/share/opencode/opencode.db"),
+        (&agents[2], "~/.pi/agent/auth.json"),
+    ] {
+        fx.write(file, "old\n");
+        let script = format!("!grep -q old {file} && echo new > {file}");
+        fx.ab(&["run", "--", &agent.command, &script])
+            .dir(&project)
+            .go()
+            .exits(0);
+        assert_eq!(fx.read(file), "new\n", "{}", agent.command);
+    }
 }
 
 /// VERIFIES shipped-files:starting-set-of-tools

@@ -249,6 +249,39 @@ fn user_decides_where_the_setup_lands() {
     fx.setup();
     let after: Vec<String> = paths.iter().map(|path| fx.read(path)).collect();
     assert_eq!(after, placed);
+
+    // The setup of a tool and of the skills prints the same object.
+    let claude = Agent::install(&fx, "claude");
+    fx.catalog(
+        "tools/hammer",
+        "description = \"A tool\"\nkind = \"tool\"\nhost_files = [{ path = \"~/.hammer.sh\", content = \"export HAMMER=steel\\n\" }]\n",
+    );
+    let folder = claude.file["skills"].as_str().expect("a folder");
+    let skills = ["agents-bunker-setup", "agents-bunker-use"].map(|name| {
+        let text = fx.ab(&["skill", "show", name]).go().exits(0).stdout;
+        (fx.path(format!("{folder}/{name}/SKILL.md")), text)
+    });
+    let tool = [(fx.path("~/.hammer.sh"), "export HAMMER=steel\n".to_owned())];
+    let before = fx.home_state();
+    for (command, expected) in [
+        (&["setup", "tool", "hammer"][..], &tool[..]),
+        (&["setup", "skills"], &skills),
+    ] {
+        let args = [command, &["--print", "--json"]].concat();
+        let object = fx.ab(&args).go().exits(0).json();
+        let files = object["files"].as_array().expect("the files");
+        for (path, content) in expected {
+            let named = |file: &&Value| {
+                let text = file["path"].as_str().expect("a path");
+                fx.path(text) == *path
+            };
+            let file = files.iter().find(named);
+            let file = file.unwrap_or_else(|| panic!("no {} in {object}", path.display()));
+            assert_eq!(file["content"].as_str(), Some(content.as_str()));
+            assert!(!file["mode"].is_null(), "{file}");
+        }
+    }
+    assert_eq!(fx.home_state(), before);
 }
 
 /// VERIFIES setup:setup-refuses-in-the-jail

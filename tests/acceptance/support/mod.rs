@@ -2,6 +2,7 @@
 //! a real server for each outside service.
 
 pub mod agent;
+pub mod broken;
 pub mod fixture;
 pub mod forge;
 pub mod http;
@@ -11,6 +12,7 @@ pub mod service;
 pub mod ssh;
 pub mod storage;
 pub mod terminal;
+pub mod x_server;
 
 pub use fixture::Fixture;
 pub use process::until;

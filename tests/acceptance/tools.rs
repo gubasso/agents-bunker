@@ -215,6 +215,28 @@ fn large_files_tool_is_per_project() {
     own(&dvc, &annex, &model);
     let none = fx.repository("~/Projects/none");
     own(&[], &[annex, dvc].concat(), &none);
+
+    // The address and the login also stand in a client file, and only in the
+    // project of the tool.
+    let own = fx.repository("~/Projects/own");
+    fx.catalog(
+        "tools/crate",
+        "description = \"A tool\"\nkind = \"large-files\"\n\
+         env = { CRATE = \"{storage_url} {storage_user} {storage_password}\" }\n\
+         session_files = [{ path = \"~/.crate\", content = \"{storage_url} {storage_user} {storage_password}\\n\" }]\n",
+    );
+    configure(
+        "[projects.\"~/Projects/own\"]\nlarge_files = { tool = \"crate\", storage = \"nextcloud\" }\n",
+    );
+    let show = "echo \"$CRATE\"; cat ~/.crate 2>/dev/null || echo none";
+    let session = fx.jail(&own, show).go().exits(0).stdout;
+    let lines: Vec<&str> = session.lines().collect();
+    assert_eq!(lines.len(), 2, "{session}");
+    assert_eq!(lines[0], lines[1]);
+    let login = " agents-bunker agents-bunker";
+    let address = lines[1].strip_suffix(login).expect("the fixed login");
+    assert_eq!(address.trim_end_matches('/'), format!("http://{url}"));
+    assert_eq!(fx.jail(&none, show).go().exits(0).stdout, "\nnone\n");
 }
 
 /// VERIFIES tools:no-large-files-tool-by-default

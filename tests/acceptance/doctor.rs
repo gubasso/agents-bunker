@@ -1,12 +1,9 @@
 //! The tests of `SPEC-doctor.md`.
 
 use std::fs::{self, Permissions};
-use std::io::{Read, Write};
-use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{SocketAddr, UnixListener};
+use std::os::unix::net::UnixListener;
 use std::path::Path;
-use std::thread;
 
 use serde_json::{Value, json};
 
@@ -15,6 +12,7 @@ use crate::support::fixture::{Fixture, Outcome, host_with_other_etc, names_the_s
 use crate::support::forge::shipped_file;
 use crate::support::service::{demo, demo_server, token_file};
 use crate::support::storage::Storage;
+use crate::support::x_server::{another_is_open, x_server};
 
 /// Each check with its category and its kind.
 const CHECKS: [(&str, &str, &str); 31] = [
@@ -515,44 +513,6 @@ fn jail_shows_no_secret() {
     is(&jail(), "no-credentials", "pass", &[]);
 }
 
-/// Starts an X server on an abstract socket, which each jail reaches with the
-/// network of the host. It accepts each client, or none.
-fn x_server(number: u32, open: bool) {
-    let name = format!("/tmp/.X11-unix/X{number}");
-    let address = SocketAddr::from_abstract_name(name).expect("a name");
-    let listener = UnixListener::bind_addr(&address).expect("the display is free");
-    thread::spawn(move || {
-        while let Ok((mut client, _)) = listener.accept() {
-            let mut hello = [0; 12];
-            if client.read_exact(&mut hello).is_err() {
-                continue;
-            }
-            // The first byte gives the byte order of the client.
-            let number = |value: u16| {
-                if hello[0] == b'B' {
-                    value.to_be_bytes()
-                } else {
-                    value.to_le_bytes()
-                }
-            };
-            let reason = b"No protocol specified\n\0\0";
-            let mut answer = if open { vec![1, 0] } else { vec![0, 22] };
-            answer.extend(number(11));
-            answer.extend(number(0));
-            if open {
-                // A setup with no screen and no format: 32 bytes of numbers.
-                answer.extend(number(8));
-                answer.extend([0; 32]);
-            } else {
-                answer.extend(number(6));
-                answer.extend(reason);
-            }
-            // The client can be gone.
-            let _ = client.write_all(&answer);
-        }
-    });
-}
-
 /// VERIFIES doctor:desktop-refuses-the-jail
 #[test]
 fn desktop_refuses_the_jail() {
@@ -566,13 +526,11 @@ fn desktop_refuses_the_jail() {
 
     x_server(display, false);
     // Another X server of this host can be open, and only then can the check fail.
-    let sockets = fs::read_to_string("/proc/net/unix").expect("the sockets");
-    let ours = format!(".X11-unix/X{display}");
-    let others = sockets
-        .lines()
-        .any(|line| line.contains(".X11-unix/X") && !line.ends_with(&ours));
     let before = desktop();
-    assert!(others || before["status"] == "pass", "{before}");
+    assert!(
+        before["status"] == "pass" || another_is_open(display),
+        "{before}"
+    );
 
     x_server(display + 1, true);
     let after = desktop();

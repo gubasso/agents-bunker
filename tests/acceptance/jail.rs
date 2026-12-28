@@ -85,6 +85,13 @@ fn run_returns_the_status_of_the_command() {
 
     assert_eq!(status(&["sh", "-c", "exit 3"]), 3);
     assert_eq!(status(&["sh", "-c", "exit 0"]), 0);
+    // The status and the words of a failed start of the jail can also come from
+    // the command itself.
+    let own = "echo 'bwrap: execvp none: No such file or directory' >&2; exit 1";
+    assert_eq!(status(&["sh", "-c", own]), 1);
+    // A process that the command leaves in the background does not hold it.
+    let leaves = "sleep 7531 >/dev/null 2>&1 & exit 4";
+    assert_eq!(status(&["sh", "-c", leaves]), 4);
     assert_eq!(status(&["no-such-command"]), 127);
     assert_eq!(status(&["./plain"]), 126);
     assert_eq!(status(&["sh", "-c", "kill -s TERM $$"]), 128 + 15);

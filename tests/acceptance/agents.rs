@@ -1,10 +1,11 @@
 //! The tests of `SPEC-agents.md`.
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use crate::support::Fixture;
 use crate::support::agent::{AGENTS, Agent, BIN};
-use crate::support::fixture::Outcome;
+use crate::support::fixture::{Outcome, program};
+use crate::support::forge::shipped_file;
 
 /// Sends a prompt to an agent in the jail.
 fn prompt(fx: &Fixture, folder: &Path, command: &str, text: &str) -> Outcome {
@@ -23,7 +24,7 @@ fn any_program_can_start_an_agent() {
     fx.config(BIN);
     fx.setup();
     let manager = |command: &str| {
-        let line = format!("{} {command}", crate::support::fixture::program().display());
+        let line = format!("{} {command}", program().display());
         let start = fx.start(&["manager"]).dir(&project).env("AGENT", line);
         start.go().exits(0).stdout
     };
@@ -117,6 +118,136 @@ fn agent_file_extends_another() {
     assert_eq!(fx.read("~/.second/file"), "two\n");
 }
 
+/// The paths of the default layout of the jail.
+const LAYOUT: [&str; 19] = [
+    "~",
+    "~/.gitconfig",
+    "$XDG_CONFIG_HOME/git",
+    "$XDG_CONFIG_HOME/agents-bunker",
+    "$XDG_RUNTIME_DIR",
+    "/bin",
+    "/dev",
+    "/etc",
+    "/lib",
+    "/lib64",
+    "/nix",
+    "/opt",
+    "/proc",
+    "/run",
+    "/sbin",
+    "/sys",
+    "/tmp",
+    "/usr",
+    "/var",
+];
+
+/// The full path of an entry of a catalog file, with no `.`, `..`, or `/` at the
+/// end. A variable with no default of its own stays as it is.
+fn expand(fx: &Fixture, entry: &str) -> PathBuf {
+    let defaults = [
+        ("$HOME", fx.home.clone()),
+        ("$XDG_CACHE_HOME", fx.home.join(".cache")),
+        ("$XDG_CONFIG_HOME", fx.home.join(".config")),
+        ("$XDG_DATA_HOME", fx.home.join(".local/share")),
+        ("$XDG_RUNTIME_DIR", fx.runtime.clone()),
+        ("$XDG_STATE_HOME", fx.home.join(".local/state")),
+        ("~", fx.home.clone()),
+    ];
+    let (first, rest) = entry.split_once('/').unwrap_or((entry, ""));
+    let start = defaults.into_iter().find(|(name, _)| *name == first);
+    let start = start.map_or_else(|| PathBuf::from(format!("{first}/")), |(_, path)| path);
+    let mut full = PathBuf::new();
+    for part in start.join(rest.trim_start_matches('/')).components() {
+        match part {
+            Component::ParentDir => {
+                full.pop();
+            }
+            Component::CurDir => {}
+            part => full.push(part),
+        }
+    }
+    full
+}
+
+/// Each text of a catalog file that is a path outside the project.
+fn paths_of(value: &toml::Value) -> Vec<String> {
+    let parts: Vec<&toml::Value> = match value {
+        toml::Value::String(text) if text.starts_with(['~', '/', '$']) => {
+            return vec![text.clone()];
+        }
+        toml::Value::Array(list) => list.iter().collect(),
+        toml::Value::Table(table) => table.values().collect(),
+        _ => Vec::new(),
+    };
+    let mut found: Vec<String> = parts.into_iter().flat_map(paths_of).collect();
+    // A masked folder also names each part that it keeps.
+    if let (Some(path), Some(keep)) = (value.get("path"), value.get("keep")) {
+        let path = path.as_str().expect("a path");
+        let keep = keep.as_array().expect("a list").iter();
+        found.extend(keep.map(|part| format!("{path}/{}", part.as_str().expect("a part"))));
+    }
+    found
+}
+
+/// VERIFIES agents:agent-file-holds-only-its-own-needs
+#[test]
+fn agent_file_holds_only_its_own_needs() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let agents = AGENTS.map(|name| Agent::install(&fx, name));
+    let mut layout = LAYOUT.map(|path| expand(&fx, path)).to_vec();
+    layout.push(program());
+    let list = shipped_file(&fx, "checks/credentials");
+    let listed: Vec<PathBuf> = ["paths", "sockets"]
+        .iter()
+        .flat_map(|key| paths_of(&list[*key]))
+        .map(|path| expand(&fx, &path))
+        .collect();
+    let in_layout = |path: &Path| layout.iter().any(|other| other.starts_with(path));
+
+    for (name, agent) in AGENTS.iter().zip(&agents) {
+        let login = agent.file.get("login").and_then(|login| login.get("files"));
+        let logins: Vec<PathBuf> = login
+            .into_iter()
+            .flat_map(paths_of)
+            .map(|path| expand(&fx, &path))
+            .collect();
+        // A login of this agent, a folder that holds one, or a file beside one in
+        // a folder of the agent.
+        let own = |path: &Path| {
+            logins.iter().any(|login| {
+                let folder = login.parent().expect("a folder");
+                login.starts_with(path) || (!in_layout(folder) && path.starts_with(folder))
+            })
+        };
+        assert!(
+            listed.iter().any(|path| own(path)),
+            "the credential list holds no login of {name}: {listed:?}"
+        );
+        for entry in agent.file.values().flat_map(paths_of) {
+            let path = expand(&fx, &entry);
+            assert!(
+                !in_layout(&path),
+                "{name} names {entry}, which the default layout covers"
+            );
+            let other = listed
+                .iter()
+                .find(|other| other.starts_with(&path) && !own(other));
+            assert_eq!(other, None, "{name} names {entry}");
+        }
+    }
+
+    // The jail hides the keys of the user, whichever agent runs.
+    fx.config(BIN);
+    fx.setup();
+    assert!(fx.exists("~/.ssh/id_ed25519"));
+    for agent in &agents {
+        let search = "!ls -d ~/.ssh >/dev/null 2>&1 && echo there || echo absent";
+        let outcome = prompt(&fx, &project, &agent.command, search).exits(0);
+        assert_eq!(outcome.stdout, "answer 1\nabsent\n", "{}", agent.command);
+    }
+}
+
 /// VERIFIES agents:login-is-hidden-where-possible
 #[test]
 fn login_is_hidden_where_possible() {
@@ -156,7 +287,8 @@ fn token_variable_is_handed_over() {
     let project = fx.repository("~/Projects/foo");
     let claude = Agent::install(&fx, "claude");
     let variable = claude.login("token_env").expect("a variable of the token");
-    let pipe = claude.login("pipe_env").expect("a variable of the pipe");
+    // Claude Code reads the token from the pipe whose number this variable holds.
+    let pipe = "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR";
     fx.config(BIN);
     fx.setup();
     let token = fx.secret("login");

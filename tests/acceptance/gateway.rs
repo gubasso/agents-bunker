@@ -1,16 +1,19 @@
 //! The tests of `SPEC-gateway.md`.
 
 use std::fmt::Write as _;
+use std::io::Write as _;
+use std::net::{Ipv4Addr, TcpStream};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::support::Fixture;
+use crate::support::broken::{Broken, read_until};
 use crate::support::forge::Forge;
-use crate::support::http::{Answer, Server, get, send, send_json};
-use crate::support::process::{listeners, loopback, throughout};
+use crate::support::http::{Answer, Server, get, send, send_json, try_send};
+use crate::support::process::{LIMIT, listeners, loopback, signal, throughout};
 use crate::support::service::{DEMO, demo, demo_server, service};
-use crate::support::storage::{Storage, dav};
+use crate::support::storage::{Storage, dav, storage_table};
+use crate::support::{Fixture, until};
 
 const PROBE: &str = "/__agents_bunker_probe";
 
@@ -350,31 +353,138 @@ fn new_credential_needs_no_restart() {
 /// VERIFIES gateway:gateway-keeps-no-record-of-requests
 #[test]
 fn gateway_keeps_no_record_of_requests() {
+    const PART: &str = "marked-answer-body ";
     let fx = Fixture::new();
-    let server = demo_server();
-    let demo = demo(&fx, &server);
-    let down = service(&fx, "down", "http://127.0.0.1:1", "", DEMO);
-    fx.config(&format!("{}{LISTED}{}", demo.table, down.table));
-    let gateway = fx.gateway(&[demo.port, down.port]);
+    let answer = |status| Answer::text(status, PART).with("x-answer", "marked-answer-header");
+    let up = Server::start(move |_| answer(200));
+    let silent = Server::start(|_| Answer::HangUp);
+    let broken = Broken::start(
+        "x-answer: marked-answer-header\r\n",
+        PART,
+        "marked-request-body",
+    );
+    let closed = format!("http://127.0.0.1:{}", fx.port());
+    // Each service has its credential in a header of its own name.
+    let mut tables = String::new();
+    let mut ports = Vec::new();
+    let mut tokens = Vec::new();
+    for (name, url) in [
+        ("up", &up.url),
+        ("silent", &silent.url),
+        ("closed", &closed),
+        ("broken", &broken.url),
+    ] {
+        let service = service(&fx, name, url, "", DEMO);
+        let file = format!("~/.config/agents-bunker/services/{name}.toml");
+        let text = fx.read(&file).replace(
+            "header = \"Authorization\"\nform = \"Bearer {token}\"",
+            &format!("header = \"X-Of-{name}\"\nform = \"{{token}}\""),
+        );
+        assert!(text.contains("X-Of-"), "{text}");
+        fx.write(&file, &text);
+        tables.push_str(&service.table);
+        writeln!(tables, "[services.{name}.projects.\"acme/foo\"]").expect("a text");
+        ports.push(service.port);
+        tokens.push(service.token);
+    }
+    // A storage service answers through a program that the gateway starts.
+    let cloud = Server::start(move |seen| match seen.method.as_str() {
+        "PROPFIND" => Answer::text(404, "nothing here"),
+        "PUT" => answer(403),
+        _ => Answer::text(201, ""),
+    });
+    fx.write(
+        "~/.config/rclone/rclone.conf",
+        &format!(
+            "[cloud]\ntype = webdav\nurl = {}\nvendor = other\n",
+            cloud.url
+        ),
+    );
+    let (storage, table) = storage_table(&fx, "files", "cloud:", "encrypted = false\n");
+    fx.config(&format!("{tables}{table}"));
+    let [up_port, silent_port, closed_port, broken_port] = ports[..] else {
+        panic!("four ports");
+    };
+    ports.push(storage);
+    // The rule holds for each level of a line, whatever the caller asks for.
+    let start = fx.ab(&["gateway"]).env("RUST_LOG", "trace");
+    let mut gateway = fx.gateway_with(start, &ports);
 
     let headers = [
-        ("x-demo", "marked-header"),
+        ("authorization", "marked-authorization"),
+        ("cookie", "marked-cookie"),
+        ("x-demo", "marked-request-header"),
         ("content-type", "application/json"),
     ];
-    let body = json!({ "text": "marked-body" }).to_string();
-    let post = |port, path| send("POST", port, path, &headers, body.clone()).status;
-    assert_eq!(post(demo.port, "/api/projects/acme/foo/notes"), 200);
-    assert_eq!(post(demo.port, "/api/projects/acme/foo/commits"), 403);
-    assert_eq!(send("GET", down.port, "/api/a", &headers, "").status, 502);
+    let body = json!({ "text": "marked-request-body" }).to_string();
+    let notes = "/api/projects/acme/foo/notes";
+    let post = |port, path| try_send("POST", port, path, &headers, body.clone());
+    let status = |port, path| post(port, path).expect("an answer").status;
+    let clean = |log: &str, case: &str| {
+        for text in tokens.iter().map(String::as_str).chain(["marked-"]) {
+            assert!(!log.contains(text), "{case}: the log holds {text}: {log}");
+        }
+    };
 
-    let mut log = gateway.log();
-    assert!(!log.is_empty(), "the gateway does not log its start");
-    // The end of the gateway closes the log.
-    drop(gateway);
-    write!(log, "{}", fx.read("logs/gateway-1")).expect("a text");
+    assert_eq!(status(up_port, notes), 200);
+    get(up_port, "/api/passed-with-no-record").is(200);
+    assert_eq!(up.seen()[0].header("x-of-up"), tokens[0]);
+    clean(&gateway.log(), "a request that passed");
+    assert_eq!(status(up_port, "/api/projects/acme/foo/commits"), 403);
+    clean(&gateway.log(), "a refused request");
+    for (port, name) in [(closed_port, "closed"), (silent_port, "silent")] {
+        assert_eq!(status(port, notes), 502, "{name}");
+        clean(&gateway.log(), name);
+    }
+    assert_eq!(silent.seen()[0].header("x-of-silent"), tokens[1]);
+
+    // The service closes the connection in the middle of its answer.
+    let ended = |count: usize| {
+        until(LIMIT, "the connection of the service ended", || {
+            (broken.ended().len() >= count).then_some(())
+        });
+    };
+    let _ = post(broken_port, notes);
+    let _ = try_send("GET", broken_port, "/api/chunks", &headers, "");
+    ended(2);
+    clean(&gateway.log(), "a broken answer");
+
+    // The client stops a download.
+    let before = broken.ended().len();
+    let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, broken_port)).expect("a connection");
+    client.set_read_timeout(Some(LIMIT)).expect("a limit");
+    write!(
+        client,
+        "GET /api/long HTTP/1.1\r\nhost: 127.0.0.1:{broken_port}\r\nx-demo: marked-request-header\r\n\r\n"
+    )
+    .expect("the gateway reads");
+    read_until(&mut client, PART).expect("the start of the download");
+    drop(client);
+    ended(before + 1);
+    clean(&gateway.log(), "a stopped download");
+    for head in broken.ended() {
+        assert!(head.contains(&tokens[3]), "no credential in {head}");
+    }
+
+    // The storage service refuses a file, and its answer has a text.
+    let refused = dav("PUT", storage, "/file", "marked-request-body").status;
+    assert!((400..600).contains(&refused), "the status is {refused}");
     assert!(
-        !log.contains("marked-"),
-        "the log holds a part of a request: {log}"
+        cloud.lines().contains(&"PUT /file".to_owned()),
+        "{:?}",
+        cloud.lines()
+    );
+    clean(&gateway.log(), "a storage service with an error");
+
+    // The end of the gateway completes the log.
+    signal("TERM", gateway.process.0.id());
+    gateway.process.wait(LIMIT);
+    let log = gateway.log();
+    assert!(!log.is_empty(), "the gateway does not log its start");
+    clean(&log, "the whole log");
+    assert!(
+        !log.contains("passed-with-no-record"),
+        "the log holds a request that passed: {log}"
     );
 }
 
