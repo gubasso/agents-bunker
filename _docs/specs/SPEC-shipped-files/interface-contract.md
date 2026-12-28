@@ -108,7 +108,7 @@ These facts serve `shipped-files:forges-and-services-are-shipped` and `answers:n
 
 - `glab` uses plain HTTP with `GITLAB_HOST` as host and port and with `GLAB_API_PROTOCOL=http`. An `http://` start in `GITLAB_HOST` does not replace the second variable.
 - `glab api --paginate` follows the absolute address in the `Link` header.
-- The download of a release file uses an absolute address from the body of an answer, so it goes past the gateway with the dummy token. `glab api` with the path of the file works.
+- The download of a release file uses an absolute address from the body of an answer, so it goes past the gateway, with no token. `glab api` with the path of the file works.
 
 ## Facts about Firecrawl
 
