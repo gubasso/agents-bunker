@@ -54,3 +54,6 @@ scope = "" # P: one paragraph naming what the project does not own and where to 
 
 [setup]
 required_check = "gate" # P: the check the trunk ruleset requires before a release request merges
+
+[setup.bot]
+app_id = "4383445" # N: public App identifier; private credentials stay outside this file

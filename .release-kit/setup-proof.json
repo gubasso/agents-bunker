@@ -1,0 +1,204 @@
+{
+  "schema": "rk.setup-proof/1",
+  "rk_version": "0.12.7",
+  "verified_at": "2026-12-28T06:07:38Z",
+  "subject": {
+    "target": {
+      "bot_app_id": "4383445",
+      "capabilities": "{\"nix_packaging\":true,\"reporting_policy\":true,\"scorecard\":false,\"workflow_guards\":false}",
+      "forge": "github",
+      "host": "github.com",
+      "integration": "\"local\"",
+      "line_prefix": "release/",
+      "lines_ruleset": "release-lines",
+      "profile": "{\"technologies\":[\"rust\"],\"forge\":\"github\",\"release\":{\"mode\":\"automatic\",\"driver\":\"rust\",\"style\":\"trunk\",\"line_prefix\":\"release/\"}}",
+      "protection": "{\"trunk_ruleset\":null,\"safety_ruleset\":null,\"tag_ruleset\":\"release-tags\",\"lines_ruleset\":\"release-lines\",\"updates_ruleset\":null,\"tag_creation_ruleset\":\"release-tag-creation\",\"release_branch_ruleset\":\"release-branches\",\"release_environment\":\"release\",\"title_check\":\"pr-title\",\"tag_pattern\":\"refs/tags/v*\",\"bypass_actors\":[\"repository-admin\"],\"allowed_merge_methods\":[\"squash\"],\"strict_required_status_checks\":true,\"owned_trunk_rules\":[\"deletion\",\"non_fast_forward\",\"pull_request\",\"required_status_checks\"],\"required_approving_review_count\":0,\"dismiss_stale_reviews_on_push\":false,\"require_code_owner_review\":false,\"require_last_push_approval\":false,\"github\":{\"squash_title_source\":\"PR_TITLE\",\"squash_body_source\":\"PR_BODY\"},\"gitlab\":{\"merge_method\":\"ff\",\"squash_option\":\"always\",\"squash_commit_template\":\"%{title}\",\"push_access_level\":40,\"merge_access_level\":40}}",
+      "release_branch_ruleset": "release-branches",
+      "release_lines": "false",
+      "repo": "gubasso/agents-bunker",
+      "required_check": "gate",
+      "retired_branches": "[\"main\",\"develop\"]",
+      "safety_ruleset": "master-safety",
+      "tag_creation_ruleset": "release-tag-creation",
+      "tag_ruleset": "release-tags",
+      "title_check": "pr-title",
+      "trunk": "master",
+      "trunk_ruleset": "master-protection",
+      "updates_ruleset": "master-updates"
+    },
+    "steps": [
+      {
+        "name": "package-check",
+        "proves": "the package is publishable with no credentials, and carries the reporting policy and none of release-kit's own files where the binding can list it",
+        "prerequisites": [],
+        "stance": "applicable"
+      },
+      {
+        "name": "default-branch",
+        "proves": "the trunk is the default branch",
+        "prerequisites": [],
+        "stance": "applicable"
+      },
+      {
+        "name": "single-trunk",
+        "proves": "no long-lived branch besides the trunk remains",
+        "prerequisites": [
+          "default-branch"
+        ],
+        "stance": "applicable"
+      },
+      {
+        "name": "merge-cleanup",
+        "proves": "the forge deletes a branch when its merge lands",
+        "prerequisites": [
+          "default-branch"
+        ],
+        "stance": "not-applicable",
+        "reason": "capabilities.workflow_guards is false, so the workflow guards are not selected"
+      },
+      {
+        "name": "branch-reminder",
+        "proves": "a pull reminds the operator when a merged branch lingers locally",
+        "prerequisites": [],
+        "stance": "not-applicable",
+        "reason": "capabilities.workflow_guards is false, so the workflow guards are not selected"
+      },
+      {
+        "name": "ci-permissions",
+        "proves": "CI may write and open requests",
+        "prerequisites": [],
+        "stance": "applicable"
+      },
+      {
+        "name": "install-bot",
+        "proves": "the bot identity can act on this project",
+        "prerequisites": [],
+        "stance": "applicable"
+      },
+      {
+        "name": "bot-secrets",
+        "proves": "the bot credentials are stored on the project",
+        "prerequisites": [],
+        "stance": "applicable"
+      },
+      {
+        "name": "forge-version",
+        "proves": "the forge meets the convention's minimum version",
+        "prerequisites": [],
+        "stance": "applicable"
+      },
+      {
+        "name": "protect-trunk",
+        "proves": "the trunk takes no direct push, merges only by squash with the request's title and body as the message, and requires the named check",
+        "prerequisites": [
+          "default-branch",
+          "forge-version"
+        ],
+        "stance": "applicable"
+      },
+      {
+        "name": "protect-tags",
+        "proves": "v* is protected as far as the forge allows",
+        "prerequisites": [],
+        "stance": "applicable"
+      },
+      {
+        "name": "protect-release-lines",
+        "proves": "release/* cannot be force-pushed or deleted",
+        "prerequisites": [],
+        "stance": "applicable"
+      },
+      {
+        "name": "protect-release-branches",
+        "proves": "only the release actors create or update a release line or a release request branch",
+        "prerequisites": [],
+        "stance": "applicable"
+      },
+      {
+        "name": "merge-on-order",
+        "proves": "no release request stands armed to merge itself",
+        "prerequisites": [],
+        "stance": "applicable"
+      },
+      {
+        "name": "protections-check",
+        "proves": "exactly the owned protections, with those rules",
+        "prerequisites": [],
+        "stance": "applicable"
+      },
+      {
+        "name": "private-vulnerability-reporting",
+        "proves": "a vulnerability report has a private intake path, with the forge's limits named",
+        "prerequisites": [],
+        "stance": "applicable"
+      }
+    ]
+  },
+  "subject_digest": "b5d1292f541459be6e4630f18d63809644d7e83d8ec23c0f69e83e7218460577",
+  "steps": [
+    {
+      "name": "package-check",
+      "state": "satisfied"
+    },
+    {
+      "name": "default-branch",
+      "state": "satisfied"
+    },
+    {
+      "name": "single-trunk",
+      "state": "satisfied"
+    },
+    {
+      "name": "merge-cleanup",
+      "state": "not-applicable"
+    },
+    {
+      "name": "branch-reminder",
+      "state": "not-applicable"
+    },
+    {
+      "name": "ci-permissions",
+      "state": "satisfied"
+    },
+    {
+      "name": "install-bot",
+      "state": "satisfied"
+    },
+    {
+      "name": "bot-secrets",
+      "state": "satisfied"
+    },
+    {
+      "name": "forge-version",
+      "state": "satisfied"
+    },
+    {
+      "name": "protect-trunk",
+      "state": "satisfied"
+    },
+    {
+      "name": "protect-tags",
+      "state": "satisfied"
+    },
+    {
+      "name": "protect-release-lines",
+      "state": "skipped"
+    },
+    {
+      "name": "protect-release-branches",
+      "state": "satisfied"
+    },
+    {
+      "name": "merge-on-order",
+      "state": "satisfied"
+    },
+    {
+      "name": "protections-check",
+      "state": "satisfied"
+    },
+    {
+      "name": "private-vulnerability-reporting",
+      "state": "satisfied"
+    }
+  ]
+}
