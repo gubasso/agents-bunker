@@ -59,6 +59,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=tools::tools_are_proposed
 
 Where the configuration of a project names a tool and a storage service under `large_files`, the jail MUST set up that tool for that service in the sessions of that project only.
 
+It gives the tool the address and the fixed login of the service. The user adds the remote of the tool to the project, and the program adds none.
+
 #### Scenario: Two projects, two tools
 
 - GIVEN `~/Projects/photos` names `git-annex` and `~/Projects/model` names `dvc`, both with the service `nextcloud`

@@ -18,6 +18,8 @@ These files serve `shipped-files:forges-and-services-are-shipped`.
 
 The GitHub file asks for `settings.app_id` and `settings.installation_id` where the user gives a `signing_key`.
 
+The local address of `github` takes the REST requests of the API below `/api/v3/` and its GraphQL requests at `/api/graphql`.
+
 ### Actions
 
 The defaults serve `shipped-files:daily-work-passes-by-default` and `shipped-files:risky-actions-are-refused-by-default`.
@@ -100,3 +102,4 @@ These facts serve `shipped-files:starting-set-of-tools` and `tools:large-files-t
 - An address `webdav://<host>:<port>` uses plain HTTP. With an address `http://`, DVC does not send `user` and `password` in a form that a WebDAV server accepts.
 - The folder that the address names must exist, because DVC does not create it. The root of the server works.
 - A remote in the global configuration of DVC works with no change in the project.
+- DVC writes to `/var/tmp/dvc` and stops when it cannot. With `DVC_SITE_CACHE_DIR` set to a writable folder, it works.

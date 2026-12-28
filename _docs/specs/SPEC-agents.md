@@ -78,6 +78,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=agents::agent_file_holds_
 
 Where an agent can start with no login file in the jail, its agent file MUST hide that file.
 
+A login in the same file as the state of its agent stays visible, and `agents:needed-login-is-an-accepted-risk` covers it.
+
 #### Scenario: An agent that takes its token from the caller
 
 - GIVEN Claude Code gets its token from the caller, and its login file is on the host
