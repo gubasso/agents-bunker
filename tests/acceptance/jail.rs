@@ -99,6 +99,16 @@ fn run_returns_the_status_of_the_command() {
     assert_eq!(status(&["sh", "-c", "kill -s KILL $$"]), 128 + 9);
 }
 
+/// The first version in a text that is newer than 0.8.0.
+fn newer_version(text: &str) -> Option<&str> {
+    text.split(|letter: char| !letter.is_ascii_digit() && letter != '.')
+        .map(|word| word.trim_matches('.'))
+        .find(|word| {
+            let parts: Result<Vec<u32>, _> = word.split('.').map(str::parse).collect();
+            parts.is_ok_and(|parts| parts.len() > 1 && parts.as_slice() > &[0, 8, 0][..])
+        })
+}
+
 /// VERIFIES jail:failed-start-runs-nothing
 #[test]
 fn failed_start_runs_nothing() {
@@ -121,7 +131,44 @@ fn failed_start_runs_nothing() {
         .go()
         .exits(70)
         .stderr_says(&["user namespaces"]);
+    assert!(!project.join("ran").exists(), "the command ran");
 
+    // The old program works, so a start that ignores its version runs the command.
+    let shell = |script: &str| fx.start(&["sh", "-c", script]).go().exits(0).stdout;
+    let real = shell("command -v bwrap");
+    let old = format!(
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'bubblewrap 0.8.0'; exit; fi\nexec '{}' \"$@\"\n",
+        real.trim_end()
+    );
+    let stand_in = fx.script("bin/bwrap", &old);
+    let outcome = fx
+        .ab(&["run", "--", "touch", "ran"])
+        .dir(&project)
+        .go()
+        .exits(70)
+        .stderr_says(&["bwrap"]);
+    assert!(!project.join("ran").exists(), "the command ran");
+    let oldest = newer_version(&outcome.stderr)
+        .unwrap_or_else(|| panic!("stderr names no version that works: {outcome:#?}"));
+
+    // The host has no bwrap. The other programs can share a folder with it, so
+    // links keep them on the `PATH`.
+    fs::remove_file(stand_in).expect("the stand-in goes");
+    for name in ["git", "rclone", "ssh", "touch"] {
+        let program = shell(&format!("command -v {name}"));
+        fx.link(program.trim_end(), format!("bin/{name}"));
+    }
+    let path = shell("printf %s \"$PATH\"");
+    let folders: Vec<&str> = path
+        .split(':')
+        .filter(|folder| !Path::new(folder).join("bwrap").exists())
+        .collect();
+    fx.ab(&["run", "--", "touch", "ran"])
+        .dir(&project)
+        .env("PATH", folders.join(":"))
+        .go()
+        .exits(70)
+        .stderr_says(&["bwrap", oldest]);
     assert!(!project.join("ran").exists(), "the command ran");
 }
 
