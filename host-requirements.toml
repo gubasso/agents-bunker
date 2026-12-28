@@ -1,0 +1,21 @@
+# The tools that the host supplies to this project: the ones that .envrc, the
+# justfile, and the hooks call. flake.nix, Cargo.toml, and
+# .pre-commit-config.yaml own every other tool. `exobrain host-check` reads this
+# file.
+schema = 1
+
+# 2.0.0 is the first release with `exobrain outdated`, which .envrc runs.
+[tools.exobrain]
+version = ">=2.0.0"
+
+[tools.git]
+version = ">=2.36.0"
+
+# The compile cache of .envrc. `nix develop` and CI build without it.
+[tools.kache]
+
+[tools.nix]
+
+# minimum_prek_version in .pre-commit-config.yaml sets the version.
+[tools.prek]
+version = "*"

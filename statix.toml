@@ -1,0 +1,2 @@
+# statix walks the tree itself, so its scope stands here.
+ignore = [".direnv", "result", "target"]
