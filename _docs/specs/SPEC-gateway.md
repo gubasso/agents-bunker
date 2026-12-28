@@ -156,13 +156,27 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::new_credential_n
 
 ### `gateway:gateway-keeps-no-record-of-requests` — The gateway keeps no record of a request
 
-The gateway MUST NOT log the headers or the body of a request, and logs only its own start, stop, and errors.
+The gateway MUST log only its own start, stop, and errors, and write no header and no body of a request or an answer into any line of its log.
+
+This holds for each header name, for each level of a line, for the headers that the gateway adds itself, such as the credential of a service, and for the lines of a program that the gateway starts.
 
 #### Scenario: Search the journal
 
 - GIVEN a session sent requests with a body and headers
 - WHEN the user searches the journal of the gateway for the text of a header
 - THEN nothing matches
+
+#### Scenario: A service does not answer
+
+- GIVEN a service with its credential in a header of its own name, and an upstream that does not answer
+- WHEN a client sends a request with a header to that service
+- THEN the answer is 502, and the log of the gateway holds neither the credential nor the text of the header
+
+#### Scenario: An answer breaks in the middle
+
+- GIVEN a service with its credential in a header of its own name
+- WHEN the upstream closes the connection in the middle of an answer, or the client stops a download
+- THEN the log of the gateway holds neither the credential nor any other header or body of the request and the answer
 
 Verify: `cargo nextest run --test acceptance -E 'test(=gateway::gateway_keeps_no_record_of_requests)'`
 
