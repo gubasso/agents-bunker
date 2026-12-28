@@ -42,6 +42,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=skills::two_skills_are_sh
 
 When the user accepts it in `agents-bunker setup skills`, the program MUST install both skills in the skill folders of the user for each configured agent, and in no project.
 
+A configured agent is one that the configuration lists under `agents`, or whose command is on the host.
+
 #### Scenario: Two agents
 
 - GIVEN the user uses Claude Code and Codex

@@ -26,6 +26,7 @@ The public interface of `SPEC-tools.md`.
 | `writable`             | list of paths    | no       | Caches and state of the tool, in the form of `jail.writable`                                                                                          |
 | `env`                  | table of strings | no       | Variables. In a file of the kind `large-files`, `{storage_url}`, `{storage_user}`, and `{storage_password}` stand for the address and the fixed login |
 | `git_config`           | table of strings | no       | Git settings of the session                                                                                                                           |
+| `session_files`        | list of tables   | no       | `{ path, content }`, a client file that the jail shows, apart from the files of the user                                                              |
 | `login.files`          | list of paths    | no       | Login files that the tool renews itself                                                                                                               |
 | `login.visible_reason` | string           | no       | Why they must be in the jail. Required with `login.files`                                                                                             |
 | `host_files`           | list of tables   | no       | `{ path, content }`, text that `setup tool` adds on the host                                                                                          |

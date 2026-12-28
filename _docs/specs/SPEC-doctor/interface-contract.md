@@ -66,7 +66,7 @@ While the configuration holds an error, only these checks run: `config-valid`, `
 | `checks[].id`          | string         | yes            | The id of the check                                                                                            |
 | `checks[].category`    | string         | yes            | The category                                                                                                   |
 | `checks[].kind`        | string         | yes            | `hard`, `soft`, or `note`. A note never changes the status                                                     |
-| `checks[].status`      | string         | yes            | `pass`, `warn`, or `fail`                                                                                      |
+| `checks[].status`      | string         | yes            | `pass`, `warn`, or `fail`. A check of the kind `note` always has `pass`, and its message holds what it found   |
 | `checks[].message`     | string         | yes            | What the check found, with no secret                                                                           |
 | `checks[].remediation` | string or null | yes            | The next step, or null when the check passes                                                                   |
 

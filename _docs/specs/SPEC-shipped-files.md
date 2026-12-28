@@ -183,6 +183,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::push_cover
 
 Where GitHub is enabled, `gh` MUST find the repository of the current clone in the jail.
 
+The current clone is the one of the folder where `gh` runs, also when the session started in another folder. `gh` never acts on the repository of another clone.
+
 #### Scenario: View a pull request
 
 - GIVEN a session in a clone of `acme/foo`

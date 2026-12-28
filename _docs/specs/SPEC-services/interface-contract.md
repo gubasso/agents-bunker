@@ -47,26 +47,26 @@ The actions of the shipped files are in [their contract](../SPEC-shipped-files/i
 - Encoding and syntax: UTF-8 TOML, with the common fields of [the catalog](../SPEC-catalog/interface-contract.md#file-formats)
 - Rule: `services:service-starts-from-a-template`
 
-| Field               | Type             | Required | Meaning                                                                                                                                  |
-| ------------------- | ---------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `port`              | integer          | yes      | The default port                                                                                                                         |
-| `url`               | string           | no       | The default address. Without it, the configuration must set one                                                                          |
-| `tls`               | boolean          | no       | The gateway serves HTTPS. The default is `false`                                                                                         |
-| `projects`          | boolean          | no       | The service has projects. The default is `true`                                                                                          |
-| `upstreams`         | list of tables   | no       | The parts of the service, below. Without it, each request goes to `url`                                                                  |
-| `credential.header` | string           | no       | The header that carries the credential                                                                                                   |
-| `credential.form`   | string           | no       | The value of the header, where `{token}` stands for the token                                                                            |
-| `credential.remove` | list of strings  | no       | More headers of the client to remove                                                                                                     |
-| `git.addresses`     | list of strings  | no       | Address starts that git sends to the gateway. `{url}` stands for the address of the service, and `{host}` for its host name              |
-| `commands.<name>`   | string           | no       | A command of an SSH server, and the action that decides it                                                                               |
-| `settings`          | list of strings  | no       | Names of the values that the user must give under `settings`                                                                             |
-| `credential.renew`  | table            | no       | How the program renews the token, in [the tokens contract](../SPEC-tokens/interface-contract.md#file-formats)                            |
-| `actions.<action>`  | table            | yes      | `{ default, listed_only, covers }`: two booleans and one sentence. Each action except `read` is `listed_only` in a service with projects |
-| `rules`             | list of tables   | yes      | [Rules](../SPEC-gateway/interface-contract.md#file-formats)                                                                              |
-| `session.env`       | table of strings | no       | Variables of a session, where `{gateway_url}` stands for the local address                                                               |
-| `git.config`        | table of strings | no       | Git settings of the session                                                                                                              |
-| `session.files`     | list of tables   | no       | `{ path, content }`, a client file that the jail shows                                                                                   |
-| `test`              | table            | yes      | `{ method, path, status }`, the request of `service test`                                                                                |
+| Field               | Type             | Required | Meaning                                                                                                                                          |
+| ------------------- | ---------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `port`              | integer          | yes      | The default port                                                                                                                                 |
+| `url`               | string           | no       | The default address. Without it, the configuration must set one                                                                                  |
+| `tls`               | boolean          | no       | The gateway serves HTTPS. The default is `false`                                                                                                 |
+| `projects`          | boolean          | no       | The service has projects. The default is `true`                                                                                                  |
+| `upstreams`         | list of tables   | no       | The parts of the service, below. Without it, each request goes to `url`                                                                          |
+| `credential.header` | string           | no       | The header that carries the credential                                                                                                           |
+| `credential.form`   | string           | no       | The value of the header, where `{token}` stands for the token                                                                                    |
+| `credential.remove` | list of strings  | no       | More headers of the client to remove                                                                                                             |
+| `git.addresses`     | list of strings  | no       | Address starts that git sends to the gateway. `{url}` stands for the address of the service, and `{host}` for its host name                      |
+| `commands.<name>`   | string           | no       | A command of an SSH server, and the action that decides it                                                                                       |
+| `settings`          | list of strings  | no       | Names of the values that the user must give under `settings`                                                                                     |
+| `credential.renew`  | table            | no       | How the program renews the token, in [the tokens contract](../SPEC-tokens/interface-contract.md#file-formats)                                    |
+| `actions.<action>`  | table            | yes      | `{ default, listed_only, covers }`: two booleans and one sentence. Each action except `read` is `listed_only` in a service with projects         |
+| `rules`             | list of tables   | yes      | [Rules](../SPEC-gateway/interface-contract.md#file-formats)                                                                                      |
+| `session.env`       | table of strings | no       | Variables of a session, where `{gateway_url}` stands for the local address, and `{gateway_host}` for its host and port, such as `127.0.0.1:8080` |
+| `git.config`        | table of strings | no       | Git settings of the session                                                                                                                      |
+| `session.files`     | list of tables   | no       | `{ path, content }`, a client file that the jail shows. The names of `session.env` also stand in `content`                                       |
+| `test`              | table            | yes      | `{ method, path, status }`, the request of `service test`                                                                                        |
 
 An entry of `upstreams`, by `gateway:one-port-serves-each-part-of-a-service`:
 

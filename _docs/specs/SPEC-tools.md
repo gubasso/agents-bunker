@@ -21,7 +21,7 @@ What the program knows about the development tools and the large file tools of t
 
 ### `tools:listed-tool-opens-in-each-session` — A listed tool works in each session
 
-Where the configuration lists a tool under `tools`, the jail MUST open the paths and set the variables of its tool file in each session.
+Where the configuration lists a tool under `tools`, the jail MUST open the paths, show the client files, and set the variables of its tool file in each session.
 
 #### Scenario: The package cache of a tool
 

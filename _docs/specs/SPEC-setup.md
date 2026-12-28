@@ -106,11 +106,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::setup_refuses_in_t
 
 ### `setup:setup-without-a-terminal-needs-yes` — Setup without a terminal needs a flag
 
-If no terminal is attached and the user passed none of `--yes`, `--check`, and `--print`, then the program MUST exit with 77 and change nothing.
+If a change waits for a yes and no terminal is attached or the user passed `--json`, then `agents-bunker setup` and each of its subcommands MUST exit with 77 and change nothing.
+
+Nothing waits for a yes with `--yes`, `--check`, or `--print`, or where there is nothing to change.
 
 #### Scenario: A script forgets the flag
 
-- GIVEN a script with no terminal
+- GIVEN a script with no terminal, on a host that is not ready
 - WHEN it runs `agents-bunker setup`
 - THEN the exit code is 77, and the output names `--yes`
 
@@ -119,6 +121,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::setup_without_a_te
 ### `setup:second-run-changes-nothing` — A second run changes nothing
 
 When the user runs `agents-bunker setup` on a host that is ready, the program MUST change nothing and exit with 0.
+
+This also holds with no terminal and no flag.
 
 #### Scenario: Run it again
 

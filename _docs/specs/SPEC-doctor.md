@@ -95,6 +95,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=doctor::side_is_found_by_
 
 The program MUST run the checks of a service, a storage service, or a tool only when the configuration uses it, and those of an agent only when the configuration lists it or its command is on the host.
 
+The checks of the gateway and of its local addresses run only when at least one service is enabled.
+
 #### Scenario: No storage
 
 - GIVEN no storage service is enabled, and rclone is not on the host
