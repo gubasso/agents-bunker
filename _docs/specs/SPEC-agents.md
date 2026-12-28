@@ -5,6 +5,7 @@
 - [Purpose](#purpose)
 - [Requirements](#requirements)
   - [`agents:any-program-can-start-an-agent` — Any program can start an agent in the jail](#agentsany-program-can-start-an-agent--any-program-can-start-an-agent-in-the-jail)
+  - [`agents:arguments-reach-the-command-unchanged` — The arguments reach the command unchanged](#agentsarguments-reach-the-command-unchanged--the-arguments-reach-the-command-unchanged)
   - [`agents:profile-is-chosen-by-name-or-command` — The profile comes from the flag or the command](#agentsprofile-is-chosen-by-name-or-command--the-profile-comes-from-the-flag-or-the-command)
   - [`agents:agent-file-extends-another` — An agent file can extend another](#agentsagent-file-extends-another--an-agent-file-can-extend-another)
   - [`agents:agent-file-holds-only-its-own-needs` — An agent file holds only the needs of its agent](#agentsagent-file-holds-only-its-own-needs--an-agent-file-holds-only-the-needs-of-its-agent)
@@ -34,6 +35,20 @@ The program MUST start each command that a caller passes to `agents-bunker run`,
 - THEN the agent runs in the jail, and the session manager needs no knowledge of the jail
 
 Verify: `cargo nextest run --test acceptance -E 'test(=agents::any_program_can_start_an_agent)'`
+
+### `agents:arguments-reach-the-command-unchanged` — The arguments reach the command unchanged
+
+The program MUST give the command each argument that follows its name, unchanged and in the same order, a first `--` included.
+
+A flag of `agents-bunker run` stands before the command, and a `--` before the command is optional. The `args` of an agent file come before the arguments of the caller.
+
+#### Scenario: A command with its own separator
+
+- GIVEN the program `show-args` prints each of its arguments on one line
+- WHEN the user runs `agents-bunker run show-args -- --help --profile x`
+- THEN the output is `--`, `--help`, `--profile`, and `x`, and `agents-bunker` prints no help
+
+Verify: `cargo nextest run --test acceptance -E 'test(=agents::arguments_reach_the_command_unchanged)'`
 
 ### `agents:profile-is-chosen-by-name-or-command` — The profile comes from the flag or the command
 

@@ -32,7 +32,6 @@ A check id is stable. The side says where the check runs.
 | `jail`    | `desktop-closed`       | jail | hard | `doctor:desktop-refuses-the-jail`             |
 | `network` | `gateway-running`      | host | hard | `gateway:one-local-port-per-service`          |
 | `network` | `local-address-only`   | host | hard | `gateway:one-local-port-per-service`          |
-| `network` | `certificate-trusted`  | both | hard | `gateway:https-where-the-client-needs-it`     |
 | `network` | `services-answer`      | both | hard | `gateway:gateway-answers-its-own-probe`       |
 | `network` | `client-settings`      | jail | hard | `services:session-gets-only-enabled-services` |
 | `network` | `permissions-match`    | jail | hard | `doctor:permissions-behave-as-configured`     |

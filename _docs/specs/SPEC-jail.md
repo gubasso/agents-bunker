@@ -17,11 +17,11 @@
   - [`jail:read-only-inside-writable` — A folder can be read-only inside a writable one](#jailread-only-inside-writable--a-folder-can-be-read-only-inside-a-writable-one)
   - [`jail:variables-can-name-folders` — A variable can name a folder](#jailvariables-can-name-folders--a-variable-can-name-a-folder)
   - [`jail:masked-folder-keeps-named-parts` — A masked folder keeps only its named parts](#jailmasked-folder-keeps-named-parts--a-masked-folder-keeps-only-its-named-parts)
+  - [`jail:terminal-takes-no-input-from-the-jail` — The terminal takes no input from the jail](#jailterminal-takes-no-input-from-the-jail--the-terminal-takes-no-input-from-the-jail)
   - [`jail:host-sockets-are-closed` — The sockets of the desktop and the key agents are closed](#jailhost-sockets-are-closed--the-sockets-of-the-desktop-and-the-key-agents-are-closed)
   - [`jail:network-and-processes-are-shared` — The network and the process table are those of the host](#jailnetwork-and-processes-are-shared--the-network-and-the-process-table-are-those-of-the-host)
   - [`jail:jail-ends-with-its-parent` — The jail ends with its parent](#jailjail-ends-with-its-parent--the-jail-ends-with-its-parent)
   - [`jail:configuration-sets-variables` — The configuration sets variables in the jail](#jailconfiguration-sets-variables--the-configuration-sets-variables-in-the-jail)
-  - [`jail:gateway-certificate-is-trusted` — The jail trusts the certificate of the gateway](#jailgateway-certificate-is-trusted--the-jail-trusts-the-certificate-of-the-gateway)
   - [`jail:variables-of-the-caller-pass` — The variables of the caller pass](#jailvariables-of-the-caller-pass--the-variables-of-the-caller-pass)
 
 <!--TOC-->
@@ -224,7 +224,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::variables_can_name_
 
 ### `jail:masked-folder-keeps-named-parts` — A masked folder keeps only its named parts
 
-Where an entry masks a folder, the jail MUST show an empty private folder that holds only the subfolders that the entry keeps.
+Where an entry masks a folder, the jail MUST show an empty private folder that holds only the subfolders that the entry keeps and the paths inside it that an entry of `read_only` or `writable` names.
 
 Where the masked folder does not exist and its parent is visible in the jail, the program creates it on the host with mode 0700 before the start, so that it stays hidden when the host fills it later. Both sentences hold inside a read-only folder and inside a writable one.
 
@@ -234,7 +234,25 @@ Where the masked folder does not exist and its parent is visible in the jail, th
 - WHEN a command lists the folder
 - THEN it sees only `history`, and a write into `history` reaches the host
 
+#### Scenario: A settings file inside a masked folder
+
+- GIVEN a folder holds `login.json` and `settings.json`, its entry masks it, and `read_only` names `settings.json`
+- WHEN a command reads both files and writes to the second
+- THEN only the read of `settings.json` passes
+
 Verify: `cargo nextest run --test acceptance -E 'test(=jail::masked_folder_keeps_named_parts)'`
+
+### `jail:terminal-takes-no-input-from-the-jail` — The terminal takes no input from the jail
+
+The jail MUST keep each command from putting input into the terminal of the host.
+
+#### Scenario: A command types for the user
+
+- GIVEN a session runs in a terminal of the host
+- WHEN a command in the jail asks the kernel to put `id` and a line end into the input of that terminal
+- THEN the request fails, and the shell of the host receives nothing
+
+Verify: `cargo nextest run --test acceptance -E 'test(=jail::terminal_takes_no_input_from_the_jail)'`
 
 ### `jail:host-sockets-are-closed` — The sockets of the desktop and the key agents are closed
 
@@ -287,20 +305,6 @@ Where two of them set the same variable, the configuration of the user wins. If 
 - THEN only the first has the variable
 
 Verify: `cargo nextest run --test acceptance -E 'test(=jail::configuration_sets_variables)'`
-
-### `jail:gateway-certificate-is-trusted` — The jail trusts the certificate of the gateway
-
-Where an enabled service uses HTTPS, the jail MUST show at each trust file of the system a bundle that holds the system authorities and the authority of the gateway.
-
-The jail also sets `SSL_CERT_FILE` and `GIT_SSL_CAINFO` to that bundle. Where no enabled service uses HTTPS, the jail shows the trust files of the host.
-
-#### Scenario: A tool that clears its environment
-
-- GIVEN GitHub is enabled
-- WHEN a command starts a child with an empty environment, and the child opens the address of the gateway over HTTPS
-- THEN the certificate is accepted
-
-Verify: `cargo nextest run --test acceptance -E 'test(=jail::gateway_certificate_is_trusted)'`
 
 ### `jail:variables-of-the-caller-pass` — The variables of the caller pass
 

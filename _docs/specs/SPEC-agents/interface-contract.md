@@ -9,22 +9,22 @@ The public interface of `SPEC-agents.md`.
 - Encoding and syntax: UTF-8 TOML, with the common fields of [the catalog](../SPEC-catalog/interface-contract.md#file-formats)
 - Rule: `agents:any-program-can-start-an-agent`
 
-| Field                     | Type             | Required | Meaning                                                                                                                                         |
-| ------------------------- | ---------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `command`                 | string           | yes      | The base name of the command that selects the file                                                                                              |
-| `extends`                 | string           | no       | The agent file that gives each unset field                                                                                                      |
-| `args`                    | list of strings  | no       | Arguments that the program puts before those of the caller                                                                                      |
-| `read_only`               | list of paths    | no       | Paths that the agent reads                                                                                                                      |
-| `writable`                | list of paths    | no       | Paths that hold the state of the agent, in the form of `jail.writable`                                                                          |
-| `masked`                  | list of tables   | no       | `{ path, keep }`, as in `jail.masked`                                                                                                           |
-| `env`                     | table of strings | no       | Variables that only this agent needs                                                                                                            |
-| `protected_project_files` | list of strings  | no       | Files of a project through which the agent starts commands                                                                                      |
-| `skills`                  | path             | no       | The folder where the agent finds the skills of the user                                                                                         |
-| `session_files`           | list of tables   | no       | `{ path, content }`, a client file that the jail shows, apart from the files of the user. It stays in place when the host replaces its own file |
-| `login.files`             | list of paths    | no       | The login files of the agent                                                                                                                    |
-| `login.visible_reason`    | string           | no       | Why the login files must be in the jail. Without it, the jail hides them                                                                        |
-| `login.token_env`         | string           | no       | The variable in which the caller passes the login token                                                                                         |
-| `login.pipe_env`          | string           | no       | The variable that tells the agent the number of the pipe. Required with `token_env`                                                             |
+| Field                     | Type             | Required | Meaning                                                                                                                                                                                                                                                                 |
+| ------------------------- | ---------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `command`                 | string           | yes      | The base name of the command that selects the file                                                                                                                                                                                                                      |
+| `extends`                 | string           | no       | The agent file that gives each unset field                                                                                                                                                                                                                              |
+| `args`                    | list of strings  | no       | Arguments that the program puts before those of the caller                                                                                                                                                                                                              |
+| `read_only`               | list of paths    | no       | Paths that the agent reads                                                                                                                                                                                                                                              |
+| `writable`                | list of paths    | no       | Paths that hold the state of the agent, in the form of `jail.writable`                                                                                                                                                                                                  |
+| `masked`                  | list of tables   | no       | `{ path, keep }`, as in `jail.masked`                                                                                                                                                                                                                                   |
+| `env`                     | table of strings | no       | Variables that only this agent needs                                                                                                                                                                                                                                    |
+| `protected_project_files` | list of strings  | no       | Files of a project through which the agent starts commands                                                                                                                                                                                                              |
+| `skills`                  | path             | no       | The folder where the agent finds the skills of the user                                                                                                                                                                                                                 |
+| `session_files`           | list of tables   | no       | `{ path, content }`, a client file that the jail shows, apart from the files of the user. It stays in place when the host replaces its own file. In `content`, `{main_checkout}` stands for the root of the main checkout, or for the start folder outside a repository |
+| `login.files`             | list of paths    | no       | The login files of the agent                                                                                                                                                                                                                                            |
+| `login.visible_reason`    | string           | no       | Why the login files must be in the jail. Without it, the jail hides them                                                                                                                                                                                                |
+| `login.token_env`         | string           | no       | The variable in which the caller passes the login token                                                                                                                                                                                                                 |
+| `login.pipe_env`          | string           | no       | The variable that tells the agent the number of the pipe. Required with `token_env`                                                                                                                                                                                     |
 
 ## Facts about Claude Code
 
@@ -32,6 +32,14 @@ These facts serve `agents:token-variable-is-handed-over`. They come from a measu
 
 - The variable `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR` holds the number of an open file descriptor that Claude Code inherits.
 - Claude Code reads the login token from that descriptor and sends it as `Authorization: Bearer <token>`.
+
+These facts serve `agents:login-is-hidden-where-possible` and `jail:masked-folder-keeps-named-parts`. They come from a measurement with the same version.
+
+- The state folder is `~/.claude`, or the folder that `CLAUDE_CONFIG_DIR` names. The login file stands directly in it, beside files that a session writes.
+- `.claude.json` holds the keys of MCP servers as plain text. Claude Code replaces the file with a rename.
+- A hook in `settings.json` and an MCP server in `.claude.json` start commands in the next session, also on the host.
+- With `hasCompletedOnboarding` and `theme` in `.claude.json`, Claude Code asks only whether the user trusts the folder. An entry for the root of the main checkout under `projects`, with `hasTrustDialogAccepted`, answers that question.
+- The folder `file-history` holds copies of the files that a session changed.
 
 ## Facts about OpenCode
 

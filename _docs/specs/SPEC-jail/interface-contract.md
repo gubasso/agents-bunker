@@ -4,10 +4,10 @@ The public interface of `SPEC-jail.md`.
 
 ## Commands and flags
 
-| Command             | Flag or argument             | Value                     | Default        | Rule                                          |
-| ------------------- | ---------------------------- | ------------------------- | -------------- | --------------------------------------------- |
-| `agents-bunker run` | `-- <command> [argument...]` | a command                 | required       | `jail:run-returns-the-status-of-the-command`  |
-| `agents-bunker run` | `--profile`                  | the name of an agent file | by the command | `agents:profile-is-chosen-by-name-or-command` |
+| Command             | Flag or argument               | Value                     | Default        | Rule                                           |
+| ------------------- | ------------------------------ | ------------------------- | -------------- | ---------------------------------------------- |
+| `agents-bunker run` | `[--] <command> [argument...]` | a command                 | required       | `agents:arguments-reach-the-command-unchanged` |
+| `agents-bunker run` | `--profile`                    | the name of an agent file | by the command | `agents:profile-is-chosen-by-name-or-command`  |
 
 ## Exit codes
 

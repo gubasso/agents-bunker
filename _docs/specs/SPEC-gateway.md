@@ -9,6 +9,8 @@
   - [`gateway:unmatched-request-is-refused` — A request that no rule allows is refused](#gatewayunmatched-request-is-refused--a-request-that-no-rule-allows-is-refused)
   - [`gateway:refusal-wins` — A refusal wins over a permission](#gatewayrefusal-wins--a-refusal-wins-over-a-permission)
   - [`gateway:unclear-request-is-refused` — A request with no clear project or action is refused](#gatewayunclear-request-is-refused--a-request-with-no-clear-project-or-action-is-refused)
+  - [`gateway:ambiguous-request-is-refused` — A request with two readings is refused](#gatewayambiguous-request-is-refused--a-request-with-two-readings-is-refused)
+  - [`gateway:unknown-host-is-refused` — A request for an unknown host is refused](#gatewayunknown-host-is-refused--a-request-for-an-unknown-host-is-refused)
   - [`gateway:paths-match-after-decoding` — A path matches in its decoded and cleaned form](#gatewaypaths-match-after-decoding--a-path-matches-in-its-decoded-and-cleaned-form)
   - [`gateway:hidden-body-is-refused` — A body that hides its content is refused](#gatewayhidden-body-is-refused--a-body-that-hides-its-content-is-refused)
   - [`gateway:refusal-names-its-reason` — A refusal names its reason and its source](#gatewayrefusal-names-its-reason--a-refusal-names-its-reason-and-its-source)
@@ -17,8 +19,8 @@
   - [`gateway:gateway-keeps-no-record-of-requests` — The gateway keeps no record of a request](#gatewaygateway-keeps-no-record-of-requests--the-gateway-keeps-no-record-of-a-request)
   - [`gateway:gateway-has-no-remote-control` — The gateway takes no command from the network](#gatewaygateway-has-no-remote-control--the-gateway-takes-no-command-from-the-network)
   - [`gateway:gateway-answers-its-own-probe` — The gateway answers its own probe](#gatewaygateway-answers-its-own-probe--the-gateway-answers-its-own-probe)
-  - [`gateway:https-where-the-client-needs-it` — HTTPS where a client needs it](#gatewayhttps-where-the-client-needs-it--https-where-a-client-needs-it)
   - [`gateway:one-port-serves-each-part-of-a-service` — One port serves each part of a service](#gatewayone-port-serves-each-part-of-a-service--one-port-serves-each-part-of-a-service)
+  - [`gateway:service-can-have-a-socket` — A service can also have a Unix socket](#gatewayservice-can-have-a-socket--a-service-can-also-have-a-unix-socket)
   - [`gateway:body-can-name-the-project` — A body can name the project](#gatewaybody-can-name-the-project--a-body-can-name-the-project)
   - [`gateway:unnamed-mutation-is-refused` — A mutation that no rule names is refused](#gatewayunnamed-mutation-is-refused--a-mutation-that-no-rule-names-is-refused)
   - [`gateway:probe-tells-a-decision` — The probe tells a decision and forwards no request](#gatewayprobe-tells-a-decision--the-probe-tells-a-decision-and-forwards-no-request)
@@ -91,6 +93,40 @@ If the gateway cannot tell the action of a request, or the project of a write, t
 - THEN the answer is 403, and the reason says that the project is unknown
 
 Verify: `cargo nextest run --test acceptance -E 'test(=gateway::unclear_request_is_refused)'`
+
+### `gateway:ambiguous-request-is-refused` — A request with two readings is refused
+
+If two servers can read a request in different ways, then the gateway MUST refuse the request and send nothing to the service.
+
+Such a request is a `CONNECT`, an upgrade, or `OPTIONS *`. It holds no `Host` or more than one, or it names an absolute target. It uses a transfer coding other than `chunked`, or its path holds a broken escape, a NUL, or bytes that are not valid UTF-8, such as `%c0%ae`.
+
+A request that names a second method is one too. The name stands in the header `X-HTTP-Method-Override`, `X-HTTP-Method`, or `X-Method-Override`, or in the field `_method` of a form.
+
+#### Scenario: A request with two hosts
+
+- GIVEN a rule allows `GET /api/items`
+- WHEN a client sends that request with two `Host` headers, and then a `CONNECT` to the same port
+- THEN the gateway refuses both, and the service received nothing
+
+#### Scenario: A comment that becomes a delete
+
+- GIVEN `comments` is allowed and `delete` is refused
+- WHEN a client sends an allowed `POST` with `X-HTTP-Method-Override: DELETE`, and then one with the form field `_method=delete`
+- THEN the answer to both is 403, and the service received nothing
+
+Verify: `cargo nextest run --test acceptance -E 'test(=gateway::ambiguous_request_is_refused)'`
+
+### `gateway:unknown-host-is-refused` — A request for an unknown host is refused
+
+If the `Host` of a request is neither the local address of the service nor a name under `hosts` in its service file, then the gateway MUST answer 403 and send nothing to the service.
+
+#### Scenario: A client that names another server
+
+- GIVEN a service file lists `api.example.com` under `hosts`
+- WHEN a client sends one allowed read with that host, and one with the host `other.example.com`
+- THEN the first read passes, and the answer to the second is 403
+
+Verify: `cargo nextest run --test acceptance -E 'test(=gateway::unknown_host_is_refused)'`
 
 ### `gateway:paths-match-after-decoding` — A path matches in its decoded and cleaned form
 
@@ -206,18 +242,6 @@ On a storage service, a request with no login gets 401 in its place.
 
 Verify: `cargo nextest run --test acceptance -E 'test(=gateway::gateway_answers_its_own_probe)'`
 
-### `gateway:https-where-the-client-needs-it` — HTTPS where a client needs it
-
-Where a service file sets `tls`, the gateway MUST serve the port with a certificate from a local authority that the program creates, and keep the key of that authority out of the jail.
-
-#### Scenario: A client that accepts only HTTPS
-
-- GIVEN GitHub is enabled, and `gh` accepts only HTTPS
-- WHEN a session runs `gh api user`
-- THEN it passes with no warning about the certificate, and no path in the jail holds the key of the authority
-
-Verify: `cargo nextest run --test acceptance -E 'test(=gateway::https_where_the_client_needs_it)'`
-
 ### `gateway:one-port-serves-each-part-of-a-service` — One port serves each part of a service
 
 Where a service file lists several `upstreams`, the gateway MUST send each request to the upstream whose path pattern matches first, with the path and the credential form of that upstream.
@@ -225,10 +249,24 @@ Where a service file lists several `upstreams`, the gateway MUST send each reque
 #### Scenario: A forge with two addresses
 
 - GIVEN the git server and the API of a forge have different addresses, and one service file lists both
-- WHEN a session runs `git fetch` and `gh api user` on the same local port
+- WHEN a session runs `git fetch` and `gh api user`
 - THEN each request reaches its own address, and both pass
 
 Verify: `cargo nextest run --test acceptance -E 'test(=gateway::one_port_serves_each_part_of_a_service)'`
+
+### `gateway:service-can-have-a-socket` — A service can also have a Unix socket
+
+Where a service file sets `socket`, the gateway MUST also serve that service on a Unix socket of the user, with the same decisions as on its port.
+
+The jail shows the socket of each enabled service with `client_settings`, and of no other one.
+
+#### Scenario: The gateway restarts during a session
+
+- GIVEN a session uses a service through its socket
+- WHEN the gateway restarts, and the session sends an allowed read and a refused write through the socket
+- THEN the read passes, and the answer to the write is 403
+
+Verify: `cargo nextest run --test acceptance -E 'test(=gateway::service_can_have_a_socket)'`
 
 ### `gateway:body-can-name-the-project` — A body can name the project
 

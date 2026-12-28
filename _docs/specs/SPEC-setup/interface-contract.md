@@ -26,7 +26,7 @@ The other commands of `setup` are `setup tools`, `setup token`, `setup tool`, an
 | `$XDG_CONFIG_HOME/agents-bunker/config.toml`                           | A first configuration with `version = 1`, only where none exists  |
 | `$XDG_CONFIG_HOME/systemd/user/agents-bunker.service`                  | The background service of the gateway                             |
 | each missing writable path that `setup:setup-makes-a-host-ready` names | An empty folder, or an empty file for an entry of the kind `file` |
-| `$XDG_STATE_HOME/agents-bunker/`                                       | The stored tokens and the certificate authority, mode 0700        |
+| `$XDG_STATE_HOME/agents-bunker/`                                       | The stored tokens, mode 0700                                      |
 
 ## Machine output
 

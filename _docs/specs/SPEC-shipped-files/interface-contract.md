@@ -6,17 +6,19 @@ The public interface of `SPEC-shipped-files.md`: the names and the values that a
 
 These files serve `shipped-files:forges-and-services-are-shipped`.
 
-| Name        | Port    | HTTPS | Address needed |
-| ----------- | ------- | ----- | -------------- |
-| `github`    | `48101` | yes   | no             |
-| `gitlab`    | `48102` | no    | no             |
-| `firecrawl` | `48103` | no    | no             |
-| `jira`      | `48104` | no    | yes            |
-| `git`       | `48105` | no    | yes            |
-| `gitolite`  | `48106` | no    | yes            |
-| `storage`   | `48107` | no    | no             |
+| Name        | Port    | Address needed |
+| ----------- | ------- | -------------- |
+| `github`    | `48101` | no             |
+| `gitlab`    | `48102` | no             |
+| `firecrawl` | `48103` | no             |
+| `jira`      | `48104` | yes            |
+| `git`       | `48105` | yes            |
+| `gitolite`  | `48106` | yes            |
+| `storage`   | `48107` | no             |
 
 The GitHub file asks for `settings.app_id` and `settings.installation_id` where the user gives a `signing_key`.
+
+The file `github` has the local host `localhost`, a socket for `gh`, and `follow_redirects`. No other shipped file uses `localhost`.
 
 The local address of `github` takes the REST requests of the API below `/api/v3/` and its GraphQL requests at `/api/graphql`.
 
@@ -79,6 +81,13 @@ The names `claude`, `codex`, `pi`, and `opencode` serve `shipped-files:four-agen
 
 The file `opencode` names both `opencode.db` and `auth.json` under `login.files`, with the reason. OpenCode copies the logins of the second file into the first, so hiding only one of them protects nothing.
 
+The file `claude` masks the state folder of Claude Code. A session reads `settings.json`, `CLAUDE.md`, `skills`, `agents`, `commands`, `rules`, `plugins`, and `output-styles`, and cannot change them. It keeps `projects`, `plans`, `tasks`, and `history.jsonl`, so conversations, memory, plans, and tasks stay for the next session. It has its own `.claude.json`, and it does not see `file-history`. The user documentation states what follows:
+
+- A session can read the conversations of all projects, and a conversation can hold a secret.
+- A key under `env` in `settings.json` is visible in the jail.
+- A session does not keep a new theme or a new setting, and does not have the MCP servers of the user.
+- When the host replaces one of these files, the next session shows the new one.
+
 ## Facts about gh
 
 These facts serve `shipped-files:gh-works-inside-a-clone`. They come from measurements with `gh` 2.108.0, because its public help does not state them.
@@ -87,7 +96,26 @@ These facts serve `shipped-files:gh-works-inside-a-clone`. They come from measur
 - `gh` compares `GH_HOST` with the host of that address without a port. With a port in `GH_HOST`, it finds no repository in any clone.
 - `GH_REPO` in the form `<host>:<port>/<owner>/<repo>` works with a port. It names one repository, the same in every folder.
 - With the configuration key `http_unix_socket`, `gh` sends each API request as plain HTTP through that Unix socket, also where the address is `https`. The request keeps the host `api.github.com`. With a remote on `github.com` and no `insteadOf` setting for it, `gh` uses the repository of the current clone.
-- With `GH_HOST` as a host without a port, such as `127.0.0.1`, and with `http_unix_socket`, `gh` uses the repository of the current clone also where `insteadOf` gives an address on that host. This holds for an `https` and an `ssh` remote. `gh` then sends REST requests to `/api/v3/`, GraphQL requests to `/api/graphql`, and the token of `GH_ENTERPRISE_TOKEN`.
+- With `GH_HOST=localhost` and `http_unix_socket`, `gh` uses the repository of the current clone where `insteadOf` gives an address on `localhost`. This holds for `https`, `ssh`, and short SSH remotes. `gh repo clone` needs an `insteadOf` entry for `https://localhost/` too.
+- A host without a port matches each service on that host. With `127.0.0.1`, `gh` in a clone of GitLab acted on the GitHub repository of the same name.
+- `gh` sends REST requests to `/api/v3/` and GraphQL requests to `/api/graphql` of `localhost`. Absolute addresses arrive on the socket with the host `api.github.com` or `uploads.github.com` and without `/api/v3`. A redirect to a storage host arrives there too.
+- `gh` sends the token of `GH_ENTERPRISE_TOKEN`. Without a value in `GH_TOKEN`, it also starts `dbus-launch`.
+- When a download breaks, `gh release download` exits with 1 and leaves a partial file.
+
+## Facts about glab
+
+These facts serve `shipped-files:forges-and-services-are-shipped` and `answers:next-page-stays-local`. They come from a measurement with `glab` 1.140.0.
+
+- `glab` uses plain HTTP with `GITLAB_HOST` as host and port and with `GLAB_API_PROTOCOL=http`. An `http://` start in `GITLAB_HOST` does not replace the second variable.
+- `glab api --paginate` follows the absolute address in the `Link` header.
+- The download of a release file uses an absolute address from the body of an answer, so it goes past the gateway with the dummy token. `glab api` with the path of the file works.
+
+## Facts about Firecrawl
+
+These facts serve `shipped-files:forges-and-services-are-shipped`. They come from a measurement with the Node SDK 4.61.0, the command-line program 1.32.0, the MCP server 3.47.0, and the Python SDK 4.63.0.
+
+- The first three take an `http` address from `FIRECRAWL_API_URL`.
+- The Python SDK ignores that variable. It uses the gateway only where the code gives `api_url`.
 
 ## Facts about jira-cli
 

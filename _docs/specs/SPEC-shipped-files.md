@@ -191,6 +191,12 @@ The current clone is the one of the folder where `gh` runs, also when the sessio
 - WHEN it runs `gh pr view 1`
 - THEN `gh` prints the pull request, with no `--repo` flag
 
+#### Scenario: A clone of another forge
+
+- GIVEN GitHub and GitLab are enabled, and a session is in a clone of `acme/foo` on GitLab
+- WHEN it runs `gh pr list`
+- THEN `gh` fails, and GitHub received no request about `acme/foo`
+
 Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::gh_works_inside_a_clone)'`
 
 ### `shipped-files:github-app-tokens-are-renewed` — The token of a GitHub App is renewed
