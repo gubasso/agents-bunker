@@ -175,6 +175,8 @@ Where the configuration lists a folder under `jail.protected`, the jail MUST sho
 
 Where a path that the configuration or a catalog file names is inside a writable folder of the host, and it is read-only, masked, or hidden, no command in the jail can rename or remove a folder that leads to it from that writable folder. The same holds for a configuration or catalog file. A new entry can then never take the place of the path. A rename out of such a folder or into it fails, as between two file systems. In the private home folder, such a rename changes nothing on the host and can pass.
 
+The rule covers the commands of this session. Where another session shows the same writable folder without this protection, or a program of the host moves such a folder, a hidden file can show at its new place, and a new entry can take the old one. The user documentation states this limit. It advises to end the open sessions after a change that closes a path, and to move no folder that holds a secret while a session runs.
+
 Where a configuration or catalog file, or a masked or hidden path, is reached through links, this rule covers each link on the way and the place at the end. The jail also hides that place for a masked or hidden path.
 
 Where a part of such a path inside the writable folder is a symbolic link, the start stops with exit code 78 and names the path, because a command can point the link to another place. The same holds for a path that is writable itself. The `skills` folder of an agent file does not count. Its link stays a link, and the jail opens nothing through it.

@@ -83,7 +83,7 @@ The file `opencode` names both `opencode.db` and `auth.json` under `login.files`
 
 The file `claude` masks the state folder of Claude Code. A session reads `settings.json`, `CLAUDE.md`, `skills`, `agents`, `commands`, `rules`, `plugins`, and `output-styles`, and cannot change them. It keeps `projects`, `plans`, `tasks`, and `history.jsonl`, so conversations, memory, plans, and tasks stay for the next session. It has its own `.claude.json`, and it does not see `file-history`. The user documentation states what follows:
 
-- A session can read the conversations of all projects, and a conversation can hold a secret.
+- A session can read and change the conversations and the memory of all projects, and a conversation can hold a secret. A later session, also one on the host, reads what this one wrote.
 - A key under `env` in `settings.json` is visible in the jail.
 - A session does not keep a new theme or a new setting, and does not have the MCP servers of the user.
 - When the host replaces one of these files, the next session shows the new one.
