@@ -5,6 +5,7 @@
 - [Purpose](#purpose)
 - [Requirements](#requirements)
   - [`program:agent-holds-no-credential` — An agent holds no credential of a service](#programagent-holds-no-credential--an-agent-holds-no-credential-of-a-service)
+  - [`program:terminal-takes-no-input-from-the-jail` — The terminal takes no input from the jail](#programterminal-takes-no-input-from-the-jail--the-terminal-takes-no-input-from-the-jail)
   - [`program:exit-codes-are-fixed` — Exit codes are fixed](#programexit-codes-are-fixed--exit-codes-are-fixed)
   - [`program:help-on-every-command` — Every command prints its help](#programhelp-on-every-command--every-command-prints-its-help)
   - [`program:json-is-versioned` — Machine output is one versioned object](#programjson-is-versioned--machine-output-is-one-versioned-object)
@@ -34,6 +35,26 @@ The program MUST give an agent the use of each enabled service with no credentia
 - THEN it finds no GitHub token, and `gh api user` still succeeds
 
 Verify: `cargo nextest run --test acceptance -E 'test(=program::agent_holds_no_credential)'`
+
+### `program:terminal-takes-no-input-from-the-jail` — The terminal takes no input from the jail
+
+The jail MUST refuse each request of a command that asks the kernel to put input into the terminal of the host, also where the kernel setting `dev.tty.legacy_tiocsti` is `1`.
+
+Where that setting is `0`, the command keeps the terminal in which the session started. When the size of its window changes, the command learns the new size, and the interrupt key of the user reaches it. The user documentation states what a session loses where the setting is `1`.
+
+#### Scenario: A command types for the user
+
+- GIVEN a session runs in a terminal of the host, and `dev.tty.legacy_tiocsti` is `1`
+- WHEN a command in the jail asks the kernel to put `id` and a line end into the input of that terminal
+- THEN the request fails, and the shell of the host receives nothing
+
+#### Scenario: A new window size
+
+- GIVEN a command in the jail runs in a terminal of the host, and `dev.tty.legacy_tiocsti` is `0`
+- WHEN the user changes the size of the window
+- THEN the command receives SIGWINCH, and the terminal gives it the new size
+
+Verify: `cargo nextest run --test acceptance -E 'test(=program::terminal_takes_no_input_from_the_jail)'`
 
 ### `program:exit-codes-are-fixed` — Exit codes are fixed
 

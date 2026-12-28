@@ -20,7 +20,7 @@ How the gateway passes the answer of a service on to the client: a redirect, the
 
 Where a service file sets `follow_redirects` and the service answers an allowed read with a redirect to another host, the gateway MUST follow it itself, only to an `https` address and with no credential of the service.
 
-If the address is not `https`, then the gateway answers 502 and names the service.
+If that address is not `https`, or its host does not answer, then the gateway answers 502 and names the service.
 
 #### Scenario: A download from a storage host
 
@@ -32,7 +32,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=answers::redirect_is_foll
 
 ### `answers:next-page-stays-local` — The next page goes through the gateway
 
-When an answer on the port of a service names an address of that service in its `Link` header, the gateway MUST put the local address in place of the start of that address.
+When an answer on the port of a service names addresses of that service in its `Link` header, the gateway MUST put the local address in place of the start of each one, so that a request to the new address reaches the same address of the service.
 
 The gateway changes no other header for this and no body.
 

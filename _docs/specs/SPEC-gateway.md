@@ -98,9 +98,9 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::unclear_request_
 
 If two servers can read a request in different ways, then the gateway MUST refuse the request and send nothing to the service.
 
-Such a request is a `CONNECT`, an upgrade, or `OPTIONS *`. It holds no `Host` or more than one, or it names an absolute target. It uses a transfer coding other than `chunked`, or its path holds a broken escape, a NUL, or bytes that are not valid UTF-8, such as `%c0%ae`.
+Only the requests of this paragraph and the next one count. Such a request is a `CONNECT`, an upgrade, or `OPTIONS *`. It holds no `Host` or more than one, or it names an absolute target. It uses a transfer coding other than `chunked`, or its path holds a broken escape, a NUL, or bytes that are not valid UTF-8, such as `%c0%ae`.
 
-A request that names a second method is one too. The name stands in the header `X-HTTP-Method-Override`, `X-HTTP-Method`, or `X-Method-Override`, or in the field `_method` of a form.
+A request that names a second method is one too. The name stands in the header `X-HTTP-Method-Override`, `X-HTTP-Method`, or `X-Method-Override`, or in the field `_method` of a form body, in the form `application/x-www-form-urlencoded` or `multipart/form-data`.
 
 #### Scenario: A request with two hosts
 
@@ -118,7 +118,9 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::ambiguous_reques
 
 ### `gateway:unknown-host-is-refused` — A request for an unknown host is refused
 
-If the `Host` of a request is neither the local address of the service nor a name under `hosts` in its service file, then the gateway MUST answer 403 and send nothing to the service.
+If the name in the `Host` of a request is not `127.0.0.1`, not `localhost`, and not a name under `hosts` in its service file, then the gateway MUST answer 403 and send nothing to the service.
+
+The gateway compares the name without its port and without regard to case.
 
 #### Scenario: A client that names another server
 

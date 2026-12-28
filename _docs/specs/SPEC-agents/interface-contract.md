@@ -36,7 +36,7 @@ These facts serve `agents:token-variable-is-handed-over`. They come from a measu
 These facts serve `agents:login-is-hidden-where-possible` and `jail:masked-folder-keeps-named-parts`. They come from a measurement with the same version.
 
 - The state folder is `~/.claude`, or the folder that `CLAUDE_CONFIG_DIR` names. The login file stands directly in it, beside files that a session writes.
-- `.claude.json` holds the keys of MCP servers as plain text. Claude Code replaces the file with a rename.
+- `.claude.json` stands in the home folder, or in the folder that `CLAUDE_CONFIG_DIR` names. It holds the keys of MCP servers as plain text. Claude Code replaces the file with a rename.
 - A hook in `settings.json` and an MCP server in `.claude.json` start commands in the next session, also on the host.
 - With `hasCompletedOnboarding` and `theme` in `.claude.json`, Claude Code asks only whether the user trusts the folder. An entry for the root of the main checkout under `projects`, with `hasTrustDialogAccepted`, answers that question.
 - The folder `file-history` holds copies of the files that a session changed.

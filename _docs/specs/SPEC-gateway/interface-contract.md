@@ -59,8 +59,9 @@ A pattern that ends in `/**` also matches the path without that end. A request t
 
 ## Error codes
 
-| Code  | Stream      | Exit code | Condition                            | Rule                                     |
-| ----- | ----------- | --------- | ------------------------------------ | ---------------------------------------- |
-| `403` | HTTP status | none      | The gateway refuses the request      | `gateway:unmatched-request-is-refused`   |
-| `502` | HTTP status | none      | The service does not answer          | `gateway:service-that-is-down-gives-502` |
-| `503` | HTTP status | none      | The service has no usable credential | `tokens:service-with-no-token-says-so`   |
+| Code  | Stream      | Exit code | Condition                                                                             | Rule                                       |
+| ----- | ----------- | --------- | ------------------------------------------------------------------------------------- | ------------------------------------------ |
+| `403` | HTTP status | none      | The gateway refuses the request                                                       | `gateway:unmatched-request-is-refused`     |
+| `502` | HTTP status | none      | The service does not answer                                                           | `gateway:service-that-is-down-gives-502`   |
+| `502` | HTTP status | none      | A redirect leads to an address that is not `https`, or to a host that does not answer | `answers:redirect-is-followed-on-the-host` |
+| `503` | HTTP status | none      | The service has no usable credential                                                  | `tokens:service-with-no-token-says-so`     |

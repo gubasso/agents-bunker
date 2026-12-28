@@ -17,7 +17,6 @@
   - [`jail:read-only-inside-writable` — A folder can be read-only inside a writable one](#jailread-only-inside-writable--a-folder-can-be-read-only-inside-a-writable-one)
   - [`jail:variables-can-name-folders` — A variable can name a folder](#jailvariables-can-name-folders--a-variable-can-name-a-folder)
   - [`jail:masked-folder-keeps-named-parts` — A masked folder keeps only its named parts](#jailmasked-folder-keeps-named-parts--a-masked-folder-keeps-only-its-named-parts)
-  - [`jail:terminal-takes-no-input-from-the-jail` — The terminal takes no input from the jail](#jailterminal-takes-no-input-from-the-jail--the-terminal-takes-no-input-from-the-jail)
   - [`jail:host-sockets-are-closed` — The sockets of the desktop and the key agents are closed](#jailhost-sockets-are-closed--the-sockets-of-the-desktop-and-the-key-agents-are-closed)
   - [`jail:network-and-processes-are-shared` — The network and the process table are those of the host](#jailnetwork-and-processes-are-shared--the-network-and-the-process-table-are-those-of-the-host)
   - [`jail:jail-ends-with-its-parent` — The jail ends with its parent](#jailjail-ends-with-its-parent--the-jail-ends-with-its-parent)
@@ -212,7 +211,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::read_only_inside_wr
 
 Where a list names an environment variable in place of a path, the jail MUST use the folder that the variable holds when the session starts.
 
-A variable that is unset adds nothing.
+A variable that is unset adds nothing. Where the value is a relative path or holds a `..` part, the start stops with exit code 78 and names the variable.
 
 #### Scenario: A caller picks the state folder
 
@@ -220,11 +219,17 @@ A variable that is unset adds nothing.
 - WHEN the session starts
 - THEN the jail shows `/srv/state/7` writable
 
+#### Scenario: A value that climbs out of its folder
+
+- GIVEN `jail.writable` holds `$TOOL_DIR`, and the caller sets it to `/srv/state/../private`
+- WHEN the session starts
+- THEN the exit code is 78, and stderr names `TOOL_DIR`
+
 Verify: `cargo nextest run --test acceptance -E 'test(=jail::variables_can_name_folders)'`
 
 ### `jail:masked-folder-keeps-named-parts` — A masked folder keeps only its named parts
 
-Where an entry masks a folder, the jail MUST show an empty private folder that holds only the subfolders that the entry keeps and the paths inside it that an entry of `read_only` or `writable` names.
+Where an entry masks a folder, the jail MUST show an empty private folder that holds only the subfolders that the entry keeps, the paths inside it that an entry of `read_only` or `writable` names, and each client file that the jail shows there.
 
 Where the masked folder does not exist and its parent is visible in the jail, the program creates it on the host with mode 0700 before the start, so that it stays hidden when the host fills it later. Both sentences hold inside a read-only folder and inside a writable one.
 
@@ -241,18 +246,6 @@ Where the masked folder does not exist and its parent is visible in the jail, th
 - THEN only the read of `settings.json` passes
 
 Verify: `cargo nextest run --test acceptance -E 'test(=jail::masked_folder_keeps_named_parts)'`
-
-### `jail:terminal-takes-no-input-from-the-jail` — The terminal takes no input from the jail
-
-The jail MUST keep each command from putting input into the terminal of the host.
-
-#### Scenario: A command types for the user
-
-- GIVEN a session runs in a terminal of the host
-- WHEN a command in the jail asks the kernel to put `id` and a line end into the input of that terminal
-- THEN the request fails, and the shell of the host receives nothing
-
-Verify: `cargo nextest run --test acceptance -E 'test(=jail::terminal_takes_no_input_from_the_jail)'`
 
 ### `jail:host-sockets-are-closed` — The sockets of the desktop and the key agents are closed
 
