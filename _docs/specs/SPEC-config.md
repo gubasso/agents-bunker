@@ -85,6 +85,12 @@ While a command runs in the jail, the jail MUST show each configuration and cata
 - WHEN an agent renames `conf`, and then writes a new `conf/config.toml`
 - THEN the rename fails, the write fails, and the next session uses the same configuration
 
+#### Scenario: A second link on the way
+
+- GIVEN `config.toml` is a link to `conf/config.toml` in a repository that the session can write, and that file is a link too
+- WHEN the user runs `agents-bunker run -- true`
+- THEN the exit code is 78, and stderr names `conf/config.toml`
+
 Verify: `cargo nextest run --test acceptance -E 'test(=config::configuration_is_read_only_in_the_jail)'`
 
 ### `config:most-specific-level-wins` — The most specific level wins
