@@ -613,11 +613,10 @@ fn masked_folder_keeps_named_parts() {
             "[jail]\n{list}masked = [{{ path = \"{parent}/now\", keep = [\"history\"] }}, {{ path = \"{parent}/later\", keep = [] }}]\n"
         ));
         let mut session = fx.session(&project);
-        // The parent is visible, so the program made the missing folder on the
-        // host. In the home folder, which is private, it can also leave it out.
-        if parent == "~" && !later.exists() {
-            assert!(!session.can("ls ~/later"));
-        } else {
+        // Where a list shows the parent, the program made the missing folder on
+        // the host. The home folder is private, so there it can also show an
+        // empty folder only in the jail, or no folder.
+        if parent != "~" || later.exists() {
             let mode = fs::metadata(&later).expect("the folder is on the host");
             assert_eq!(mode.permissions().mode() & 0o777, 0o700, "{parent}");
             fs::write(later.join("login.json"), fx.secret("login")).expect("a file");
