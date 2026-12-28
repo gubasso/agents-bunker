@@ -1,0 +1,132 @@
+# CI repeats the two hook stages of .pre-commit-config.yaml in the devshell of
+# flake.nix, and builds the programs of a release. To add a check, add a hook.
+# CONTRIBUTING.md lists the jobs that no hook repeats.
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      # The secret scan reads the whole history.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
+        with:
+          use-flakehub: false
+          use-gha-cache: true
+      # The runner is the host, so it supplies the tools of
+      # host-requirements.toml.
+      - uses: j178/prek-action@a823005f58e444f53aa44082571ac2cc45c38a87 # v3.1.3
+        with:
+          install-only: true
+          prek-version: latest-known
+      # The exobrain-tech entry of .pre-commit-config.yaml pins the version.
+      - name: Install the exobrain CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(yq '.repos[] | select(.repo | test("/exobrain-tech$")) | .rev' .pre-commit-config.yaml)
+          asset=exobrain-x86_64-unknown-linux-gnu.tar.xz
+          gh release download "$tag" --repo gubasso/exobrain-tech --pattern "$asset" --dir "$RUNNER_TEMP"
+          gh attestation verify "$RUNNER_TEMP/$asset" --repo gubasso/exobrain-tech
+          mkdir -p "$RUNNER_TEMP/exobrain"
+          tar -xJf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/exobrain" --strip-components=1
+          echo "$RUNNER_TEMP/exobrain" >> "$GITHUB_PATH"
+      - name: Run the hooks of the commit stage
+        run: nix develop --command just filter='--no-group local-only' check-commit
+      - name: Run the hooks of the push stage
+        run: nix develop --command just filter='--no-group local-only' check-push
+
+  dist-plan:
+    runs-on: ubuntu-latest
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
+        with:
+          use-flakehub: false
+          use-gha-cache: true
+      - name: List the programs of a release
+        id: plan
+        run: |
+          set -euo pipefail
+          nix develop --command dist plan --output-format=json > plan-dist-manifest.json
+          echo "plan=$(jq -c . plan-dist-manifest.json)" >> "$GITHUB_OUTPUT"
+
+  # Each program builds on the runner of its system, the way release.yml builds
+  # it on a tag. So this job takes dist from the installer that the plan names,
+  # not from the devshell, which has no aarch64 form.
+  dist-build:
+    needs: dist-plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.dist-plan.outputs.plan).ci.github.artifacts_matrix }}
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container && matrix.container.image || null }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust where the container has none
+        if: ${{ matrix.container }}
+        run: |
+          if ! command -v cargo > /dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+      - name: Install dist
+        run: ${{ matrix.install_dist.run }}
+      - name: Compare dist with the pin of dist-workspace.toml
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin="$(grep -m1 '^cargo-dist-version' dist-workspace.toml | cut -d'"' -f2)"
+          [ -n "$pin" ] || { echo "dist-workspace.toml names no cargo-dist-version"; exit 1; }
+          dist --version | grep -Fq "$pin"
+      - name: Install the system packages of the target
+        run: |
+          ${{ matrix.packages_install }}
+      - name: Build the program
+        env:
+          DIST_ARGS: ${{ matrix.dist_args }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086
+          dist build $DIST_ARGS
+
+  # The one check that the trunk requires from this workflow. A job that this
+  # list leaves out holds no merge.
+  gate:
+    if: always()
+    needs: [check, dist-plan, dist-build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail if a job failed
+        env:
+          RESULTS: ${{ toJson(needs) }}
+        run: |
+          set -eu
+          bad="$(printf '%s' "$RESULTS" |
+            jq -r 'to_entries[] | select(.value.result != "success") | "\(.key) reported \(.value.result)"')"
+          [ -z "$bad" ] || { echo "$bad"; exit 1; }
