@@ -1,0 +1,60 @@
+# Contributing
+
+## Setup
+
+1. Install the tools that [`host-requirements.toml`](./host-requirements.toml) lists.
+2. Clone the repository, and enter the devshell with `nix develop`. If you use direnv, run `direnv allow` instead.
+3. Install the git hooks:
+
+   ```bash
+   prek install
+   ```
+
+Run each command of this guide in the devshell, `git commit` included.
+
+## Checks
+
+`just check` runs both hook stages of `.pre-commit-config.yaml` over all files. The commit stage holds the cheap checks, and the push stage holds the costly ones. CI runs the same two stages.
+
+The field `groups` of a hook states its kind and its cost. This command runs the security checks of the push stage:
+
+```bash
+prek run --all-files --stage pre-push --group security
+```
+
+One hook runs only on a local host:
+
+- `lychee-system`, the link check, because an outside site can block a CI runner.
+
+These jobs run only in CI:
+
+- `dist-plan` and `dist-build` build the program of each supported system the way a release does. The aarch64 program needs an aarch64 runner.
+- `pr-title` checks the title of a pull request, which only the forge holds.
+
+## Tests
+
+- The unit tests are in `src/`, and the commit stage runs them.
+- The acceptance tests are in `tests/acceptance/`. `just acceptance` runs them, and no hook and no CI job does. No acceptance test exists yet, so the command fails with `no tests to run`.
+
+The devshell sets `AGENTS_BUNKER_TEST_TOOLS` to a folder with the programs that the tests run as clients and servers. The folder is not on the `PATH` of the devshell. A test that needs it puts it on its own `PATH`.
+
+## Workflow of a change
+
+`master` is the only permanent branch. Each change has its own branch, in its own linked worktree.
+
+1. Create the worktree with `rk worktree`. `rk guide worktree` states the commands.
+2. Commit the change. A message follows [Conventional Commits](https://www.conventionalcommits.org/), and `committed.toml` holds its rules.
+3. Squash the branch into `master` with `rk integrate`. `rk guide integration` states the steps.
+
+release-plz opens the pull request of each release and writes the changelog. Never create a tag by hand.
+
+## Generated files
+
+A tool writes each of these files, so do not edit them:
+
+- `rk`: `SECURITY.md`, `.github/workflows/pr-title.yml`, `.github/workflows/release-plz.yml`, `.release-kit/manifest.json`, and the `rk-*` skills in `.claude/skills/` and `.agents/skills/`
+- `dist generate`: `.github/workflows/release.yml`, from `dist-workspace.toml`
+- `sdd`: `.spec-driven-docs/manifest.json`, `_docs/.markdownlint-cli2.jsonc`, the templates in `_docs/`, and the `sdd-*` skills
+- `cargo` and `nix`: `Cargo.lock` and `flake.lock`
+
+`rk` and `sdd` also own the marked blocks in `AGENTS.md` and `.pre-commit-config.yaml`.
