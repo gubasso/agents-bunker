@@ -168,6 +168,8 @@ Where the configuration lists a folder under `jail.protected`, the jail MUST sho
 
 Where a path inside a writable folder of the host is read-only, masked, or hidden, no command in the jail can rename or remove a folder that leads to it from that writable folder. A new entry can then never take the place of the path. A rename out of such a folder or into it fails, as between two file systems. In the private home folder, such a rename changes nothing on the host and can pass.
 
+Where the path or a folder above it is a symbolic link, the jail protects the target, and a command can still replace the link. The user documentation lists that limit.
+
 #### Scenario: A run folder inside a state folder
 
 - GIVEN `~/.local/state/foo` is writable and `~/.local/state/foo/run` is protected and missing
@@ -179,6 +181,12 @@ Where a path inside a writable folder of the host is read-only, masked, or hidde
 - GIVEN `~/.local/state/foo` is writable, and `~/.local/state/foo/a/run` is protected
 - WHEN a command renames `~/.local/state/foo/a`, and then writes to `~/.local/state/foo/a/run`
 - THEN the rename fails, and the write fails
+
+#### Scenario: A protected path that is a link
+
+- GIVEN `~/.local/state/foo` is writable, and the protected `~/.local/state/foo/run` is a symbolic link to `~/.local/state/foo/run-1`
+- WHEN a session starts, and a command writes a file in `~/.local/state/foo/run`
+- THEN the session starts, and the write fails
 
 Verify: `cargo nextest run --test acceptance -E 'test(=jail::read_only_inside_writable)'`
 
