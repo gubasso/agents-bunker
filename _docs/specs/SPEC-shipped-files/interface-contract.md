@@ -1,0 +1,76 @@
+# Shipped files interface contract
+
+The public interface of `SPEC-shipped-files.md`: the names and the values that a user meets in the shipped files.
+
+## Service files
+
+These files serve `shipped-files:forges-and-services-are-shipped`.
+
+| Name        | Port    | HTTPS | Address needed |
+| ----------- | ------- | ----- | -------------- |
+| `github`    | `48101` | yes   | no             |
+| `gitlab`    | `48102` | no    | no             |
+| `firecrawl` | `48103` | no    | no             |
+| `jira`      | `48104` | no    | yes            |
+| `git`       | `48105` | no    | yes            |
+| `gitolite`  | `48106` | no    | yes            |
+| `storage`   | `48107` | no    | no             |
+
+The GitHub file asks for `settings.app_id` and `settings.installation_id` where the user gives a `signing_key`.
+
+### Actions
+
+The defaults serve `shipped-files:daily-work-passes-by-default` and `shipped-files:risky-actions-are-refused-by-default`.
+
+An action with "yes" in the column "Listed only" never passes on a project that the configuration does not list.
+
+| Action          | Covers                                          | Default | Listed only | Services                       |
+| --------------- | ----------------------------------------------- | ------- | ----------- | ------------------------------ |
+| `read`          | Each read, a clone, and a fetch                 | `true`  | no          | each one except Firecrawl      |
+| `issues`        | Create and change an issue                      | `true`  | yes         | GitHub, GitLab, Jira           |
+| `comments`      | Comments, reactions, and discussion notes       | `true`  | yes         | GitHub, GitLab, Jira           |
+| `labels`        | Labels of an issue and a pull request           | `true`  | yes         | GitHub, GitLab, Jira           |
+| `reviews`       | Reviewers, and a review that does not approve   | `true`  | yes         | GitHub, GitLab                 |
+| `pull_requests` | Create and change a pull request                | `true`  | yes         | GitHub, GitLab                 |
+| `merge`         | Merge a pull request                            | `true`  | yes         | GitHub, GitLab                 |
+| `write`         | Each other change of Jira                       | `true`  | yes         | Jira                           |
+| `scrape`        | Read a web page through the service             | `true`  | no          | Firecrawl                      |
+| `usage`         | The credit usage                                | `true`  | no          | Firecrawl                      |
+| `push`          | Each way to write a commit or move a ref        | `false` | yes         | GitHub, GitLab, git, gitolite  |
+| `delete`        | Each delete                                     | `false` | yes         | GitHub, GitLab, Jira, gitolite |
+| `approve`       | A review, a merge request, or a deployment      | `false` | yes         | GitHub, GitLab                 |
+| `releases`      | Create and change a release                     | `false` | yes         | GitHub, GitLab                 |
+| `tags`          | Create and change a tag                         | `false` | yes         | GitHub, GitLab                 |
+| `webhooks`      | Each request about webhooks, a read included    | `false` | yes         | GitHub, GitLab                 |
+| `deploy_keys`   | Each request about deploy keys, a read included | `false` | yes         | GitHub, GitLab                 |
+| `workflows`     | Start a workflow or a pipeline                  | `false` | yes         | GitHub, GitLab                 |
+| `tokens`        | Each request about tokens, a read included      | `false` | yes         | GitHub, GitLab, Jira           |
+| `create`        | Create a repository on the server               | `false` | yes         | gitolite                       |
+| `fork`          | Fork a repository on the server                 | `false` | yes         | gitolite                       |
+| `permissions`   | Change who can use a repository                 | `false` | yes         | gitolite                       |
+
+The actions of the storage file are in [the storage contract](../SPEC-storage/interface-contract.md#configuration-keys), because a storage service has no projects.
+
+## Tool files
+
+These files serve `shipped-files:starting-set-of-tools`.
+
+| Name        | Kind          | Detection                               |
+| ----------- | ------------- | --------------------------------------- |
+| `direnv`    | `tool`        | `.envrc`                                |
+| `nix`       | `tool`        | `flake.nix`, `shell.nix`, `default.nix` |
+| `uv`        | `tool`        | `uv.lock`                               |
+| `cargo`     | `tool`        | `Cargo.toml`                            |
+| `prek`      | `tool`        | `.pre-commit-config.yaml`, `prek.toml`  |
+| `just`      | `tool`        | `justfile`, `Justfile`, `.justfile`     |
+| `git-annex` | `large-files` | the branch `git-annex`                  |
+| `dvc`       | `large-files` | `.dvc/`                                 |
+| `rclone`    | `large-files` | none                                    |
+
+## The credential list
+
+The file `checks/credentials` serves `doctor:jail-shows-no-secret`. It lists the keys of SSH and GPG, the password stores, the logins of each shipped agent and tool, the client logins of each shipped service, and the sockets of the desktop, the key agents, and the container engines.
+
+## Agent files
+
+The names `claude`, `codex`, `pi`, and `opencode` serve `shipped-files:four-agents-are-shipped`.

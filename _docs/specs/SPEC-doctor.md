@@ -1,0 +1,234 @@
+# Doctor Specification
+
+<!--TOC-->
+
+- [Purpose](#purpose)
+- [Requirements](#requirements)
+  - [`doctor:check-names-its-next-step` — Each check has a name, a kind, and a next step](#doctorcheck-names-its-next-step--each-check-has-a-name-a-kind-and-a-next-step)
+  - [`doctor:doctor-changes-nothing` — Doctor changes nothing](#doctordoctor-changes-nothing--doctor-changes-nothing)
+  - [`doctor:category-runs-alone` — One category runs alone](#doctorcategory-runs-alone--one-category-runs-alone)
+  - [`doctor:exit-code-follows-the-result` — The exit code follows the result](#doctorexit-code-follows-the-result--the-exit-code-follows-the-result)
+  - [`doctor:side-is-found-by-itself` — Doctor finds its side by itself](#doctorside-is-found-by-itself--doctor-finds-its-side-by-itself)
+  - [`doctor:only-enabled-parts-are-checked` — Only the enabled parts are checked](#doctoronly-enabled-parts-are-checked--only-the-enabled-parts-are-checked)
+  - [`doctor:host-can-start-the-jail` — The host can start the jail](#doctorhost-can-start-the-jail--the-host-can-start-the-jail)
+  - [`doctor:write-patterns-are-counted` — Each write pattern shows its count](#doctorwrite-patterns-are-counted--each-write-pattern-shows-its-count)
+  - [`doctor:jail-shows-no-secret` — The jail shows no secret and no host socket](#doctorjail-shows-no-secret--the-jail-shows-no-secret-and-no-host-socket)
+  - [`doctor:desktop-refuses-the-jail` — The desktop refuses the jail](#doctordesktop-refuses-the-jail--the-desktop-refuses-the-jail)
+  - [`doctor:permissions-behave-as-configured` — Each permission behaves as configured](#doctorpermissions-behave-as-configured--each-permission-behaves-as-configured)
+  - [`doctor:config-shows-the-context` — Doctor config shows what is in use](#doctorconfig-shows-the-context--doctor-config-shows-what-is-in-use)
+  - [`doctor:config-check-survives-a-broken-file` — The configuration check survives a broken file](#doctorconfig-check-survives-a-broken-file--the-configuration-check-survives-a-broken-file)
+  - [`doctor:secrets-folder-is-private` — Doctor secrets proves that the secrets are private](#doctorsecrets-folder-is-private--doctor-secrets-proves-that-the-secrets-are-private)
+  - [`doctor:secret-names-in-projects-warn` — A secret file in a project warns](#doctorsecret-names-in-projects-warn--a-secret-file-in-a-project-warns)
+  - [`doctor:protocols-file-is-checked` — A missing protocols file is reported](#doctorprotocols-file-is-checked--a-missing-protocols-file-is-reported)
+
+<!--TOC-->
+
+## Purpose
+
+The diagnosis: which conditions the program checks, how it reports them, and which of them it checks on each side of the jail. The list of checks, the categories, and the machine output are in [the interface contract](./SPEC-doctor/interface-contract.md).
+
+## Requirements
+
+### `doctor:check-names-its-next-step` — Each check has a name, a kind, and a next step
+
+When the user runs `agents-bunker doctor`, the program MUST print each check with its id, its result, and, for a check that does not pass, the next step.
+
+A hard check that fails means that a session or a service does not work or is not protected. A soft check warns.
+
+#### Scenario: The gateway is stopped
+
+- GIVEN the gateway does not run
+- WHEN the user runs `agents-bunker doctor`
+- THEN the line of `gateway-running` says `fail` and names the command that starts it
+
+Verify: `cargo nextest run --test acceptance -E 'test(=doctor::check_names_its_next_step)'`
+
+### `doctor:doctor-changes-nothing` — Doctor changes nothing
+
+The program MUST leave each file, each service, and each setting unchanged when it runs a check.
+
+#### Scenario: A folder with a wrong mode
+
+- GIVEN the token folder has the mode 0755
+- WHEN the user runs `agents-bunker doctor tokens`
+- THEN the output names the command that corrects it, and the mode is still 0755
+
+Verify: `cargo nextest run --test acceptance -E 'test(=doctor::doctor_changes_nothing)'`
+
+### `doctor:category-runs-alone` — One category runs alone
+
+When the user runs `agents-bunker doctor <category>`, the program MUST run the checks of that category only, and also `config-valid` while the configuration holds an error.
+
+#### Scenario: Only the configuration
+
+- GIVEN the gateway is stopped, and the configuration is valid
+- WHEN the user runs `agents-bunker doctor config`
+- THEN the exit code is 0, and no line names the gateway
+
+Verify: `cargo nextest run --test acceptance -E 'test(=doctor::category_runs_alone)'`
+
+### `doctor:exit-code-follows-the-result` — The exit code follows the result
+
+When the checks end, `agents-bunker doctor` MUST exit with 78 when a hard check failed, with 1 when a soft check warned and the user passed `--strict`, and with 0 in each other case.
+
+#### Scenario: A warning in a script
+
+- GIVEN one soft check warns, and each hard check passes
+- WHEN a script runs `agents-bunker doctor`, and then `agents-bunker doctor --strict`
+- THEN the exit codes are 0 and 1
+
+Verify: `cargo nextest run --test acceptance -E 'test(=doctor::exit_code_follows_the_result)'`
+
+### `doctor:side-is-found-by-itself` — Doctor finds its side by itself
+
+The program MUST run the checks of the jail when it is inside the jail, by `jail:two-marks-prove-the-jail`, and the checks of the host in each other case, unless `--scope` names the side.
+
+#### Scenario: The sandbox of another tool
+
+- GIVEN a shell in the sandbox of another tool on the host
+- WHEN it runs `agents-bunker doctor`
+- THEN the output says `host`
+
+Verify: `cargo nextest run --test acceptance -E 'test(=doctor::side_is_found_by_itself)'`
+
+### `doctor:only-enabled-parts-are-checked` — Only the enabled parts are checked
+
+The program MUST run the checks of a service, a storage service, or a tool only when the configuration uses it, and those of an agent only when the configuration lists it or its command is on the host.
+
+#### Scenario: No storage
+
+- GIVEN no storage service is enabled, and rclone is not on the host
+- WHEN the user runs `agents-bunker doctor`
+- THEN no line names rclone or storage
+
+Verify: `cargo nextest run --test acceptance -E 'test(=doctor::only_enabled_parts_are_checked)'`
+
+### `doctor:host-can-start-the-jail` — The host can start the jail
+
+While it checks the host, the program MUST prove with a real start that the jail works, and that the kernel refuses terminal injection.
+
+#### Scenario: A kernel that allows terminal injection
+
+- GIVEN the kernel lets a program write input into its own terminal
+- WHEN the user runs `agents-bunker doctor jail`
+- THEN the check `terminal-injection` fails and names the kernel setting to change
+
+Verify: `cargo nextest run --test acceptance -E 'test(=doctor::host_can_start_the_jail)'`
+
+### `doctor:write-patterns-are-counted` — Each write pattern shows its count
+
+While it checks the host, the program MUST print each pattern of `jail.write_projects` with the number of paths that it matches, and warn about one that matches nothing.
+
+#### Scenario: A renamed folder
+
+- GIVEN `jail.write_projects` holds `~/Projects/old.ws`, which does not exist
+- WHEN the user runs `agents-bunker doctor jail`
+- THEN the line of that pattern says 0 and warns
+
+Verify: `cargo nextest run --test acceptance -E 'test(=doctor::write_patterns_are_counted)'`
+
+### `doctor:jail-shows-no-secret` — The jail shows no secret and no host socket
+
+While it checks the jail, the program MUST fail when a path or a socket of the catalog file `checks/credentials` exists, except a login that `agents:needed-login-is-an-accepted-risk` names.
+
+The user can add to it with `doctor.credential_paths` and `doctor.socket_paths`.
+
+#### Scenario: A list that opens too much
+
+- GIVEN `jail.read_only` holds `~/.config`, which holds the login of a tool
+- WHEN an agent runs `agents-bunker doctor jail` in the jail
+- THEN the check `no-credentials` fails and names the path
+
+Verify: `cargo nextest run --test acceptance -E 'test(=doctor::jail_shows_no_secret)'`
+
+### `doctor:desktop-refuses-the-jail` — The desktop refuses the jail
+
+While it checks the jail, the program MUST fail when an X server that the jail can reach accepts a client with no permission.
+
+#### Scenario: An open X server
+
+- GIVEN the user ran `xhost +` on the host
+- WHEN an agent runs `agents-bunker doctor jail` in the jail
+- THEN the check `desktop-closed` fails and names the correction for the user
+
+Verify: `cargo nextest run --test acceptance -E 'test(=doctor::desktop_refuses_the_jail)'`
+
+### `doctor:permissions-behave-as-configured` — Each permission behaves as configured
+
+While it checks the network from the jail, the program MUST prove that each enabled service answers, and that the gateway refuses each action that the configuration refuses.
+
+The check asks the probe of the gateway and names each project in the path, so no request reaches the service.
+
+#### Scenario: A push that passes by mistake
+
+- GIVEN `push` is refused for GitHub, and the gateway runs with another configuration that allows it
+- WHEN an agent runs `agents-bunker doctor network`
+- THEN the check `permissions-match` fails and names `push`
+
+Verify: `cargo nextest run --test acceptance -E 'test(=doctor::permissions_behave_as_configured)'`
+
+### `doctor:config-shows-the-context` — Doctor config shows what is in use
+
+When the user runs `agents-bunker doctor config`, the program MUST print the context, the values in use, each problem, and each permission that is more open than its default.
+
+Each value prints as a line of `config list`.
+
+#### Scenario: An open push
+
+- GIVEN the user allowed `push` for `acme/foo`
+- WHEN the user runs `agents-bunker doctor config --project acme/foo`
+- THEN the output lists `push` as opened, with its file and line, and the exit code is 0
+
+Verify: `cargo nextest run --test acceptance -E 'test(=doctor::config_shows_the_context)'`
+
+### `doctor:config-check-survives-a-broken-file` — The configuration check survives a broken file
+
+If the configuration holds errors, then `agents-bunker doctor config` MUST print each error with its file and line, and exit with 78.
+
+It also prints the values that it can still read, and says that no command uses them. From a file that does not parse, it reads no value, and prints the defaults of the program. While the configuration holds an error, `agents-bunker doctor` runs only the checks that the [interface contract](./SPEC-doctor/interface-contract.md#checks) lists for this case, and names each check that it left out.
+
+#### Scenario: Three errors
+
+- GIVEN `config.toml` holds three unknown keys
+- WHEN the user runs `agents-bunker doctor config`
+- THEN the output names all three
+
+Verify: `cargo nextest run --test acceptance -E 'test(=doctor::config_check_survives_a_broken_file)'`
+
+### `doctor:secrets-folder-is-private` — Doctor secrets proves that the secrets are private
+
+When the user runs `agents-bunker doctor secrets`, the program MUST fail when another user can read the personal secrets, when a git repository holds them, or when the jail shows them.
+
+The program reads the names, the owner, and the modes, and never the content.
+
+#### Scenario: A file with a wrong mode
+
+- GIVEN a secret file has the mode 0644
+- WHEN the user runs `agents-bunker doctor secrets`
+- THEN the output names the file and the command `chmod 600 <file>`, and holds nothing of the content
+
+Verify: `cargo nextest run --test acceptance -E 'test(=doctor::secrets_folder_is_private)'`
+
+### `doctor:secret-names-in-projects-warn` — A secret file in a project warns
+
+While it checks the secrets on the host, the program MUST warn about each file in a projects folder whose name matches `doctor.secret_names`.
+
+#### Scenario: A local environment file
+
+- GIVEN `~/Projects/foo/.env.local` exists
+- WHEN the user runs `agents-bunker doctor secrets`
+- THEN a warning names the file, says that an agent can read it, and names the personal values folder
+
+Verify: `cargo nextest run --test acceptance -E 'test(=doctor::secret_names_in_projects_warn)'`
+
+### `doctor:protocols-file-is-checked` — A missing protocols file is reported
+
+If `/etc/protocols` is missing on the host, then the program MUST warn, name the programs that can fail without it, and name the correction.
+
+#### Scenario: A host that keeps it in another folder
+
+- GIVEN the host has only `/usr/etc/protocols`
+- WHEN the user runs `agents-bunker doctor host`
+- THEN the check `protocols-file` warns and names a copy to `/etc/protocols` as the correction
+
+Verify: `cargo nextest run --test acceptance -E 'test(=doctor::protocols_file_is_checked)'`

@@ -1,0 +1,176 @@
+# Write Set Specification
+
+<!--TOC-->
+
+- [Purpose](#purpose)
+- [Requirements](#requirements)
+  - [`write-set:projects-are-read-only` — The projects folder is read-only](#write-setprojects-are-read-only--the-projects-folder-is-read-only)
+  - [`write-set:session-writes-its-repository` — A session writes its own repository](#write-setsession-writes-its-repository--a-session-writes-its-own-repository)
+  - [`write-set:session-writes-its-folder` — A session outside a repository writes its folder](#write-setsession-writes-its-folder--a-session-outside-a-repository-writes-its-folder)
+  - [`write-set:sibling-worktree-can-be-created` — A session can create a sibling worktree](#write-setsibling-worktree-can-be-created--a-session-can-create-a-sibling-worktree)
+  - [`write-set:patterns-open-more-folders` — Patterns open more folders](#write-setpatterns-open-more-folders--patterns-open-more-folders)
+  - [`write-set:patterns-expand-once` — Patterns expand once](#write-setpatterns-expand-once--patterns-expand-once)
+  - [`write-set:bad-pattern-stops-the-start` — A bad pattern stops the start](#write-setbad-pattern-stops-the-start--a-bad-pattern-stops-the-start)
+  - [`write-set:git-hooks-stay-protected` — The git hooks and configuration stay protected](#write-setgit-hooks-stay-protected--the-git-hooks-and-configuration-stay-protected)
+  - [`write-set:protected-files-join-the-guard` — More project files can be protected](#write-setprotected-files-join-the-guard--more-project-files-can-be-protected)
+  - [`write-set:envrc-is-writable-by-default` — An environment file is writable by default](#write-setenvrc-is-writable-by-default--an-environment-file-is-writable-by-default)
+  - [`write-set:start-folder-is-inside-the-projects` — The start folder is inside the projects](#write-setstart-folder-is-inside-the-projects--the-start-folder-is-inside-the-projects)
+  - [`write-set:git-folders-stay-inside-the-projects` — A git folder outside the projects opens nothing](#write-setgit-folders-stay-inside-the-projects--a-git-folder-outside-the-projects-opens-nothing)
+
+<!--TOC-->
+
+## Purpose
+
+Which folders of the projects an agent can write, and which files stay protected inside them. The rest of the view belongs to `SPEC-jail.md`. The configuration keys and the grammar of a pattern are in [the interface contract](./SPEC-write-set/interface-contract.md).
+
+## Requirements
+
+### `write-set:projects-are-read-only` — The projects folder is read-only
+
+The jail MUST show the folders of `jail.projects` read-only, except for the write set of the session.
+
+#### Scenario: A neighbor project
+
+- GIVEN `~/Projects` is the projects folder, and a session starts in `~/Projects/foo`
+- WHEN a command writes to `~/Projects/bar/README.md`
+- THEN the write fails, and the file is readable
+
+Verify: `cargo nextest run --test acceptance -E 'test(=write_set::projects_are_read_only)'`
+
+### `write-set:session-writes-its-repository` — A session writes its own repository
+
+When a session starts strictly inside a projects folder and in a git repository, the write set MUST hold the start folder, the git folder, the main checkout, and each linked worktree.
+
+#### Scenario: A start in a linked worktree
+
+- GIVEN `foo` has a linked worktree `foo@fix`
+- WHEN a session starts in `foo@fix` and commits
+- THEN the commit is in the git folder of `foo`, and the session can also write in `foo`
+
+Verify: `cargo nextest run --test acceptance -E 'test(=write_set::session_writes_its_repository)'`
+
+### `write-set:session-writes-its-folder` — A session outside a repository writes its folder
+
+When a session starts strictly inside a projects folder and in no git repository, the write set MUST hold the start folder and the matches of the patterns only.
+
+#### Scenario: Notes with no repository
+
+- GIVEN `~/Projects/notes` is not in a repository
+- WHEN a session starts there
+- THEN it writes there, and it cannot write in `~/Projects`
+
+Verify: `cargo nextest run --test acceptance -E 'test(=write_set::session_writes_its_folder)'`
+
+### `write-set:sibling-worktree-can-be-created` — A session can create a sibling worktree
+
+When a session starts in a git repository whose main checkout is strictly inside a projects folder, the write set MUST let it create an entry beside the main checkout, and keep each entry that is already there read-only, except the worktrees of that repository.
+
+#### Scenario: A new worktree
+
+- GIVEN `~/Projects` holds `foo` and `bar`, and a session starts in `foo`
+- WHEN it runs `git worktree add ../foo@new`, and then removes it with `git worktree remove`
+- THEN both commands pass, and a write to `bar` fails
+
+Verify: `cargo nextest run --test acceptance -E 'test(=write_set::sibling_worktree_can_be_created)'`
+
+### `write-set:patterns-open-more-folders` — Patterns open more folders
+
+Where `jail.write_projects` holds patterns, the write set MUST hold each path that the patterns match when the session starts.
+
+A later pattern that starts with `!` removes its matches, and everything under them, from the matches of the earlier patterns.
+
+#### Scenario: Every workspace except one group
+
+- GIVEN `jail.write_projects` is `["~/Projects/**/*.ws", "!~/Projects/work/**"]`
+- WHEN a session starts in `~/Projects/a.ws/a`
+- THEN it writes in `~/Projects/b.ws`, and it cannot write in `~/Projects/work/c.ws`
+
+Verify: `cargo nextest run --test acceptance -E 'test(=write_set::patterns_open_more_folders)'`
+
+### `write-set:patterns-expand-once` — Patterns expand once
+
+The program MUST expand the patterns at the start of the session only.
+
+#### Scenario: A workspace of a later hour
+
+- GIVEN a session runs with the pattern `~/Projects/*.ws`
+- WHEN the user creates `~/Projects/new.ws` on the host
+- THEN the running session cannot write there, and the next session can
+
+Verify: `cargo nextest run --test acceptance -E 'test(=write_set::patterns_expand_once)'`
+
+### `write-set:bad-pattern-stops-the-start` — A bad pattern stops the start
+
+If a pattern is outside the grammar, then `agents-bunker run` on the host MUST exit with 78, name the pattern and its reason, and start no command.
+
+#### Scenario: A broken exclusion
+
+- GIVEN `jail.write_projects` holds `!~/Projects/[work]/**`
+- WHEN the user starts a session
+- THEN the exit code is 78, stderr names the pattern, and no command ran
+
+Verify: `cargo nextest run --test acceptance -E 'test(=write_set::bad_pattern_stops_the_start)'`
+
+### `write-set:git-hooks-stay-protected` — The git hooks and configuration stay protected
+
+The jail MUST show the existing `.git/hooks` and `.git/config` of each main checkout in the write set read-only.
+
+A linked worktree has no such protection, because git could then not remove it. The user documentation lists that limit.
+
+#### Scenario: A planted hook
+
+- GIVEN a session can write in `~/Projects/a.ws/a`
+- WHEN a command writes `.git/hooks/pre-commit` there
+- THEN the write fails, and a commit still passes
+
+Verify: `cargo nextest run --test acceptance -E 'test(=write_set::git_hooks_stay_protected)'`
+
+### `write-set:protected-files-join-the-guard` — More project files can be protected
+
+Where the agent file in use or the configuration lists a file under `protected_project_files`, the jail MUST show each existing file of that name in each main checkout of the write set read-only.
+
+#### Scenario: Protect the environment file
+
+- GIVEN the user adds `.envrc` to the list
+- WHEN a command in the session changes `.envrc` of the project
+- THEN the write fails
+
+Verify: `cargo nextest run --test acceptance -E 'test(=write_set::protected_files_join_the_guard)'`
+
+### `write-set:envrc-is-writable-by-default` — An environment file is writable by default
+
+Where no list names `.envrc`, the write set MUST leave it writable.
+
+#### Scenario: An agent adds a tool to a project
+
+- GIVEN the default configuration
+- WHEN an agent changes `.envrc` in its own repository
+- THEN the write passes, and the shell of the user decides whether to load the file
+
+Verify: `cargo nextest run --test acceptance -E 'test(=write_set::envrc_is_writable_by_default)'`
+
+### `write-set:start-folder-is-inside-the-projects` — The start folder is inside the projects
+
+If a session on the host starts in a folder that is outside `jail.projects` and that no list of the configuration or of a catalog file in use shows, then `agents-bunker run` MUST exit with 70 and name `jail.projects`.
+
+A folder of the default layout, such as `/tmp`, does not count as shown. In a path of a list, the start folder keeps the access of that list. In a folder of `jail.projects` itself, only the matches of the patterns are writable.
+
+#### Scenario: A start in the home folder
+
+- GIVEN `jail.projects` is `["~/Projects"]`
+- WHEN the user runs `agents-bunker run -- true` in the home folder, and then in `~/Projects` itself
+- THEN the first exits with 70, and the second runs with no writable folder in `~/Projects` except the matches of `jail.write_projects`
+
+Verify: `cargo nextest run --test acceptance -E 'test(=write_set::start_folder_is_inside_the_projects)'`
+
+### `write-set:git-folders-stay-inside-the-projects` — A git folder outside the projects opens nothing
+
+The write set MUST leave out each git folder, main checkout, and worktree that is outside the folders of `jail.projects`, except a path that a pattern names.
+
+#### Scenario: A changed git file
+
+- GIVEN an agent changed the `.git` file of a worktree so that it names a folder in `/srv`
+- WHEN the next session starts in that worktree
+- THEN the folder in `/srv` is not in the write set
+
+Verify: `cargo nextest run --test acceptance -E 'test(=write_set::git_folders_stay_inside_the_projects)'`

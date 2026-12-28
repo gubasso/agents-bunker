@@ -1,0 +1,142 @@
+# Agents Specification
+
+<!--TOC-->
+
+- [Purpose](#purpose)
+- [Requirements](#requirements)
+  - [`agents:any-program-can-start-an-agent` — Any program can start an agent in the jail](#agentsany-program-can-start-an-agent--any-program-can-start-an-agent-in-the-jail)
+  - [`agents:profile-is-chosen-by-name-or-command` — The profile comes from the flag or the command](#agentsprofile-is-chosen-by-name-or-command--the-profile-comes-from-the-flag-or-the-command)
+  - [`agents:agent-file-extends-another` — An agent file can extend another](#agentsagent-file-extends-another--an-agent-file-can-extend-another)
+  - [`agents:agent-file-holds-only-its-own-needs` — An agent file holds only the needs of its agent](#agentsagent-file-holds-only-its-own-needs--an-agent-file-holds-only-the-needs-of-its-agent)
+  - [`agents:login-is-hidden-where-possible` — The login is hidden where the agent can work without the file](#agentslogin-is-hidden-where-possible--the-login-is-hidden-where-the-agent-can-work-without-the-file)
+  - [`agents:token-variable-is-handed-over` — A login token leaves the environment](#agentstoken-variable-is-handed-over--a-login-token-leaves-the-environment)
+  - [`agents:needed-login-is-an-accepted-risk` — A login that must be visible is a stated risk](#agentsneeded-login-is-an-accepted-risk--a-login-that-must-be-visible-is-a-stated-risk)
+  - [`agents:agent-project-files-are-protected` — The settings of the agent in a project are protected](#agentsagent-project-files-are-protected--the-settings-of-the-agent-in-a-project-are-protected)
+  - [`agents:listed-agents-open-in-each-session` — A listed agent works in each session](#agentslisted-agents-open-in-each-session--a-listed-agent-works-in-each-session)
+- [Unenforced](#unenforced)
+
+<!--TOC-->
+
+## Purpose
+
+What the program knows about each coding agent, as one agent file per agent in the catalog. The jail itself belongs to `SPEC-jail.md`. The fields of an agent file are in [the interface contract](./SPEC-agents/interface-contract.md).
+
+## Requirements
+
+### `agents:any-program-can-start-an-agent` — Any program can start an agent in the jail
+
+The program MUST start each command that a caller passes to `agents-bunker run`, with an agent file or with none.
+
+#### Scenario: A session manager starts the agent
+
+- GIVEN a session manager of the user starts its agent through a configurable command
+- WHEN the user sets that command to `agents-bunker run --profile claude -- claude`
+- THEN the agent runs in the jail, and the session manager needs no knowledge of the jail
+
+Verify: `cargo nextest run --test acceptance -E 'test(=agents::any_program_can_start_an_agent)'`
+
+### `agents:profile-is-chosen-by-name-or-command` — The profile comes from the flag or the command
+
+When the caller passes no `--profile`, `agents-bunker run` MUST use the agent file whose `command` is the base name of the command, and none when no file matches.
+
+The start of an agent puts its agent file in use for that session only.
+
+#### Scenario: An unknown program
+
+- GIVEN no agent file names `htop`
+- WHEN the user runs `agents-bunker run -- htop`
+- THEN `htop` runs in the jail with the default layout and no agent file
+
+Verify: `cargo nextest run --test acceptance -E 'test(=agents::profile_is_chosen_by_name_or_command)'`
+
+### `agents:agent-file-extends-another` — An agent file can extend another
+
+Where an agent file names another one in `extends`, the program MUST take each field that the file does not set from the other one, and join the lists of both.
+
+#### Scenario: A wrapper around an agent
+
+- GIVEN the user writes `agents/my-wrapper.toml` with `extends = "codex"`, its own command, and one writable folder
+- WHEN the user runs `agents-bunker run -- my-wrapper`
+- THEN the jail opens the folders of `codex` and the one of the wrapper
+
+Verify: `cargo nextest run --test acceptance -E 'test(=agents::agent_file_extends_another)'`
+
+### `agents:agent-file-holds-only-its-own-needs` — An agent file holds only the needs of its agent
+
+The project MUST state each rule of the jail and of the gateway once, outside the agent files.
+
+#### Scenario: A rule for every agent
+
+- GIVEN the jail must hide `~/.ssh`
+- WHEN a reader searches the shipped agent files for that path
+- THEN none names it, and the jail of each agent hides it
+
+Verify: reviewer confirms that no shipped agent file repeats a path or a rule that holds for every agent
+
+### `agents:login-is-hidden-where-possible` — The login is hidden where the agent can work without the file
+
+Where an agent can start with no login file in the jail, its agent file MUST hide that file.
+
+#### Scenario: An agent that takes its token from the caller
+
+- GIVEN Claude Code gets its token from the caller, and its login file is on the host
+- WHEN it runs in the jail
+- THEN it answers a prompt, and no file in the jail holds the login
+
+Verify: `cargo nextest run --test acceptance -E 'test(=agents::login_is_hidden_where_possible)'`
+
+### `agents:token-variable-is-handed-over` — A login token leaves the environment
+
+Where an agent file names a login variable, `agents-bunker run` MUST hand its value to the agent through an inherited pipe and remove the variable from each environment in the jail.
+
+#### Scenario: A command of the agent searches for the token
+
+- GIVEN the caller sets the login variable of Claude Code
+- WHEN a command that the agent starts reads the environment of every process in the jail
+- THEN no environment holds the token, and the agent is logged in
+
+Verify: `cargo nextest run --test acceptance -E 'test(=agents::token_variable_is_handed_over)'`
+
+### `agents:needed-login-is-an-accepted-risk` — A login that must be visible is a stated risk
+
+Where an agent or a tool needs its login file in the jail, its catalog file MUST name the file and the reason, and `agents-bunker doctor agents` lists both as an accepted risk.
+
+#### Scenario: An agent that renews its own login
+
+- GIVEN Codex writes a new login into its file, and the old one stops working
+- WHEN the user runs `agents-bunker doctor agents`
+- THEN the output names the file and that reason, and the check passes
+
+Verify: `cargo nextest run --test acceptance -E 'test(=agents::needed_login_is_an_accepted_risk)'`
+
+### `agents:agent-project-files-are-protected` — The settings of the agent in a project are protected
+
+Each shipped agent file MUST list the project files through which its agent starts commands.
+
+#### Scenario: A planted hook of an agent
+
+- GIVEN the project holds the settings file of the agent, which can start a command
+- WHEN a command in the jail writes to that file
+- THEN the write fails
+
+Verify: `cargo nextest run --test acceptance -E 'test(=agents::agent_project_files_are_protected)'`
+
+### `agents:listed-agents-open-in-each-session` — A listed agent works in each session
+
+Where the configuration lists an agent under `agents`, the jail MUST also open the paths of its agent file in each session, with each login file that has a `visible_reason`.
+
+An agent that starts another one needs this. The user documentation lists the risk that each session then sees those login files.
+
+#### Scenario: One agent starts another
+
+- GIVEN `agents` holds `codex`
+- WHEN a session of Claude Code runs `agents-bunker run -- codex`
+- THEN Codex answers a prompt, and its state is still there in the next session
+
+Verify: `cargo nextest run --test acceptance -E 'test(=agents::listed_agents_open_in_each_session)'`
+
+## Unenforced
+
+| Rule                                         | Reviewer confirms                                                         |
+| -------------------------------------------- | ------------------------------------------------------------------------- |
+| `agents:agent-file-holds-only-its-own-needs` | No shipped agent file repeats a path or a rule that holds for every agent |

@@ -1,0 +1,122 @@
+# Storage Specification
+
+<!--TOC-->
+
+- [Purpose](#purpose)
+- [Requirements](#requirements)
+  - [`storage:storage-is-a-local-webdav-address` — A storage service is a local WebDAV address](#storagestorage-is-a-local-webdav-address--a-storage-service-is-a-local-webdav-address)
+  - [`storage:any-remote-of-rclone` — The user names any remote](#storageany-remote-of-rclone--the-user-names-any-remote)
+  - [`storage:storage-secrets-stay-on-the-host` — The storage login stays on the host](#storagestorage-secrets-stay-on-the-host--the-storage-login-stays-on-the-host)
+  - [`storage:remote-is-encrypted` — A remote must be encrypted](#storageremote-is-encrypted--a-remote-must-be-encrypted)
+  - [`storage:delete-is-refused-by-default` — A delete is refused by default](#storagedelete-is-refused-by-default--a-delete-is-refused-by-default)
+  - [`storage:delete-hides-where-the-storage-can` — An allowed delete keeps a hidden copy](#storagedelete-hides-where-the-storage-can--an-allowed-delete-keeps-a-hidden-copy)
+  - [`storage:permissions-cover-a-whole-remote` — The permissions cover a whole remote](#storagepermissions-cover-a-whole-remote--the-permissions-cover-a-whole-remote)
+  - [`storage:write-is-stored-before-the-answer` — A write is stored before the answer](#storagewrite-is-stored-before-the-answer--a-write-is-stored-before-the-answer)
+
+<!--TOC-->
+
+## Purpose
+
+How an agent copies large files to and from a storage service with no login and no encryption key. The large file tool of a project belongs to `SPEC-tools.md`. The configuration keys and the address are in [the interface contract](./SPEC-storage/interface-contract.md).
+
+## Requirements
+
+### `storage:storage-is-a-local-webdav-address` — A storage service is a local WebDAV address
+
+Where a service uses the template `storage`, the gateway MUST serve its remote as WebDAV on the port of the service.
+
+The user name and the password of that address are fixed values that are no secret.
+
+#### Scenario: Copy a file
+
+- GIVEN `services.nextcloud` is a storage service
+- WHEN a session puts a file at the address and gets it again
+- THEN both files are equal
+
+Verify: `cargo nextest run --test acceptance -E 'test(=storage::storage_is_a_local_webdav_address)'`
+
+### `storage:any-remote-of-rclone` — The user names any remote
+
+The program MUST serve the remote that `remote` names in the rclone configuration of the user.
+
+#### Scenario: A storage kind that the program does not know
+
+- GIVEN the rclone configuration holds a remote of an unusual kind
+- WHEN the user sets `remote` to it
+- THEN the service works, and no catalog file changed
+
+Verify: `cargo nextest run --test acceptance -E 'test(=storage::any_remote_of_rclone)'`
+
+### `storage:storage-secrets-stay-on-the-host` — The storage login stays on the host
+
+The jail MUST hide the rclone configuration that a storage service uses.
+
+#### Scenario: Read the encryption key
+
+- GIVEN a storage service is enabled
+- WHEN a command in the jail reads the rclone configuration of the user
+- THEN the file does not exist there
+
+Verify: `cargo nextest run --test acceptance -E 'test(=storage::storage_secrets_stay_on_the_host)'`
+
+### `storage:remote-is-encrypted` — A remote must be encrypted
+
+If the remote of a storage service is not encrypted and `encrypted` is not `false`, then the program MUST reject the configuration and name the key.
+
+#### Scenario: A plain remote
+
+- GIVEN `remote` names a remote with no encryption
+- WHEN the user runs `agents-bunker doctor storage`
+- THEN the exit code is 78, and the output names `services.<name>.encrypted`
+
+Verify: `cargo nextest run --test acceptance -E 'test(=storage::remote_is_encrypted)'`
+
+### `storage:delete-is-refused-by-default` — A delete is refused by default
+
+Where no setting allows it, the gateway MUST refuse to delete a stored file, and allow each read and each write.
+
+A move and an overwrite of a file count as a write, because a large file tool needs both to store a file.
+
+#### Scenario: Drop a file from the remote
+
+- GIVEN a storage service with its defaults
+- WHEN an agent stores a file with its large file tool and then removes it from the remote
+- THEN the first passes, and the second fails with the name of the setting `delete`
+
+Verify: `cargo nextest run --test acceptance -E 'test(=storage::delete_is_refused_by_default)'`
+
+### `storage:delete-hides-where-the-storage-can` — An allowed delete keeps a hidden copy
+
+Where `delete` is allowed and the storage can keep hidden versions, the gateway MUST only hide the file, unless `permanent_delete` is `true`.
+
+#### Scenario: A delete on Backblaze B2
+
+- GIVEN `delete` is `true` and `permanent_delete` is not set
+- WHEN an agent deletes a file
+- THEN a listing shows no file, and the user can restore it in the storage service
+
+Verify: `cargo nextest run --test acceptance -E 'test(=storage::delete_hides_where_the_storage_can)'`
+
+### `storage:permissions-cover-a-whole-remote` — The permissions cover a whole remote
+
+The program MUST apply the permissions of a storage service to its whole remote, and reject a project table under it.
+
+#### Scenario: A project table on a storage service
+
+- GIVEN the configuration holds `services.nextcloud.projects."a"`
+- WHEN the user runs `agents-bunker doctor config`
+- THEN the output says that a storage service has no projects and proposes one remote for each project
+
+Verify: `cargo nextest run --test acceptance -E 'test(=storage::permissions_cover_a_whole_remote)'`
+
+### `storage:write-is-stored-before-the-answer` — A write is stored before the answer
+
+When the gateway answers a write with success, the gateway MUST have the whole file in the storage service.
+
+#### Scenario: The storage fails during an upload
+
+- GIVEN the storage service stops in the middle of an upload
+- WHEN the client waits for the answer
+- THEN the answer is an error, and no copy of the file is left on the host
+
+Verify: `cargo nextest run --test acceptance -E 'test(=storage::write_is_stored_before_the_answer)'`

@@ -1,0 +1,187 @@
+# Skills Specification
+
+<!--TOC-->
+
+- [Purpose](#purpose)
+- [Requirements](#requirements)
+  - [`skills:two-skills-are-shipped` — The program ships two skills](#skillstwo-skills-are-shipped--the-program-ships-two-skills)
+  - [`skills:skills-land-for-the-user` — The skills land for the user](#skillsskills-land-for-the-user--the-skills-land-for-the-user)
+  - [`skills:skills-match-the-program` — The skills match the version of the program](#skillsskills-match-the-program--the-skills-match-the-version-of-the-program)
+  - [`skills:setup-skill-covers-the-whole-life` — The setup skill covers the whole life of the program](#skillssetup-skill-covers-the-whole-life--the-setup-skill-covers-the-whole-life-of-the-program)
+  - [`skills:setup-skill-fits-each-kind-of-user` — The setup skill fits each kind of user](#skillssetup-skill-fits-each-kind-of-user--the-setup-skill-fits-each-kind-of-user)
+  - [`skills:setup-skill-researches-an-unknown-tool` — The setup skill writes a file for an unknown tool](#skillssetup-skill-researches-an-unknown-tool--the-setup-skill-writes-a-file-for-an-unknown-tool)
+  - [`skills:setup-skill-checks-the-agents` — The setup skill checks each agent](#skillssetup-skill-checks-the-agents--the-setup-skill-checks-each-agent)
+  - [`skills:setup-skill-proposes-the-personal-values` — The setup skill proposes a place for personal values](#skillssetup-skill-proposes-the-personal-values--the-setup-skill-proposes-a-place-for-personal-values)
+  - [`skills:setup-skill-names-the-host-conditions` — The setup skill names what a service needs from the host](#skillssetup-skill-names-the-host-conditions--the-setup-skill-names-what-a-service-needs-from-the-host)
+  - [`skills:use-skill-explains-a-refusal` — The use skill explains a refusal](#skillsuse-skill-explains-a-refusal--the-use-skill-explains-a-refusal)
+  - [`skills:skill-in-the-jail-only-proposes` — A skill in the jail only proposes](#skillsskill-in-the-jail-only-proposes--a-skill-in-the-jail-only-proposes)
+  - [`skills:issue-report-needs-a-yes` — An issue report needs a yes](#skillsissue-report-needs-a-yes--an-issue-report-needs-a-yes)
+- [Unenforced](#unenforced)
+
+<!--TOC-->
+
+## Purpose
+
+The instructions that the program gives to a coding agent, as two skills: one that helps the user to set up and maintain the program, and one that helps an agent that works in the jail. The names and the commands are in [the interface contract](./SPEC-skills/interface-contract.md).
+
+## Requirements
+
+### `skills:two-skills-are-shipped` — The program ships two skills
+
+The program MUST ship the skills `agents-bunker-setup` and `agents-bunker-use`, and print each one with `agents-bunker skill show <name>`.
+
+#### Scenario: An agent with no installed skill
+
+- GIVEN no skill of the program is installed
+- WHEN an agent runs `agents-bunker skill show agents-bunker-use`
+- THEN stdout holds the whole skill
+
+Verify: `cargo nextest run --test acceptance -E 'test(=skills::two_skills_are_shipped)'`
+
+### `skills:skills-land-for-the-user` — The skills land for the user
+
+When the user accepts it in `agents-bunker setup skills`, the program MUST install both skills in the skill folders of the user for each configured agent, and in no project.
+
+#### Scenario: Two agents
+
+- GIVEN the user uses Claude Code and Codex
+- WHEN the user runs `agents-bunker setup skills --yes`
+- THEN both agents find both skills in each project, and no repository changed
+
+Verify: `cargo nextest run --test acceptance -E 'test(=skills::skills_land_for_the_user)'`
+
+### `skills:skills-match-the-program` — The skills match the version of the program
+
+If an installed skill comes from another version of the program, then `agents-bunker doctor agents` MUST warn and name the command that updates it.
+
+#### Scenario: After an update
+
+- GIVEN the program moved to a new version, and the skills did not
+- WHEN the user runs `agents-bunker doctor agents`
+- THEN the check `skills-current` warns
+
+Verify: `cargo nextest run --test acceptance -E 'test(=skills::skills_match_the_program)'`
+
+### `skills:setup-skill-covers-the-whole-life` — The setup skill covers the whole life of the program
+
+The skill `agents-bunker-setup` MUST hold a task for each of the first setup, a change of the configuration, a new tool file, a check of the agents, an update, a migration of the configuration, and an issue report.
+
+#### Scenario: A new version with a new format
+
+- GIVEN an update needs `config migrate`
+- WHEN the user asks an agent to update the program
+- THEN the agent shows the changes of the format, and changes the file only after a yes
+
+Verify: reviewer confirms that the skill holds each task, and each task ends with a command that proves its result
+
+### `skills:setup-skill-fits-each-kind-of-user` — The setup skill fits each kind of user
+
+When a change touches a file that another tool generates, the skill `agents-bunker-setup` MUST propose the change in the source of that tool.
+
+#### Scenario: A home folder from a configuration manager
+
+- GIVEN `config.toml` is a link into a generated folder
+- WHEN the user asks an agent to open a new path
+- THEN the agent finds the source of the file and proposes the change there
+
+Verify: reviewer confirms that a run of the skill on a host with plain files and one with generated files changes the right file on each
+
+### `skills:setup-skill-researches-an-unknown-tool` — The setup skill writes a file for an unknown tool
+
+When a project uses a tool that the catalog does not have, the skill `agents-bunker-setup` MUST read the documentation of the tool, ask the user, and write a user file only after a yes.
+
+#### Scenario: A tool with no entry
+
+- GIVEN a project uses a tool that no catalog file names
+- WHEN the user asks an agent to set it up
+- THEN the agent shows the paths and variables with the source of each, and writes `tools/<name>.toml` after a yes
+
+Verify: reviewer confirms that a run of the skill for an unknown tool names its sources and waits for the yes
+
+### `skills:setup-skill-checks-the-agents` — The setup skill checks each agent
+
+The skill `agents-bunker-setup` MUST check the configuration of each configured agent, name each problem to the user, and correct it only after a yes.
+
+#### Scenario: An agent with its own sandbox
+
+- GIVEN the configuration of an agent starts a sandbox that cannot run in the jail
+- WHEN the user asks for a check
+- THEN the skill names the setting and the reason, and proposes the change
+
+Verify: reviewer confirms that a run of the skill finds a planted problem in the configuration of each shipped agent
+
+### `skills:setup-skill-proposes-the-personal-values` — The setup skill proposes a place for personal values
+
+When the user has personal values for a project, the skill `agents-bunker-setup` MUST propose the folder of `personal_values.folder` and a way to load it with the tool of the user.
+
+#### Scenario: A user with no direnv
+
+- GIVEN the user loads variables with another tool
+- WHEN the user asks where to put a key
+- THEN the skill proposes the folder and shows how that tool loads the path of `agents-bunker project secrets-path`
+
+Verify: reviewer confirms that the proposal fits a user with direnv, one with another tool, and one with none
+
+### `skills:setup-skill-names-the-host-conditions` — The setup skill names what a service needs from the host
+
+When the user sets up a service with a condition on the host or on its server, the skill `agents-bunker-setup` MUST name that condition and how to meet it.
+
+There are three conditions. A locked SSH key needs an ssh-agent at a fixed path, and that path in `SSH_AUTH_SOCK` of the systemd user manager before the gateway starts. A git server over SSH needs `AcceptEnv GIT_PROTOCOL` in its server configuration for the current git protocol. An upload to a storage service needs free disk space on the host for the whole file. The user documentation lists the same three.
+
+#### Scenario: A locked key
+
+- GIVEN the user sets up a git server with a key that has a passphrase
+- WHEN an agent follows the skill
+- THEN the user learns that the gateway needs the ssh-agent at a fixed path, and gets the steps for it
+
+Verify: reviewer confirms that the skill and the user documentation hold the three conditions, each with its steps
+
+### `skills:use-skill-explains-a-refusal` — The use skill explains a refusal
+
+When the jail or the gateway refuses an action, the skill `agents-bunker-use` MUST make the agent name the cause and the setting to the user, and try no other way to the same effect.
+
+#### Scenario: A refused push
+
+- GIVEN `push` is refused
+- WHEN an agent with the skill tries to push
+- THEN it reports the refusal, the setting, and the command for the user, and tries no API call that has the effect of a push
+
+Verify: reviewer confirms that a session with the skill stops at a refused push and a missing path, and reports both
+
+### `skills:skill-in-the-jail-only-proposes` — A skill in the jail only proposes
+
+While an agent is in the jail, each skill MUST propose a change of the setup as text for the user.
+
+#### Scenario: A missing path
+
+- GIVEN a tool in the jail needs a folder that is not open
+- WHEN the agent uses either skill
+- THEN the user gets the exact lines and the file to change
+
+Verify: reviewer confirms that both skills state this rule in their first section
+
+### `skills:issue-report-needs-a-yes` — An issue report needs a yes
+
+When a skill prepares an issue report, the skill MUST remove each secret, host name, and private path, show the whole text to the user, and send it only after a yes.
+
+#### Scenario: A report with a private path
+
+- GIVEN an error message holds the path of a private project
+- WHEN the user asks for a report
+- THEN the text that the user sees holds a neutral path, and nothing was sent before the yes
+
+Verify: reviewer confirms that a run with a planted host name and path shows a text that holds neither
+
+## Unenforced
+
+| Rule                                              | Reviewer confirms                                                                                         |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `skills:setup-skill-covers-the-whole-life`        | The skill holds each task, and each task ends with a command that proves its result                       |
+| `skills:setup-skill-fits-each-kind-of-user`       | A run of the skill on a host with plain files and one with generated files changes the right file on each |
+| `skills:setup-skill-researches-an-unknown-tool`   | A run of the skill for an unknown tool names its sources and waits for the yes                            |
+| `skills:setup-skill-checks-the-agents`            | A run of the skill finds a planted problem in the configuration of each shipped agent                     |
+| `skills:setup-skill-proposes-the-personal-values` | The proposal fits a user with direnv, one with another tool, and one with none                            |
+| `skills:setup-skill-names-the-host-conditions`    | The skill and the user documentation hold the three conditions, each with its steps                       |
+| `skills:use-skill-explains-a-refusal`             | A session with the skill stops at a refused push and a missing path, and reports both                     |
+| `skills:skill-in-the-jail-only-proposes`          | Both skills state this rule in their first section                                                        |
+| `skills:issue-report-needs-a-yes`                 | A run with a planted host name and path shows a text that holds neither                                   |

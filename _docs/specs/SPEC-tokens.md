@@ -1,0 +1,152 @@
+# Tokens Specification
+
+<!--TOC-->
+
+- [Purpose](#purpose)
+- [Requirements](#requirements)
+  - [`tokens:secret-has-a-source` — A secret comes from a file or a command](#tokenssecret-has-a-source--a-secret-comes-from-a-file-or-a-command)
+  - [`tokens:secret-file-is-hidden-in-the-jail` — A secret file is hidden in the jail](#tokenssecret-file-is-hidden-in-the-jail--a-secret-file-is-hidden-in-the-jail)
+  - [`tokens:service-with-no-token-says-so` — A service with no token says so](#tokensservice-with-no-token-says-so--a-service-with-no-token-says-so)
+  - [`tokens:plain-token-is-used-as-it-is` — A plain token is used as it is](#tokensplain-token-is-used-as-it-is--a-plain-token-is-used-as-it-is)
+  - [`tokens:first-token-is-set-once` — The first token is set once](#tokensfirst-token-is-set-once--the-first-token-is-set-once)
+  - [`tokens:token-writes-are-atomic` — A token write is atomic and private](#tokenstoken-writes-are-atomic--a-token-write-is-atomic-and-private)
+  - [`tokens:credential-is-in-no-process-list` — A credential is in no process list](#tokenscredential-is-in-no-process-list--a-credential-is-in-no-process-list)
+  - [`tokens:token-state-is-visible` — The state of each token is visible](#tokenstoken-state-is-visible--the-state-of-each-token-is-visible)
+  - [`tokens:short-lived-token-is-renewed` — A short-lived token is renewed](#tokensshort-lived-token-is-renewed--a-short-lived-token-is-renewed)
+  - [`tokens:failed-renewal-keeps-the-token` — A failed renewal keeps the token](#tokensfailed-renewal-keeps-the-token--a-failed-renewal-keeps-the-token)
+
+<!--TOC-->
+
+## Purpose
+
+Where the credential of a service comes from, how the program renews it, and how it stores it on the host. How the gateway adds it to a request belongs to `SPEC-gateway.md`. The configuration keys, the files, and the command are in [the interface contract](./SPEC-tokens/interface-contract.md).
+
+## Requirements
+
+### `tokens:secret-has-a-source` — A secret comes from a file or a command
+
+The program MUST read each secret from the source that the configuration names, a `file` or a `command`.
+
+A command that asks for input, or that runs longer than 30 seconds, counts as failed.
+
+#### Scenario: A password manager
+
+- GIVEN `services.jira.token` is `{ command = "pass show jira" }`
+- WHEN an agent reads an issue of Jira
+- THEN the request passes with the output of that command as the token, without its last line break
+
+Verify: `cargo nextest run --test acceptance -E 'test(=tokens::secret_has_a_source)'`
+
+### `tokens:secret-file-is-hidden-in-the-jail` — A secret file is hidden in the jail
+
+The jail MUST hide each file that a secret source or a `key` names, also inside a folder that another list opens.
+
+#### Scenario: A secret in an open folder
+
+- GIVEN `jail.read_only` holds `~/secrets`, and a service names the file `~/secrets/jira`
+- WHEN a command in the jail reads that file
+- THEN the read fails
+
+Verify: `cargo nextest run --test acceptance -E 'test(=tokens::secret_file_is_hidden_in_the_jail)'`
+
+### `tokens:service-with-no-token-says-so` — A service with no token says so
+
+If a service has no usable credential, then the gateway MUST answer 503, say that the service has no token yet, and name the command that sets it.
+
+For an SSH key with a passphrase, `services:locked-key-comes-from-the-ssh-agent` states the answer in place of this rule.
+
+#### Scenario: GitLab before its first token
+
+- GIVEN GitLab is enabled with `rotate = true` and has no first token
+- WHEN an agent runs `glab issue list`
+- THEN the answer names `agents-bunker setup token gitlab`, and the forge received nothing
+
+Verify: `cargo nextest run --test acceptance -E 'test(=tokens::service_with_no_token_says_so)'`
+
+### `tokens:plain-token-is-used-as-it-is` — A plain token is used as it is
+
+Where a service has a `token` and no renewal, the program MUST send that token and never replace it.
+
+#### Scenario: A quick start
+
+- GIVEN `services.github.token` names a file with a personal token
+- WHEN an agent reads an issue
+- THEN the request passes, and the file is unchanged after a week
+
+Verify: `cargo nextest run --test acceptance -E 'test(=tokens::plain_token_is_used_as_it_is)'`
+
+### `tokens:first-token-is-set-once` — The first token is set once
+
+When the user runs `agents-bunker setup token <service>`, the program MUST read the first token from the terminal with no echo, or from stdin, and store it only when the service has none.
+
+With `--replace`, the program replaces the stored token.
+
+#### Scenario: A second run
+
+- GIVEN GitLab has a stored token that the program rotates
+- WHEN the user runs `agents-bunker setup token gitlab`
+- THEN the exit code is 77, the output names `--replace`, and the stored token is unchanged
+
+Verify: `cargo nextest run --test acceptance -E 'test(=tokens::first_token_is_set_once)'`
+
+### `tokens:token-writes-are-atomic` — A token write is atomic and private
+
+When the program stores a token, the program MUST replace the file in one step, with mode 0600 in a folder with mode 0700.
+
+#### Scenario: The disk is full
+
+- GIVEN a new token cannot be written to the end
+- WHEN the program stores it
+- THEN the earlier file is still complete and in use
+
+Verify: `cargo nextest run --test acceptance -E 'test(=tokens::token_writes_are_atomic)'`
+
+### `tokens:credential-is-in-no-process-list` — A credential is in no process list
+
+The program MUST NOT pass a credential as an argument or a variable of a process, and hands it over through a pipe or a file.
+
+#### Scenario: A look at the processes
+
+- GIVEN the program renews a token
+- WHEN another process lists the arguments of every process during the renewal
+- THEN no part of the key or the token is in the list
+
+Verify: `cargo nextest run --test acceptance -E 'test(=tokens::credential_is_in_no_process_list)'`
+
+### `tokens:token-state-is-visible` — The state of each token is visible
+
+When the user runs `agents-bunker doctor tokens`, the program MUST print the source, the kind, and, where the service gives one, the expiry date of each credential.
+
+It warns when `key_created` is more than 365 days ago.
+
+#### Scenario: A key that is a year old
+
+- GIVEN `services.github.key_created` is 400 days ago
+- WHEN the user runs `agents-bunker doctor tokens`
+- THEN the line of GitHub says `app`, names the source of the key, and warns about its age
+
+Verify: `cargo nextest run --test acceptance -E 'test(=tokens::token_state_is_visible)'`
+
+### `tokens:short-lived-token-is-renewed` — A short-lived token is renewed
+
+Where a service file has a `credential.renew` table and the user gives its secret, the program MUST renew the token at the interval of that table and at the start of the gateway.
+
+#### Scenario: A long session
+
+- GIVEN a service file renews its token every 45 minutes
+- WHEN a session sends a request each minute for three hours
+- THEN no request fails because a token expired
+
+Verify: `cargo nextest run --test acceptance -E 'test(=tokens::short_lived_token_is_renewed)'`
+
+### `tokens:failed-renewal-keeps-the-token` — A failed renewal keeps the token
+
+If a renewal fails, then the program MUST keep the current token in use and try again before that token expires.
+
+#### Scenario: The service does not answer
+
+- GIVEN a renewal is due, and the service does not answer
+- WHEN the renewal runs
+- THEN the current token stays in use, and `agents-bunker doctor tokens` warns with its expiry date
+
+Verify: `cargo nextest run --test acceptance -E 'test(=tokens::failed_renewal_keeps_the_token)'`

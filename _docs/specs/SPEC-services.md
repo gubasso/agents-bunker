@@ -1,0 +1,264 @@
+# Services Specification
+
+<!--TOC-->
+
+- [Purpose](#purpose)
+- [Requirements](#requirements)
+  - [`services:service-starts-from-a-template` — A service starts from a template](#servicesservice-starts-from-a-template--a-service-starts-from-a-template)
+  - [`services:service-values-are-the-users` — A shipped file holds no value of a user](#servicesservice-values-are-the-users--a-shipped-file-holds-no-value-of-a-user)
+  - [`services:each-action-is-a-setting` — Each action is a setting](#serviceseach-action-is-a-setting--each-action-is-a-setting)
+  - [`services:reads-pass-by-default` — A read passes by default](#servicesreads-pass-by-default--a-read-passes-by-default)
+  - [`services:writes-need-a-listed-project` — A write needs a listed project](#serviceswrites-need-a-listed-project--a-write-needs-a-listed-project)
+  - [`services:setting-never-exceeds-the-credential` — A setting never exceeds the credential](#servicessetting-never-exceeds-the-credential--a-setting-never-exceeds-the-credential)
+  - [`services:git-servers-over-ssh-are-served` — A git server over SSH is served with no key in the jail](#servicesgit-servers-over-ssh-are-served--a-git-server-over-ssh-is-served-with-no-key-in-the-jail)
+  - [`services:locked-key-comes-from-the-ssh-agent` — A locked key comes from the ssh-agent of the user](#serviceslocked-key-comes-from-the-ssh-agent--a-locked-key-comes-from-the-ssh-agent-of-the-user)
+  - [`services:refused-push-never-reaches-an-ssh-server` — A refused push never reaches an SSH server](#servicesrefused-push-never-reaches-an-ssh-server--a-refused-push-never-reaches-an-ssh-server)
+  - [`services:server-commands-pass-by-name` — A command of a git server passes by name](#servicesserver-commands-pass-by-name--a-command-of-a-git-server-passes-by-name)
+  - [`services:clones-stay-unchanged` — A clone keeps its address](#servicesclones-stay-unchanged--a-clone-keeps-its-address)
+  - [`services:session-gets-only-enabled-services` — A session gets the settings of the enabled services only](#servicessession-gets-only-enabled-services--a-session-gets-the-settings-of-the-enabled-services-only)
+  - [`services:list-names-each-rule` — Service list names each rule](#serviceslist-names-each-rule--service-list-names-each-rule)
+  - [`services:explain-decides-without-sending` — Explain decides a request and does not send it](#servicesexplain-decides-without-sending--explain-decides-a-request-and-does-not-send-it)
+  - [`services:test-sends-one-request` — Service test sends one real read](#servicestest-sends-one-request--service-test-sends-one-real-read)
+  - [`services:one-service-sets-the-client` — One service of a template sets the client](#servicesone-service-sets-the-client--one-service-of-a-template-sets-the-client)
+  - [`services:project-names-compare-loosely` — Project names compare without case](#servicesproject-names-compare-loosely--project-names-compare-without-case)
+  - [`services:ssh-server-is-verified` — The identity of an SSH server is verified](#servicesssh-server-is-verified--the-identity-of-an-ssh-server-is-verified)
+
+<!--TOC-->
+
+## Purpose
+
+What an agent can do on each kind of service, how the user changes it for one project, and how the tools of the agent reach the service. The decision and the refusal of a request belong to `SPEC-gateway.md`, credentials to `SPEC-tokens.md`, and storage to `SPEC-storage.md`. The actions of each service, their defaults, and the fields of a service file are in [the interface contract](./SPEC-services/interface-contract.md).
+
+## Requirements
+
+### `services:service-starts-from-a-template` — A service starts from a template
+
+Where the configuration holds a table `services.<name>`, the program MUST serve it by the service file that `template` names, or by the file of the same name, and by the values of the table.
+
+Two services can use one template, each with its own name and port.
+
+#### Scenario: Two servers of one kind
+
+- GIVEN two tables use the template `gitlab` with different addresses and ports, and one has `client_settings = false`
+- WHEN the user runs `agents-bunker service list`
+- THEN both are in the output, each with its own address and port
+
+Verify: `cargo nextest run --test acceptance -E 'test(=services::service_starts_from_a_template)'`
+
+### `services:service-values-are-the-users` — A shipped file holds no value of a user
+
+Each shipped service file MUST leave the address of a private server, each repository name, and each credential source to the configuration.
+
+#### Scenario: An address is missing
+
+- GIVEN a table uses the template `jira` with no `url`
+- WHEN the user runs `agents-bunker doctor config`
+- THEN the output names `services.<name>.url` as missing, and the exit code is 78
+
+Verify: `cargo nextest run --test acceptance -E 'test(=services::service_values_are_the_users)'`
+
+### `services:each-action-is-a-setting` — Each action is a setting
+
+The program MUST let the user allow or refuse each action that the service file names under `allow`, in general and for one project.
+
+#### Scenario: A push for one repository
+
+- GIVEN `services.github.projects."acme/foo".allow.push` is `true`, and the credential can write
+- WHEN an agent pushes to `acme/foo` and to `acme/bar`
+- THEN the first push passes, and the second is refused
+
+Verify: `cargo nextest run --test acceptance -E 'test(=services::each_action_is_a_setting)'`
+
+### `services:reads-pass-by-default` — A read passes by default
+
+Where no setting refuses it, the gateway MUST allow each read of a service, whether the configuration lists the project or not.
+
+#### Scenario: A public repository of another owner
+
+- GIVEN GitHub is enabled, and `other/lib` is not in the configuration
+- WHEN an agent clones it and reads its issues
+- THEN both pass
+
+Verify: `cargo nextest run --test acceptance -E 'test(=services::reads_pass_by_default)'`
+
+### `services:writes-need-a-listed-project` — A write needs a listed project
+
+Where a service has projects, the gateway MUST allow a write only for a project that the configuration lists under `services.<name>.projects`.
+
+The value `true` at the user level opens an action for each listed project, and never for another one.
+
+A project name can end in `/*` to list every project of an owner. For each action, the longest matching name that sets it wins.
+
+#### Scenario: A comment on a foreign project
+
+- GIVEN `issues` is `true` at the user level, and `other/lib` is not listed
+- WHEN an agent comments on an issue of `other/lib`
+- THEN the answer is 403, and the reason says that the project is not listed
+
+Verify: `cargo nextest run --test acceptance -E 'test(=services::writes_need_a_listed_project)'`
+
+### `services:setting-never-exceeds-the-credential` — A setting never exceeds the credential
+
+Where a setting allows an action that the credential cannot do, the program MUST name that limit in the refusal of `agents-bunker service test`.
+
+#### Scenario: A push with a read-only key
+
+- GIVEN `push` is `true` for a git server, and its key has read access only
+- WHEN the user runs `agents-bunker service test <name> --project <project>`
+- THEN the output says that the server refuses the push of this key
+
+Verify: `cargo nextest run --test acceptance -E 'test(=services::setting_never_exceeds_the_credential)'`
+
+### `services:git-servers-over-ssh-are-served` — A git server over SSH is served with no key in the jail
+
+Where a service has an `ssh://` address and a `key`, the gateway MUST log in to the server on the host and give the agent the repository at a local HTTP address.
+
+#### Scenario: A bare server
+
+- GIVEN a service uses the template `git` with an `ssh://` address and a key
+- WHEN an agent runs `git clone` with the SSH address of the server
+- THEN the clone passes, and the key file is not in the jail
+
+Verify: `cargo nextest run --test acceptance -E 'test(=services::git_servers_over_ssh_are_served)'`
+
+### `services:locked-key-comes-from-the-ssh-agent` — A locked key comes from the ssh-agent of the user
+
+Where the `key` of a service has a passphrase, the gateway MUST use the key through the ssh-agent of the user on the host, and never ask for the passphrase.
+
+When the gateway starts, it takes the path of the ssh-agent from the variable `SSH_AUTH_SOCK` of the systemd user manager. If no ssh-agent answers there, or the ssh-agent does not hold the key, then the gateway answers an allowed request with 503, names the service, says that the key is locked, and names the command `ssh-add <key>` for the user.
+
+#### Scenario: A key that is not loaded
+
+- GIVEN the key of a git server has a passphrase, and the ssh-agent does not hold it
+- WHEN an agent runs `git fetch`, the user runs `ssh-add <key>`, and the agent runs `git fetch` again
+- THEN the first fetch fails with the name of the service and the command, the second passes, and no socket of the ssh-agent is in the jail
+
+Verify: `cargo nextest run --test acceptance -E 'test(=services::locked_key_comes_from_the_ssh_agent)'`
+
+### `services:refused-push-never-reaches-an-ssh-server` — A refused push never reaches an SSH server
+
+While `push` is refused for a repository, the gateway MUST ask the SSH server only to send data.
+
+#### Scenario: A key with write access
+
+- GIVEN the key can write on the server, and `push` is refused
+- WHEN an agent runs `git push`
+- THEN the push is refused, and the server received no request to take data
+
+Verify: `cargo nextest run --test acceptance -E 'test(=services::refused_push_never_reaches_an_ssh_server)'`
+
+### `services:server-commands-pass-by-name` — A command of a git server passes by name
+
+When the user or an agent runs `agents-bunker service command <service> <command>`, the gateway MUST run it on the SSH server only when the service file lists that command and its action is allowed.
+
+#### Scenario: A command that the file does not list
+
+- GIVEN a service file lists the command `info` with the action `read`
+- WHEN an agent runs `agents-bunker service command work info`, and then `reboot` with the same command
+- THEN the first passes, and the second is refused before the gateway contacts the server
+
+Verify: `cargo nextest run --test acceptance -E 'test(=services::server_commands_pass_by_name)'`
+
+### `services:clones-stay-unchanged` — A clone keeps its address
+
+When git in the jail opens an address of an enabled git service, the program MUST send it to the gateway and leave the configuration of the clone unchanged.
+
+The git settings of each service file, each tool file, and the caller all apply together.
+
+#### Scenario: A clone of the host
+
+- GIVEN a clone on the host has the remote `git@github.com:acme/foo.git`
+- WHEN an agent runs `git fetch` in it
+- THEN the fetch passes through the gateway, and `.git/config` is unchanged
+
+Verify: `cargo nextest run --test acceptance -E 'test(=services::clones_stay_unchanged)'`
+
+### `services:session-gets-only-enabled-services` — A session gets the settings of the enabled services only
+
+When a session starts, the jail MUST set the variables and show the client files of each enabled service with `client_settings`, and of no other one.
+
+The client files are apart from those of the user, and the variables hold a dummy in place of each credential.
+
+#### Scenario: Only one service
+
+- GIVEN only Firecrawl is enabled
+- WHEN the user runs `agents-bunker run -- env`
+- THEN the output holds the variables of Firecrawl with a dummy key, and none of GitHub
+
+Verify: `cargo nextest run --test acceptance -E 'test(=services::session_gets_only_enabled_services)'`
+
+### `services:list-names-each-rule` — Service list names each rule
+
+When the user runs `agents-bunker service list`, the program MUST print each enabled service with its port, its address, and each rule with its reason.
+
+#### Scenario: Read the rules of one service
+
+- GIVEN GitHub and Jira are enabled
+- WHEN the user runs `agents-bunker service list jira --json`
+- THEN the output holds only Jira, and each of its rules has a `reason`
+
+Verify: `cargo nextest run --test acceptance -E 'test(=services::list_names_each_rule)'`
+
+### `services:explain-decides-without-sending` — Explain decides a request and does not send it
+
+When the user runs `agents-bunker service explain <method> <url>`, the program MUST print whether the gateway allows it, the rule, the setting with its level, and how to change it, and never send the request.
+
+To decide a request with an id, it can ask for the project by `gateway:body-can-name-the-project`.
+
+#### Scenario: Why a release is refused
+
+- GIVEN `releases` has its default
+- WHEN the user runs `agents-bunker service explain POST https://github.com/acme/foo/releases`
+- THEN the output says `refused`, names `services.github.allow.releases` with the level `default`, and the service received nothing
+
+Verify: `cargo nextest run --test acceptance -E 'test(=services::explain_decides_without_sending)'`
+
+### `services:test-sends-one-request` — Service test sends one real read
+
+When the user runs `agents-bunker service test <name>`, the program MUST send one harmless request through the gateway and exit with 0 only when the service gives the expected answer.
+
+#### Scenario: An expired token
+
+- GIVEN the token of Jira is expired
+- WHEN the user runs `agents-bunker service test jira`
+- THEN the exit code is 69, and the output says that the service refused the token
+
+Verify: `cargo nextest run --test acceptance -E 'test(=services::test_sends_one_request)'`
+
+### `services:one-service-sets-the-client` — One service of a template sets the client
+
+If two services with one template both have `client_settings` set to `true` and their service file sets a variable, a client file, or an entry of `git.config`, then the program MUST reject the configuration and name both.
+
+A service with `client_settings = false` sets no variable, no client file, and no entry of `git.config`. Its git addresses and its local address still work.
+
+#### Scenario: Two servers of one forge
+
+- GIVEN two services use the template `gitlab`, and the second has `client_settings = false`
+- WHEN a session starts
+- THEN the client of the forge uses the first server, and `git fetch` passes for clones of both
+
+Verify: `cargo nextest run --test acceptance -E 'test(=services::one_service_sets_the_client)'`
+
+### `services:project-names-compare-loosely` — Project names compare without case
+
+The gateway MUST compare a project name without regard to case and without an end of `.git`.
+
+#### Scenario: Another spelling
+
+- GIVEN `push` is allowed in general and refused for `acme/foo`
+- WHEN an agent pushes to `Acme/Foo.git`
+- THEN the push is refused
+
+Verify: `cargo nextest run --test acceptance -E 'test(=services::project_names_compare_loosely)'`
+
+### `services:ssh-server-is-verified` — The identity of an SSH server is verified
+
+If the host key of an SSH server is not in the known hosts of the user, or differs from it, then the gateway MUST refuse the connection and name the server.
+
+#### Scenario: A changed host key
+
+- GIVEN the known hosts of the user hold another key for the server
+- WHEN an agent runs `git fetch`
+- THEN the fetch fails, the message names the host key, and the credential was not used
+
+Verify: `cargo nextest run --test acceptance -E 'test(=services::ssh_server_is_verified)'`

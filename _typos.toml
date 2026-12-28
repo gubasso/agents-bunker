@@ -20,3 +20,10 @@ extend-exclude = [
   "Cargo.lock",
   "flake.lock",
 ]
+
+# False mistakes in the specifications.
+[default.extend-words]
+# The unknown key of an example, wrong on purpose.
+isues = "isues"
+# The end of `write-set` and the start of `git` in a generated anchor.
+setgit = "setgit"

@@ -1,0 +1,46 @@
+# Tools interface contract
+
+The public interface of `SPEC-tools.md`.
+
+## Commands and flags
+
+| Command                     | Flag or argument   | Value       | Default  | Rule                                         |
+| --------------------------- | ------------------ | ----------- | -------- | -------------------------------------------- |
+| `agents-bunker setup tools` | none               | none        | none     | `tools:tools-are-proposed-from-the-projects` |
+| `agents-bunker setup tool`  | `<name>`           | a tool file | required | `tools:tool-can-add-to-the-host`             |
+| `agents-bunker setup tool`  | `--yes`, `--print` | none        | off      | `tools:tool-can-add-to-the-host`             |
+
+## File formats
+
+### `tools/<name>.toml`
+
+- Encoding and syntax: UTF-8 TOML, with the common fields of [the catalog](../SPEC-catalog/interface-contract.md#file-formats)
+- Rule: `tools:listed-tool-opens-in-each-session`
+
+| Field                  | Type             | Required | Meaning                                                                                                                                               |
+| ---------------------- | ---------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`                 | string           | yes      | `tool`, or `large-files` for a tool that `large_files.tool` can name                                                                                  |
+| `detect.files`         | list of strings  | no       | Paths relative to a project that show the tool, with `*`                                                                                              |
+| `detect.branches`      | list of strings  | no       | Git branches that show the tool                                                                                                                       |
+| `read_only`            | list of paths    | no       | Paths that the tool reads                                                                                                                             |
+| `writable`             | list of paths    | no       | Caches and state of the tool, in the form of `jail.writable`                                                                                          |
+| `env`                  | table of strings | no       | Variables. In a file of the kind `large-files`, `{storage_url}`, `{storage_user}`, and `{storage_password}` stand for the address and the fixed login |
+| `git_config`           | table of strings | no       | Git settings of the session                                                                                                                           |
+| `login.files`          | list of paths    | no       | Login files that the tool renews itself                                                                                                               |
+| `login.visible_reason` | string           | no       | Why they must be in the jail. Required with `login.files`                                                                                             |
+| `host_files`           | list of tables   | no       | `{ path, content }`, text that `setup tool` adds on the host                                                                                          |
+
+## Machine output
+
+### `agents-bunker setup tools --json`
+
+- Stream: stdout
+- Format: one JSON object with `proposals[]`
+- Rule: `tools:tools-are-proposed-from-the-projects`
+
+| Field                       | Type   | Always present | Meaning                                    |
+| --------------------------- | ------ | -------------- | ------------------------------------------ |
+| `proposals[].project`       | string | yes            | The folder of the project                  |
+| `proposals[].tool`          | string | yes            | The name of the tool file                  |
+| `proposals[].evidence`      | string | yes            | The file or the branch that shows the tool |
+| `proposals[].configuration` | string | yes            | The lines to add to `config.toml`          |

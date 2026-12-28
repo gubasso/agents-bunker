@@ -1,0 +1,283 @@
+# Jail Specification
+
+<!--TOC-->
+
+- [Purpose](#purpose)
+- [Requirements](#requirements)
+  - [`jail:unlisted-path-is-absent` — A path that no list names is absent](#jailunlisted-path-is-absent--a-path-that-no-list-names-is-absent)
+  - [`jail:run-returns-the-status-of-the-command` — Run returns the status of the command](#jailrun-returns-the-status-of-the-command--run-returns-the-status-of-the-command)
+  - [`jail:failed-start-runs-nothing` — A failed start runs nothing](#jailfailed-start-runs-nothing--a-failed-start-runs-nothing)
+  - [`jail:stop-signal-reaches-the-command` — A stop signal reaches the command](#jailstop-signal-reaches-the-command--a-stop-signal-reaches-the-command)
+  - [`jail:run-inside-the-jail-runs-as-is` — Run inside the jail runs the command as it is](#jailrun-inside-the-jail-runs-as-is--run-inside-the-jail-runs-the-command-as-it-is)
+  - [`jail:two-marks-prove-the-jail` — Two marks prove the jail](#jailtwo-marks-prove-the-jail--two-marks-prove-the-jail)
+  - [`jail:layout-has-safe-defaults` — The default layout is safe](#jaillayout-has-safe-defaults--the-default-layout-is-safe)
+  - [`jail:user-extends-the-layout` — The configuration extends the layout](#jailuser-extends-the-layout--the-configuration-extends-the-layout)
+  - [`jail:missing-path-is-handled-by-its-kind` — A missing path is handled by its kind](#jailmissing-path-is-handled-by-its-kind--a-missing-path-is-handled-by-its-kind)
+  - [`jail:links-stay-links` — A symbolic link stays a link](#jaillinks-stay-links--a-symbolic-link-stays-a-link)
+  - [`jail:read-only-inside-writable` — A folder can be read-only inside a writable one](#jailread-only-inside-writable--a-folder-can-be-read-only-inside-a-writable-one)
+  - [`jail:variables-can-name-folders` — A variable can name a folder](#jailvariables-can-name-folders--a-variable-can-name-a-folder)
+  - [`jail:masked-folder-keeps-named-parts` — A masked folder keeps only its named parts](#jailmasked-folder-keeps-named-parts--a-masked-folder-keeps-only-its-named-parts)
+  - [`jail:host-sockets-are-closed` — The sockets of the desktop and the key agents are closed](#jailhost-sockets-are-closed--the-sockets-of-the-desktop-and-the-key-agents-are-closed)
+  - [`jail:network-and-processes-are-shared` — The network and the process table are those of the host](#jailnetwork-and-processes-are-shared--the-network-and-the-process-table-are-those-of-the-host)
+  - [`jail:jail-ends-with-its-parent` — The jail ends with its parent](#jailjail-ends-with-its-parent--the-jail-ends-with-its-parent)
+  - [`jail:configuration-sets-variables` — The configuration sets variables in the jail](#jailconfiguration-sets-variables--the-configuration-sets-variables-in-the-jail)
+  - [`jail:gateway-certificate-is-trusted` — The jail trusts the certificate of the gateway](#jailgateway-certificate-is-trusted--the-jail-trusts-the-certificate-of-the-gateway)
+  - [`jail:variables-of-the-caller-pass` — The variables of the caller pass](#jailvariables-of-the-caller-pass--the-variables-of-the-caller-pass)
+
+<!--TOC-->
+
+## Purpose
+
+What a command sees and shares when `agents-bunker run` starts it: files, variables, processes, and network. Which project folders it can write belongs to `SPEC-write-set.md`, and what one agent needs belongs to `SPEC-agents.md`. The command, the marks, and the configuration keys are in [the interface contract](./SPEC-jail/interface-contract.md).
+
+## Requirements
+
+### `jail:unlisted-path-is-absent` — A path that no list names is absent
+
+The jail MUST show only the paths that the configuration, the used catalog files, and the default layout name.
+
+#### Scenario: A key file of the user
+
+- GIVEN `~/.ssh/id_ed25519` exists, and no list names it
+- WHEN a command in the jail runs `ls ~/.ssh`
+- THEN it fails with "No such file or directory"
+
+Verify: `cargo nextest run --test acceptance -E 'test(=jail::unlisted_path_is_absent)'`
+
+### `jail:run-returns-the-status-of-the-command` — Run returns the status of the command
+
+When the command in the jail ends, `agents-bunker run` MUST exit with the status of that command.
+
+It exits with 127 when the command does not exist, with 126 when it is not executable, and with 128 plus the number of the signal when a signal ended the command.
+
+#### Scenario: A failing test suite
+
+- GIVEN a command that exits with 3
+- WHEN the user runs `agents-bunker run -- <command>`
+- THEN the exit code is 3
+
+Verify: `cargo nextest run --test acceptance -E 'test(=jail::run_returns_the_status_of_the_command)'`
+
+### `jail:failed-start-runs-nothing` — A failed start runs nothing
+
+If the jail cannot start, then `agents-bunker run` MUST exit with 70, name the cause, and leave the command unstarted.
+
+#### Scenario: User namespaces are off
+
+- GIVEN the kernel refuses user namespaces
+- WHEN the user runs `agents-bunker run -- touch ran` in a project
+- THEN the exit code is 70, stderr names user namespaces, and the project holds no file `ran`
+
+Verify: `cargo nextest run --test acceptance -E 'test(=jail::failed_start_runs_nothing)'`
+
+### `jail:stop-signal-reaches-the-command` — A stop signal reaches the command
+
+When `agents-bunker run` receives SIGTERM or SIGHUP, or its terminal closes, the program MUST pass the signal to the command, and end the command when it still runs 5 seconds later.
+
+A closed terminal counts as SIGHUP.
+
+#### Scenario: A command saves its state
+
+- GIVEN a command in the jail saves its state when it receives SIGTERM
+- WHEN SIGTERM reaches `agents-bunker run`
+- THEN the command saves its state and ends, and `agents-bunker run` ends after it
+
+Verify: `cargo nextest run --test acceptance -E 'test(=jail::stop_signal_reaches_the_command)'`
+
+### `jail:run-inside-the-jail-runs-as-is` — Run inside the jail runs the command as it is
+
+While a process is inside the jail, `agents-bunker run` MUST run its command in that same jail, with the arguments and the variables of its agent file.
+
+#### Scenario: An agent starts another agent
+
+- GIVEN an agent runs in the jail
+- WHEN it runs `agents-bunker run -- <other agent>`
+- THEN the other agent starts with the same view, and its exit status comes back
+
+Verify: `cargo nextest run --test acceptance -E 'test(=jail::run_inside_the_jail_runs_as_is)'`
+
+### `jail:two-marks-prove-the-jail` — Two marks prove the jail
+
+The program MUST count itself as inside the jail only when the variable `AGENTS_BUNKER_JAIL` is `1` and the folder `/run/agents-bunker` exists.
+
+#### Scenario: A forged variable
+
+- GIVEN the host, where `/run/agents-bunker` does not exist
+- WHEN the user runs `AGENTS_BUNKER_JAIL=1 agents-bunker run -- true`
+- THEN the exit code is 70, and the command does not run
+
+Verify: `cargo nextest run --test acceptance -E 'test(=jail::two_marks_prove_the_jail)'`
+
+### `jail:layout-has-safe-defaults` — The default layout is safe
+
+The default layout MUST show each path of the [interface contract](./SPEC-jail/interface-contract.md#default-layout) with the access that it states, and give the jail an empty private `/tmp`, `/run`, runtime folder, and home folder.
+
+#### Scenario: Two sessions and a temporary file
+
+- GIVEN a session wrote `/tmp/a`
+- WHEN a second session lists `/tmp`
+- THEN it does not see `a`, it cannot write to `/usr` or `/etc`, and `agents-bunker config list` and `git config user.name` give the values of the host
+
+Verify: `cargo nextest run --test acceptance -E 'test(=jail::layout_has_safe_defaults)'`
+
+### `jail:user-extends-the-layout` — The configuration extends the layout
+
+Where the configuration lists a path under `jail.read_only`, `jail.writable`, or `jail.hidden`, the jail MUST show it read-only, show it writable, or hide it.
+
+A path under `jail.hidden` stays hidden when another list holds it or its parent.
+
+#### Scenario: A hidden folder in an open parent
+
+- GIVEN `jail.read_only` holds `~/.config/tool` and `jail.hidden` holds `~/.config/tool/secrets`
+- WHEN a command lists `~/.config/tool`
+- THEN the folder is readable, and `secrets` shows no content
+
+Verify: `cargo nextest run --test acceptance -E 'test(=jail::user_extends_the_layout)'`
+
+### `jail:missing-path-is-handled-by-its-kind` — A missing path is handled by its kind
+
+If a configured path does not exist, then the program MUST skip a read-only path, and stop the start with exit code 70 for a writable one and name it.
+
+This also holds for the paths of the agent file that `run` picks. Where a variable is set and names no existing folder, the start stops with 70 for a read-only path too.
+
+#### Scenario: A cache folder that nobody created
+
+- GIVEN `jail.writable` holds `~/.cache/foo`, which does not exist
+- WHEN the user starts a session
+- THEN the exit code is 70, and stderr names `~/.cache/foo` and `agents-bunker setup`
+
+Verify: `cargo nextest run --test acceptance -E 'test(=jail::missing_path_is_handled_by_its_kind)'`
+
+### `jail:links-stay-links` — A symbolic link stays a link
+
+Where a listed path is a symbolic link, the jail MUST show the same link with the same target.
+
+Where `/etc/resolv.conf` is a link into `/run`, the jail also shows its target read-only, so that names resolve.
+
+#### Scenario: A generated file in the home folder
+
+- GIVEN `~/.gitconfig` is a link into a store that the jail shows
+- WHEN a command runs `readlink ~/.gitconfig`
+- THEN it prints the target of the host
+
+Verify: `cargo nextest run --test acceptance -E 'test(=jail::links_stay_links)'`
+
+### `jail:read-only-inside-writable` — A folder can be read-only inside a writable one
+
+Where the configuration lists a folder under `jail.protected`, the jail MUST show it read-only inside its writable parent, and create it when it is missing.
+
+#### Scenario: A run folder inside a state folder
+
+- GIVEN `~/.local/state/foo` is writable and `~/.local/state/foo/run` is protected and missing
+- WHEN a session starts, and a command writes to both
+- THEN the write to the parent passes, and the write to `run` fails
+
+Verify: `cargo nextest run --test acceptance -E 'test(=jail::read_only_inside_writable)'`
+
+### `jail:variables-can-name-folders` — A variable can name a folder
+
+Where a list names an environment variable in place of a path, the jail MUST use the folder that the variable holds when the session starts.
+
+A variable that is unset adds nothing.
+
+#### Scenario: A caller picks the state folder
+
+- GIVEN an agent file lists `$CODEX_HOME` as writable, and the caller sets it to `/srv/state/7`
+- WHEN the session starts
+- THEN the jail shows `/srv/state/7` writable
+
+Verify: `cargo nextest run --test acceptance -E 'test(=jail::variables_can_name_folders)'`
+
+### `jail:masked-folder-keeps-named-parts` — A masked folder keeps only its named parts
+
+Where an entry masks a folder, the jail MUST show an empty private folder that holds only the subfolders that the entry keeps.
+
+#### Scenario: A state folder with a login file
+
+- GIVEN a folder holds `login.json` and `history/`, and its entry masks it and keeps `history`
+- WHEN a command lists the folder
+- THEN it sees only `history`, and a write into `history` reaches the host
+
+Verify: `cargo nextest run --test acceptance -E 'test(=jail::masked_folder_keeps_named_parts)'`
+
+### `jail:host-sockets-are-closed` — The sockets of the desktop and the key agents are closed
+
+The jail MUST remove each variable that names a socket of ssh-agent, gpg-agent, D-Bus, X11, or Wayland, and show none of those socket files.
+
+#### Scenario: A loaded ssh key
+
+- GIVEN `ssh-add -l` on the host lists a key
+- WHEN a command in the jail runs `ssh-add -l`
+- THEN it cannot reach an agent
+
+Verify: `cargo nextest run --test acceptance -E 'test(=jail::host_sockets_are_closed)'`
+
+### `jail:network-and-processes-are-shared` — The network and the process table are those of the host
+
+The jail MUST share the network and the process table of the host, and keep its shared memory private.
+
+#### Scenario: A development server
+
+- GIVEN a server of the user listens on `127.0.0.1:9000`
+- WHEN a command in the jail opens that address
+- THEN it gets an answer
+
+Verify: `cargo nextest run --test acceptance -E 'test(=jail::network_and_processes_are_shared)'`
+
+### `jail:jail-ends-with-its-parent` — The jail ends with its parent
+
+When the process that started the jail ends, the jail MUST end the command.
+
+After a signal of `jail:stop-signal-reaches-the-command`, the command keeps its 5 seconds, also when that process ended.
+
+#### Scenario: A killed parent
+
+- GIVEN a session runs with no terminal
+- WHEN the parent process is killed
+- THEN no process of the command that the jail started directly is left
+
+Verify: `cargo nextest run --test acceptance -E 'test(=jail::jail_ends_with_its_parent)'`
+
+### `jail:configuration-sets-variables` — The configuration sets variables in the jail
+
+Where the configuration, a tool file, or a service file in use sets a variable, the jail MUST give it to the command.
+
+Where two of them set the same variable, the configuration of the user wins. If two catalog files set it to different values, the program rejects the configuration and names both.
+
+#### Scenario: A project value
+
+- GIVEN the configuration of the project `~/Projects/foo` sets `TEST_SERVER`
+- WHEN a session starts in that folder, and another in `~/Projects/bar`
+- THEN only the first has the variable
+
+Verify: `cargo nextest run --test acceptance -E 'test(=jail::configuration_sets_variables)'`
+
+### `jail:gateway-certificate-is-trusted` — The jail trusts the certificate of the gateway
+
+Where an enabled service uses HTTPS, the jail MUST show at each trust file of the system a bundle that holds the system authorities and the authority of the gateway.
+
+The jail also sets `SSL_CERT_FILE` and `GIT_SSL_CAINFO` to that bundle. Where no enabled service uses HTTPS, the jail shows the trust files of the host.
+
+#### Scenario: A tool that clears its environment
+
+- GIVEN GitHub is enabled
+- WHEN a command starts a child with an empty environment, and the child opens the address of the gateway over HTTPS
+- THEN the certificate is accepted
+
+Verify: `cargo nextest run --test acceptance -E 'test(=jail::gateway_certificate_is_trusted)'`
+
+### `jail:variables-of-the-caller-pass` — The variables of the caller pass
+
+When a session starts, the jail MUST give the command each variable of the caller, except those of `jail:host-sockets-are-closed`, `personal-values:secret-names-are-removed`, `agents:token-variable-is-handed-over`, and `jail.remove_env`.
+
+Where the caller and the configuration or a catalog file set the same variable, the caller loses.
+
+A secret that the user set by hand, and that no list names, reaches the agent. The user documentation lists that risk.
+
+#### Scenario: A session manager passes a value
+
+- GIVEN a caller sets `SESSION_NAME`, and `jail.remove_env` holds `MY_KEY`, which is also set
+- WHEN the caller runs `agents-bunker run -- env`
+- THEN the output holds `SESSION_NAME` and not `MY_KEY`
+
+Verify: `cargo nextest run --test acceptance -E 'test(=jail::variables_of_the_caller_pass)'`

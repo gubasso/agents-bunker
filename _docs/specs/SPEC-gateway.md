@@ -1,0 +1,269 @@
+# Gateway Specification
+
+<!--TOC-->
+
+- [Purpose](#purpose)
+- [Requirements](#requirements)
+  - [`gateway:one-local-port-per-service` — Each enabled service has one local port](#gatewayone-local-port-per-service--each-enabled-service-has-one-local-port)
+  - [`gateway:credential-is-added-on-the-host` — The gateway replaces the credential of the client](#gatewaycredential-is-added-on-the-host--the-gateway-replaces-the-credential-of-the-client)
+  - [`gateway:unmatched-request-is-refused` — A request that no rule allows is refused](#gatewayunmatched-request-is-refused--a-request-that-no-rule-allows-is-refused)
+  - [`gateway:refusal-wins` — A refusal wins over a permission](#gatewayrefusal-wins--a-refusal-wins-over-a-permission)
+  - [`gateway:unclear-request-is-refused` — A request with no clear project or action is refused](#gatewayunclear-request-is-refused--a-request-with-no-clear-project-or-action-is-refused)
+  - [`gateway:paths-match-after-decoding` — A path matches in its decoded and cleaned form](#gatewaypaths-match-after-decoding--a-path-matches-in-its-decoded-and-cleaned-form)
+  - [`gateway:hidden-body-is-refused` — A body that hides its content is refused](#gatewayhidden-body-is-refused--a-body-that-hides-its-content-is-refused)
+  - [`gateway:refusal-names-its-reason` — A refusal names its reason and its source](#gatewayrefusal-names-its-reason--a-refusal-names-its-reason-and-its-source)
+  - [`gateway:refusal-has-the-form-of-the-client` — A refusal has the form that the client can read](#gatewayrefusal-has-the-form-of-the-client--a-refusal-has-the-form-that-the-client-can-read)
+  - [`gateway:new-credential-needs-no-restart` — A new credential needs no restart](#gatewaynew-credential-needs-no-restart--a-new-credential-needs-no-restart)
+  - [`gateway:gateway-keeps-no-record-of-requests` — The gateway keeps no record of a request](#gatewaygateway-keeps-no-record-of-requests--the-gateway-keeps-no-record-of-a-request)
+  - [`gateway:gateway-has-no-remote-control` — The gateway takes no command from the network](#gatewaygateway-has-no-remote-control--the-gateway-takes-no-command-from-the-network)
+  - [`gateway:gateway-answers-its-own-probe` — The gateway answers its own probe](#gatewaygateway-answers-its-own-probe--the-gateway-answers-its-own-probe)
+  - [`gateway:https-where-the-client-needs-it` — HTTPS where a client needs it](#gatewayhttps-where-the-client-needs-it--https-where-a-client-needs-it)
+  - [`gateway:one-port-serves-each-part-of-a-service` — One port serves each part of a service](#gatewayone-port-serves-each-part-of-a-service--one-port-serves-each-part-of-a-service)
+  - [`gateway:body-can-name-the-project` — A body can name the project](#gatewaybody-can-name-the-project--a-body-can-name-the-project)
+  - [`gateway:unnamed-mutation-is-refused` — A mutation that no rule names is refused](#gatewayunnamed-mutation-is-refused--a-mutation-that-no-rule-names-is-refused)
+  - [`gateway:probe-tells-a-decision` — The probe tells a decision and forwards no request](#gatewayprobe-tells-a-decision--the-probe-tells-a-decision-and-forwards-no-request)
+  - [`gateway:service-that-is-down-gives-502` — A service that does not answer gives 502](#gatewayservice-that-is-down-gives-502--a-service-that-does-not-answer-gives-502)
+
+<!--TOC-->
+
+## Purpose
+
+The local server that stands between an agent and each service: where it listens, how it decides a request, how it adds the credential, and how it refuses. The rules of one service belong to `SPEC-services.md` and `SPEC-storage.md`, and the source of a credential belongs to `SPEC-tokens.md`. The form of a refusal and the grammar of a rule are in [the interface contract](./SPEC-gateway/interface-contract.md).
+
+## Requirements
+
+### `gateway:one-local-port-per-service` — Each enabled service has one local port
+
+While the gateway runs, the gateway MUST listen on one port of `127.0.0.1` for each enabled service, and on no other address.
+
+#### Scenario: Another machine of the network
+
+- GIVEN GitHub is enabled on its port
+- WHEN another machine opens that port on the network address of the host
+- THEN the connection is refused, and `127.0.0.1` answers
+
+Verify: `cargo nextest run --test acceptance -E 'test(=gateway::one_local_port_per_service)'`
+
+### `gateway:credential-is-added-on-the-host` — The gateway replaces the credential of the client
+
+When the gateway forwards a request, the gateway MUST remove each credential that the client sent and add the credential of the service.
+
+#### Scenario: A dummy token
+
+- GIVEN a client in the jail sends `Authorization: token dummy`
+- WHEN the gateway forwards the request
+- THEN the service receives only the real credential, and the answer to the client does not hold it
+
+Verify: `cargo nextest run --test acceptance -E 'test(=gateway::credential_is_added_on_the_host)'`
+
+### `gateway:unmatched-request-is-refused` — A request that no rule allows is refused
+
+If no rule allows a request, then the gateway MUST answer 403 and send nothing to the service.
+
+#### Scenario: An unknown path
+
+- GIVEN an enabled service with no rule for `PUT /admin`
+- WHEN a client sends that request
+- THEN the answer is 403, and the service received nothing
+
+Verify: `cargo nextest run --test acceptance -E 'test(=gateway::unmatched_request_is_refused)'`
+
+### `gateway:refusal-wins` — A refusal wins over a permission
+
+Where one rule allows a request and another refuses it, the gateway MUST refuse the request.
+
+#### Scenario: A broad read and a narrow refusal
+
+- GIVEN one rule allows `GET /api/**` and another refuses `/api/tokens/**`
+- WHEN a client sends `GET /api/tokens/self`
+- THEN the answer is 403 with the reason of the second rule
+
+Verify: `cargo nextest run --test acceptance -E 'test(=gateway::refusal_wins)'`
+
+### `gateway:unclear-request-is-refused` — A request with no clear project or action is refused
+
+If the gateway cannot tell the action of a request, or the project of a write, then the gateway MUST refuse the request.
+
+#### Scenario: A write that names only an internal id
+
+- GIVEN a client sends a write that names its object by an id of the service
+- WHEN the gateway cannot find the project of that id
+- THEN the answer is 403, and the reason says that the project is unknown
+
+Verify: `cargo nextest run --test acceptance -E 'test(=gateway::unclear_request_is_refused)'`
+
+### `gateway:paths-match-after-decoding` — A path matches in its decoded and cleaned form
+
+The gateway MUST match each rule against the path after it decodes it and resolves each `.` and `..` segment.
+
+#### Scenario: A hidden path
+
+- GIVEN a rule refuses `/api/tokens/**`
+- WHEN a client sends `GET /api/x/%2e%2e/tokens/self`
+- THEN the answer is 403
+
+Verify: `cargo nextest run --test acceptance -E 'test(=gateway::paths_match_after_decoding)'`
+
+### `gateway:hidden-body-is-refused` — A body that hides its content is refused
+
+If a rule reads the body of a request and the body is compressed or is not valid for its content type, then the gateway MUST refuse the request.
+
+#### Scenario: A compressed query
+
+- GIVEN a client sends a compressed GraphQL query to GitHub
+- WHEN the gateway decides it
+- THEN the answer is 403, and the reason names the compression
+
+Verify: `cargo nextest run --test acceptance -E 'test(=gateway::hidden_body_is_refused)'`
+
+### `gateway:refusal-names-its-reason` — A refusal names its reason and its source
+
+When the gateway refuses a request, the gateway MUST name the service, the reason, the setting that decides it, and that the gateway refused it.
+
+A rule of a service file states the reason. The user can set the next step that a refused push names, with the key `services.<name>.push_help`.
+
+#### Scenario: An agent tries to push
+
+- GIVEN the default configuration of an enabled GitHub
+- WHEN an agent runs `git push`
+- THEN git prints that the gateway refused the push, that a push is the user's, and the text of `push_help` when it is set
+
+Verify: `cargo nextest run --test acceptance -E 'test(=gateway::refusal_names_its_reason)'`
+
+### `gateway:refusal-has-the-form-of-the-client` — A refusal has the form that the client can read
+
+When the gateway refuses a request, the gateway MUST answer JSON with a field `message` to an API request of a service with a git side, and plain text to each other request.
+
+#### Scenario: A refused API call
+
+- GIVEN `releases` is refused
+- WHEN an agent runs `gh release create v1`
+- THEN `gh` prints the reason, and not only the status 403
+
+Verify: `cargo nextest run --test acceptance -E 'test(=gateway::refusal_has_the_form_of_the_client)'`
+
+### `gateway:new-credential-needs-no-restart` — A new credential needs no restart
+
+When the credential of a service changes, the gateway MUST use the new one for the next request.
+
+#### Scenario: A token is replaced during a session
+
+- GIVEN a session uses GitLab
+- WHEN the program replaces the token of GitLab
+- THEN the next request of the session passes, and the gateway did not restart
+
+Verify: `cargo nextest run --test acceptance -E 'test(=gateway::new_credential_needs_no_restart)'`
+
+### `gateway:gateway-keeps-no-record-of-requests` — The gateway keeps no record of a request
+
+The gateway MUST NOT log the headers or the body of a request, and logs only its own start, stop, and errors.
+
+#### Scenario: Search the journal
+
+- GIVEN a session sent requests with a body and headers
+- WHEN the user searches the journal of the gateway for the text of a header
+- THEN nothing matches
+
+Verify: `cargo nextest run --test acceptance -E 'test(=gateway::gateway_keeps_no_record_of_requests)'`
+
+### `gateway:gateway-has-no-remote-control` — The gateway takes no command from the network
+
+The gateway MUST take its settings only from the configuration files of the user, and answer no request that changes them.
+
+#### Scenario: A command in the jail looks for a control address
+
+- GIVEN a session in the jail
+- WHEN it opens each port of the gateway
+- THEN each one is the port of an enabled service, and none changes a setting
+
+Verify: `cargo nextest run --test acceptance -E 'test(=gateway::gateway_has_no_remote_control)'`
+
+### `gateway:gateway-answers-its-own-probe` — The gateway answers its own probe
+
+When a client sends a `GET` to the probe path of the contract on the port of a service, the gateway MUST answer 403 with its own refusal and send nothing to the service.
+
+On a storage service, a request with no login gets 401 in its place.
+
+#### Scenario: The service is down
+
+- GIVEN the service behind an enabled port does not answer
+- WHEN a client requests the probe path
+- THEN the answer is the refusal of the gateway
+
+Verify: `cargo nextest run --test acceptance -E 'test(=gateway::gateway_answers_its_own_probe)'`
+
+### `gateway:https-where-the-client-needs-it` — HTTPS where a client needs it
+
+Where a service file sets `tls`, the gateway MUST serve the port with a certificate from a local authority that the program creates, and keep the key of that authority out of the jail.
+
+#### Scenario: A client that accepts only HTTPS
+
+- GIVEN GitHub is enabled, and `gh` accepts only HTTPS
+- WHEN a session runs `gh api user`
+- THEN it passes with no warning about the certificate, and no path in the jail holds the key of the authority
+
+Verify: `cargo nextest run --test acceptance -E 'test(=gateway::https_where_the_client_needs_it)'`
+
+### `gateway:one-port-serves-each-part-of-a-service` — One port serves each part of a service
+
+Where a service file lists several `upstreams`, the gateway MUST send each request to the upstream whose path pattern matches first, with the path and the credential form of that upstream.
+
+#### Scenario: A forge with two addresses
+
+- GIVEN the git server and the API of a forge have different addresses, and one service file lists both
+- WHEN a session runs `git fetch` and `gh api user` on the same local port
+- THEN each request reaches its own address, and both pass
+
+Verify: `cargo nextest run --test acceptance -E 'test(=gateway::one_port_serves_each_part_of_a_service)'`
+
+### `gateway:body-can-name-the-project` — A body can name the project
+
+Where a rule states how the body names its project, the gateway MUST take the project from the field of the body, or ask the service for the project of an id with the credential of the service.
+
+The same holds for an id in the path. The question is a read, and it is the only request that a decision can send.
+
+#### Scenario: A pull request through an internal id
+
+- GIVEN a client creates a pull request with a GraphQL mutation that names the repository by an id
+- WHEN the gateway decides it
+- THEN the gateway finds the name of the repository, and decides by the settings of that project
+
+Verify: `cargo nextest run --test acceptance -E 'test(=gateway::body_can_name_the_project)'`
+
+### `gateway:unnamed-mutation-is-refused` — A mutation that no rule names is refused
+
+If a GraphQL request holds a mutation that no rule names, then the gateway MUST refuse the request, also when a rule allows each query.
+
+#### Scenario: A new mutation of a forge
+
+- GIVEN a rule allows each GraphQL query, and no rule names the mutation `archiveProject`
+- WHEN a client sends one request that holds a query and that mutation
+- THEN the answer is 403, and the reason names the mutation
+
+Verify: `cargo nextest run --test acceptance -E 'test(=gateway::unnamed_mutation_is_refused)'`
+
+### `gateway:probe-tells-a-decision` — The probe tells a decision and forwards no request
+
+When a client sends a method, a path, and a body to the probe path with `POST`, the gateway MUST answer with the decision of that request and never forward it.
+
+To decide a request with an id, the gateway can ask for the project by `gateway:body-can-name-the-project`.
+
+#### Scenario: Test a refused release
+
+- GIVEN a release is refused
+- WHEN a client asks the probe for the creation of a release
+- THEN the answer says `refuse` with the setting, and the service received nothing
+
+Verify: `cargo nextest run --test acceptance -E 'test(=gateway::probe_tells_a_decision)'`
+
+### `gateway:service-that-is-down-gives-502` — A service that does not answer gives 502
+
+If a service does not answer, then the gateway MUST answer 502 and name the service.
+
+#### Scenario: The forge is down
+
+- GIVEN the gateway runs, and the forge does not answer
+- WHEN a client sends an allowed read
+- THEN the answer is 502 and says that the service did not answer
+
+Verify: `cargo nextest run --test acceptance -E 'test(=gateway::service_that_is_down_gives_502)'`

@@ -1,0 +1,54 @@
+# Jail interface contract
+
+The public interface of `SPEC-jail.md`.
+
+## Commands and flags
+
+| Command             | Flag or argument             | Value                     | Default        | Rule                                          |
+| ------------------- | ---------------------------- | ------------------------- | -------------- | --------------------------------------------- |
+| `agents-bunker run` | `-- <command> [argument...]` | a command                 | required       | `jail:run-returns-the-status-of-the-command`  |
+| `agents-bunker run` | `--profile`                  | the name of an agent file | by the command | `agents:profile-is-chosen-by-name-or-command` |
+
+## Exit codes
+
+| Code                            | Meaning                                              | Rule                                         |
+| ------------------------------- | ---------------------------------------------------- | -------------------------------------------- |
+| `64`                            | No command, or a wrong flag                          | `program:exit-codes-are-fixed`               |
+| `70`                            | The jail did not start, and no command ran           | `jail:failed-start-runs-nothing`             |
+| `78`                            | The configuration holds an error, and no command ran | `write-set:bad-pattern-stops-the-start`      |
+| 128 plus the number of a signal | The signal ended the command                         | `jail:run-returns-the-status-of-the-command` |
+| each other code                 | The status of the command                            | `jail:run-returns-the-status-of-the-command` |
+| `126`, `127`                    | The command is not executable, or does not exist     | `jail:run-returns-the-status-of-the-command` |
+
+## Default layout
+
+The jail shows each path that exists, by `jail:layout-has-safe-defaults`:
+
+| Path                                                                                  | Access                                                                                    |
+| ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `/usr`, `/etc`, `/var`, `/sys`, `/opt`, `/nix`, and `/bin`, `/sbin`, `/lib`, `/lib64` | read-only                                                                                 |
+| `/proc`                                                                               | the process table of the host                                                             |
+| `/dev`                                                                                | a small private set: `null`, `zero`, `full`, `random`, `urandom`, `tty`, `pts`, and `shm` |
+| `/tmp`, `/run`, `$XDG_RUNTIME_DIR`, and the home folder                               | empty, private, and writable                                                              |
+| `~/.gitconfig` and `$XDG_CONFIG_HOME/git/`, without `credentials`                     | read-only                                                                                 |
+| `$XDG_CONFIG_HOME/agents-bunker/` and the program itself                              | read-only                                                                                 |
+
+## Configuration keys
+
+| Key               | Type             | Default | Allowed values                                                                                            | Rule                                   |
+| ----------------- | ---------------- | ------- | --------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| `jail.read_only`  | list of paths    | `[]`    | paths                                                                                                     | `jail:user-extends-the-layout`         |
+| `jail.writable`   | list of paths    | `[]`    | paths outside `jail.projects`. An entry `{ path, kind = "file" }` names a file, which setup creates empty | `jail:user-extends-the-layout`         |
+| `jail.hidden`     | list of paths    | `[]`    | paths                                                                                                     | `jail:user-extends-the-layout`         |
+| `jail.protected`  | list of paths    | `[]`    | folders inside a writable path                                                                            | `jail:read-only-inside-writable`       |
+| `jail.masked`     | list of tables   | `[]`    | `{ path, keep }`, where `keep` lists subfolders                                                           | `jail:masked-folder-keeps-named-parts` |
+| `jail.remove_env` | list of strings  | `[]`    | variable names                                                                                            | `jail:variables-of-the-caller-pass`    |
+| `jail.env`        | table of strings | `{}`    | variable names and values                                                                                 | `jail:configuration-sets-variables`    |
+
+## Environment variables
+
+| Variable             | Read when                                | Default when unset            | Rule                            |
+| -------------------- | ---------------------------------------- | ----------------------------- | ------------------------------- |
+| `AGENTS_BUNKER_JAIL` | each command, and set to `1` in the jail | the command counts as outside | `jail:two-marks-prove-the-jail` |
+
+The jail removes `SSH_AUTH_SOCK`, `GPG_AGENT_INFO`, `DBUS_SESSION_BUS_ADDRESS`, `DISPLAY`, `WAYLAND_DISPLAY`, and `XAUTHORITY`, by `jail:host-sockets-are-closed`.

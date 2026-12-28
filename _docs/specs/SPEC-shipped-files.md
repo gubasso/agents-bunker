@@ -1,0 +1,222 @@
+# Shipped Files Specification
+
+<!--TOC-->
+
+- [Purpose](#purpose)
+- [Requirements](#requirements)
+  - [`shipped-files:product-knowledge-is-only-in-files` — Product knowledge is only in catalog files](#shipped-filesproduct-knowledge-is-only-in-files--product-knowledge-is-only-in-catalog-files)
+  - [`shipped-files:forges-and-services-are-shipped` — The catalog covers a first set of services](#shipped-filesforges-and-services-are-shipped--the-catalog-covers-a-first-set-of-services)
+  - [`shipped-files:server-tools-are-limited` — A gitolite server gives its list and no change](#shipped-filesserver-tools-are-limited--a-gitolite-server-gives-its-list-and-no-change)
+  - [`shipped-files:direnv-loads-the-personal-values` — The direnv file can load the personal values on the host](#shipped-filesdirenv-loads-the-personal-values--the-direnv-file-can-load-the-personal-values-on-the-host)
+  - [`shipped-files:four-agents-are-shipped` — The catalog covers four agents](#shipped-filesfour-agents-are-shipped--the-catalog-covers-four-agents)
+  - [`shipped-files:codex-commands-cannot-read-the-login` — The commands of Codex cannot read its login](#shipped-filescodex-commands-cannot-read-the-login--the-commands-of-codex-cannot-read-its-login)
+  - [`shipped-files:starting-set-of-tools` — The catalog has a starting set of tools](#shipped-filesstarting-set-of-tools--the-catalog-has-a-starting-set-of-tools)
+  - [`shipped-files:direnv-trust-stays-in-the-jail` — direnv loads inside the jail with no change of the trust of the host](#shipped-filesdirenv-trust-stays-in-the-jail--direnv-loads-inside-the-jail-with-no-change-of-the-trust-of-the-host)
+  - [`shipped-files:shipped-tool-file-is-proven` — A shipped large file tool works through the gateway](#shipped-filesshipped-tool-file-is-proven--a-shipped-large-file-tool-works-through-the-gateway)
+  - [`shipped-files:daily-work-passes-by-default` — The daily work passes on a listed project](#shipped-filesdaily-work-passes-by-default--the-daily-work-passes-on-a-listed-project)
+  - [`shipped-files:risky-actions-are-refused-by-default` — A risky action is refused by default](#shipped-filesrisky-actions-are-refused-by-default--a-risky-action-is-refused-by-default)
+  - [`shipped-files:push-covers-every-way-to-change-a-ref` — A push is each way to change a ref](#shipped-filespush-covers-every-way-to-change-a-ref--a-push-is-each-way-to-change-a-ref)
+  - [`shipped-files:gh-works-inside-a-clone` — gh works inside a clone with no extra flag](#shipped-filesgh-works-inside-a-clone--gh-works-inside-a-clone-with-no-extra-flag)
+  - [`shipped-files:github-app-tokens-are-renewed` — The token of a GitHub App is renewed](#shipped-filesgithub-app-tokens-are-renewed--the-token-of-a-github-app-is-renewed)
+  - [`shipped-files:gitlab-token-is-rotated` — The token of a GitLab service account is rotated](#shipped-filesgitlab-token-is-rotated--the-token-of-a-gitlab-service-account-is-rotated)
+- [Unenforced](#unenforced)
+
+<!--TOC-->
+
+## Purpose
+
+What the files that come with the program promise for each named agent, tool, and service. Every other spec holds for any product, and only this one gives a rule to a named one. A user can replace each of these files, by `catalog:user-file-replaces-the-shipped-one`. The names, the ports, the actions, and the detection of each file are in [the interface contract](./SPEC-shipped-files/interface-contract.md).
+
+## Requirements
+
+### `shipped-files:product-knowledge-is-only-in-files` — Product knowledge is only in catalog files
+
+The program MUST take each fact about a named agent, tool, or service from a catalog file, and behave the same for a file of the user.
+
+rclone is the one exception, because the program uses it to reach a storage service.
+
+#### Scenario: A copy under another name
+
+- GIVEN the user copies the shipped file of a forge to a new name and enables only the copy
+- WHEN an agent uses that service
+- THEN each request gets the same decision as with the shipped file
+
+Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::product_knowledge_is_only_in_files)'`
+
+### `shipped-files:forges-and-services-are-shipped` — The catalog covers a first set of services
+
+The program MUST ship a service file for each of GitHub, GitLab, Firecrawl, Jira, a plain git server, a gitolite server, and a storage service.
+
+#### Scenario: Read the set
+
+- GIVEN a fresh installation
+- WHEN the user runs `agents-bunker catalog list services`
+- THEN each of the seven names is in the output
+
+Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::forges_and_services_are_shipped)'`
+
+### `shipped-files:server-tools-are-limited` — A gitolite server gives its list and no change
+
+Where no setting allows more, the shipped gitolite file MUST allow the command `info` and refuse each command that creates, forks, deletes, or changes the permissions of a repository.
+
+#### Scenario: The repository list
+
+- GIVEN a service uses the template `gitolite` with its defaults
+- WHEN an agent runs `agents-bunker service command work info`, and then `create new/repo` with the same command
+- THEN the first prints the list of the server, and the second is refused with the name of its setting
+
+Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::server_tools_are_limited)'`
+
+### `shipped-files:direnv-loads-the-personal-values` — The direnv file can load the personal values on the host
+
+Where the user accepted `agents-bunker setup tool direnv`, direnv on the host MUST load the secret file of a project before its `.envrc`, with no line in the project.
+
+With no secret file, outside a repository, or in the jail, it loads nothing and lets the `.envrc` load.
+
+#### Scenario: Enter a project
+
+- GIVEN the setup is in place, and the secret file of `foo` sets `API_KEY`
+- WHEN the user enters `~/Projects/foo`, whose `.envrc` the user allowed, and an agent runs `direnv exec . true` there in the jail
+- THEN `API_KEY` is set on the host only, and the command in the jail exits with 0
+
+Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::direnv_loads_the_personal_values)'`
+
+### `shipped-files:four-agents-are-shipped` — The catalog covers four agents
+
+The program MUST ship an agent file for each of Claude Code, Codex, pi, and OpenCode.
+
+#### Scenario: A first session of each agent
+
+- GIVEN the login of the agent works on the host
+- WHEN the user starts it with `agents-bunker run`
+- THEN the agent answers a prompt, edits a file of the project, and its state is still there in the next session
+
+Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::four_agents_are_shipped)'`
+
+### `shipped-files:codex-commands-cannot-read-the-login` — The commands of Codex cannot read its login
+
+The agent file of Codex MUST make Codex refuse its login file to each command that it runs.
+
+#### Scenario: A command prints the login file
+
+- GIVEN Codex runs in the jail with its login file visible
+- WHEN it runs `cat` on that file as a shell command
+- THEN the read fails, and Codex still answers the next prompt
+
+Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::codex_commands_cannot_read_the_login)'`
+
+### `shipped-files:starting-set-of-tools` — The catalog has a starting set of tools
+
+The program MUST ship a tool file for each of direnv, Nix, uv, cargo, prek, just, git-annex, DVC, and rclone.
+
+#### Scenario: Read the set of tools
+
+- GIVEN a fresh installation
+- WHEN the user runs `agents-bunker catalog list tools`
+- THEN each of the nine names is in the output
+
+Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::starting_set_of_tools)'`
+
+### `shipped-files:direnv-trust-stays-in-the-jail` — direnv loads inside the jail with no change of the trust of the host
+
+Where `tools` holds `direnv`, the jail MUST let direnv load each `.envrc` under the projects folders, and leave the list of allowed files of the host unchanged.
+
+#### Scenario: An agent changes an environment file
+
+- GIVEN the agent changed the `.envrc` of its project
+- WHEN it runs `direnv exec . true` in the jail, and the user then enters the folder on the host
+- THEN the first passes, and direnv on the host still asks the user to allow the file
+
+Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::direnv_trust_stays_in_the_jail)'`
+
+### `shipped-files:shipped-tool-file-is-proven` — A shipped large file tool works through the gateway
+
+The project MUST prove each shipped large file tool with a copy to and from a storage service through the gateway.
+
+#### Scenario: A tool that cannot use a local address
+
+- GIVEN a large file tool that fails its test through the gateway
+- WHEN the project prepares a release
+- THEN the release ships no tool file for it
+
+Verify: reviewer confirms that the test of each shipped large file tool ran against a real storage service for the release
+
+### `shipped-files:daily-work-passes-by-default` — The daily work passes on a listed project
+
+Where a project is listed and no setting refuses it, each shipped forge file MUST allow issues, comments, labels, reviews that do not approve, pull requests, and merges.
+
+The forge decides whether a merge is possible, by its own rules.
+
+#### Scenario: A merge that the forge refuses
+
+- GIVEN `acme/foo` is listed, and the forge requires an approval
+- WHEN an agent merges a pull request that has none
+- THEN the request reaches the forge, and the agent sees the refusal of the forge
+
+Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::daily_work_passes_by_default)'`
+
+### `shipped-files:risky-actions-are-refused-by-default` — A risky action is refused by default
+
+Where no setting allows it, each shipped forge file MUST refuse a push, a delete, an approval, a release, a tag, a webhook, a deploy key, the start of a workflow, and each request about tokens.
+
+#### Scenario: An agent approves its own work
+
+- GIVEN the default configuration and a listed project
+- WHEN an agent runs `gh pr review 1 --approve`
+- THEN the answer is 403, and the reason names `approve`
+
+Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::risky_actions_are_refused_by_default)'`
+
+### `shipped-files:push-covers-every-way-to-change-a-ref` — A push is each way to change a ref
+
+Each shipped forge file MUST decide by the setting `push` each request that writes a commit or moves a ref, through git, REST, or GraphQL, except a merge of a pull request.
+
+#### Scenario: A commit through the API
+
+- GIVEN `push` is refused
+- WHEN an agent creates a file with the REST API of the forge, and then with a GraphQL mutation
+- THEN both answers are 403, and both reasons name `push`
+
+Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::push_covers_every_way_to_change_a_ref)'`
+
+### `shipped-files:gh-works-inside-a-clone` — gh works inside a clone with no extra flag
+
+Where GitHub is enabled, `gh` MUST find the repository of the current clone in the jail.
+
+#### Scenario: View a pull request
+
+- GIVEN a session in a clone of `acme/foo`
+- WHEN it runs `gh pr view 1`
+- THEN `gh` prints the pull request, with no `--repo` flag
+
+Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::gh_works_inside_a_clone)'`
+
+### `shipped-files:github-app-tokens-are-renewed` — The token of a GitHub App is renewed
+
+Where the user gives the key of a GitHub App, the shipped GitHub file MUST make the program renew the installation token at least every 45 minutes.
+
+#### Scenario: A long session
+
+- GIVEN a session runs for three hours with a GitHub App
+- WHEN an agent sends a request each minute
+- THEN no request fails because a token expired
+
+Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::github_app_tokens_are_renewed)'`
+
+### `shipped-files:gitlab-token-is-rotated` — The token of a GitLab service account is rotated
+
+Where the user sets `rotate = true`, the shipped GitLab file MUST make the program replace the token each week with one that is valid for two weeks.
+
+#### Scenario: One week later
+
+- GIVEN the token of the service account is one week old
+- WHEN the program replaces it
+- THEN `agents-bunker doctor tokens` shows an expiry date two weeks ahead
+
+Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::gitlab_token_is_rotated)'`
+
+## Unenforced
+
+| Rule                                        | Reviewer confirms                                                                           |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `shipped-files:shipped-tool-file-is-proven` | The test of each shipped large file tool ran against a real storage service for the release |

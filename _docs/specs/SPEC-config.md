@@ -1,0 +1,240 @@
+# Configuration Specification
+
+<!--TOC-->
+
+- [Purpose](#purpose)
+- [Requirements](#requirements)
+  - [`config:plain-files-on-standard-paths` — The configuration is plain files on standard paths](#configplain-files-on-standard-paths--the-configuration-is-plain-files-on-standard-paths)
+  - [`config:program-never-writes-the-configuration` — Only the user changes the configuration](#configprogram-never-writes-the-configuration--only-the-user-changes-the-configuration)
+  - [`config:project-files-change-nothing` — A file in a project changes no setting](#configproject-files-change-nothing--a-file-in-a-project-changes-no-setting)
+  - [`config:configuration-is-read-only-in-the-jail` — The jail shows the configuration read-only](#configconfiguration-is-read-only-in-the-jail--the-jail-shows-the-configuration-read-only)
+  - [`config:most-specific-level-wins` — The most specific level wins](#configmost-specific-level-wins--the-most-specific-level-wins)
+  - [`config:unknown-key-is-an-error` — An unknown key is an error](#configunknown-key-is-an-error--an-unknown-key-is-an-error)
+  - [`config:secret-in-the-configuration-is-an-error` — A secret in the configuration is an error](#configsecret-in-the-configuration-is-an-error--a-secret-in-the-configuration-is-an-error)
+  - [`config:gateway-applies-a-change-at-once` — The gateway applies a change with no restart](#configgateway-applies-a-change-at-once--the-gateway-applies-a-change-with-no-restart)
+  - [`config:broken-change-keeps-the-last-good` — A broken change keeps the last good configuration](#configbroken-change-keeps-the-last-good--a-broken-change-keeps-the-last-good-configuration)
+  - [`config:jail-change-applies-to-the-next-session` — A change of the jail applies to the next session](#configjail-change-applies-to-the-next-session--a-change-of-the-jail-applies-to-the-next-session)
+  - [`config:list-shows-values-and-sources` — List shows each value in use with its source](#configlist-shows-values-and-sources--list-shows-each-value-in-use-with-its-source)
+  - [`config:context-comes-from-the-folder` — The context is the current folder or a flag](#configcontext-comes-from-the-folder--the-context-is-the-current-folder-or-a-flag)
+  - [`config:get-shows-replaced-values` — Get shows the replaced values](#configget-shows-replaced-values--get-shows-the-replaced-values)
+  - [`config:options-lists-every-setting` — Options lists every setting](#configoptions-lists-every-setting--options-lists-every-setting)
+  - [`config:reads-work-on-both-sides` — Each read command works on both sides of the jail](#configreads-work-on-both-sides--each-read-command-works-on-both-sides-of-the-jail)
+  - [`config:migrate-prints-the-current-format` — Migrate prints the current format](#configmigrate-prints-the-current-format--migrate-prints-the-current-format)
+
+<!--TOC-->
+
+## Purpose
+
+Where the configuration lives, how its levels combine, how a user reads it, and how a change applies. The files of the catalog, which describe services, tools, and agents, belong to `SPEC-catalog.md`. The meaning of each key belongs to the spec that its row in [the interface contract](./SPEC-config/interface-contract.md) names.
+
+## Requirements
+
+### `config:plain-files-on-standard-paths` — The configuration is plain files on standard paths
+
+The program MUST read its configuration from `config.toml` in `$XDG_CONFIG_HOME/agents-bunker/`, and from `~/.config/agents-bunker/` when that variable is unset.
+
+The file can be a link to a file that another tool generated. `AGENTS_BUNKER_CONFIG_FILE` names another file.
+
+#### Scenario: A configuration manager owns the file
+
+- GIVEN `config.toml` is a link to a read-only file in a store of another tool
+- WHEN the user runs `agents-bunker config list`
+- THEN the values of that file are in the output, and the program wrote nothing to the folder
+
+Verify: `cargo nextest run --test acceptance -E 'test(=config::plain_files_on_standard_paths)'`
+
+### `config:program-never-writes-the-configuration` — Only the user changes the configuration
+
+The program MUST NOT change a configuration file of the user, and prints the change to make in its place.
+
+The one exception is a file that `agents-bunker setup` creates where none exists, by `setup:never-replace-a-file`.
+
+#### Scenario: A command knows the correction
+
+- GIVEN `config.toml` holds a misspelled key
+- WHEN the user runs `agents-bunker doctor config`
+- THEN the output names the correct key with the file and the line, and `config.toml` is unchanged
+
+Verify: `cargo nextest run --test acceptance -E 'test(=config::program_never_writes_the_configuration)'`
+
+### `config:project-files-change-nothing` — A file in a project changes no setting
+
+The program MUST take no setting of the jail or of the gateway from a file inside a project.
+
+#### Scenario: A cloned repository asks for more
+
+- GIVEN a repository holds a copy of `config.toml` that opens the home folder
+- WHEN the user starts an agent in that repository
+- THEN the jail is the same as with no such file
+
+Verify: `cargo nextest run --test acceptance -E 'test(=config::project_files_change_nothing)'`
+
+### `config:configuration-is-read-only-in-the-jail` — The jail shows the configuration read-only
+
+While a command runs in the jail, the jail MUST show each configuration and catalog file read-only, and the file behind each link of them too.
+
+#### Scenario: An agent opens a permission
+
+- GIVEN `config.toml` is a link to a file in a repository that the session can write
+- WHEN an agent writes to the link, to the file behind it, or to the catalog folder of the user
+- THEN each write fails, and the gateway still refuses the push
+
+Verify: `cargo nextest run --test acceptance -E 'test(=config::configuration_is_read_only_in_the_jail)'`
+
+### `config:most-specific-level-wins` — The most specific level wins
+
+Where several levels set one key, the program MUST use the value of the most specific one, in the order `project`, `user`, `default`.
+
+The default comes from the program and its catalog. The level `user` is the configuration outside a project table, and the level `project` is the configuration in one.
+
+#### Scenario: One project differs
+
+- GIVEN the default of `merge` is `true`, the user level says `false`, and the project `acme/foo` says `true`
+- WHEN the gateway decides a merge in `acme/foo` and one in `acme/bar`, which the configuration lists with no setting of its own
+- THEN the first passes, and the second is refused
+
+Verify: `cargo nextest run --test acceptance -E 'test(=config::most_specific_level_wins)'`
+
+### `config:unknown-key-is-an-error` — An unknown key is an error
+
+If the configuration holds an unknown key or a value of a wrong type, then the program MUST reject the whole configuration and name the key, the file, and the line.
+
+Each other error of the configuration or of a catalog file in use has the same effect, such as a missing key, a value outside its range, or a secret. Each command that needs the configuration, except `agents-bunker doctor`, then stops with exit code 78 and names `agents-bunker doctor config`. For a wrong type, the message names the expected type. It quotes a wrong value only when the value is a path, a pattern, or a name of a catalog file.
+
+#### Scenario: A misspelled permission
+
+- GIVEN line 12 of `config.toml` says `isues = false`
+- WHEN the user runs `agents-bunker config list`
+- THEN stderr names `isues`, `config.toml`, line 12, and `agents-bunker doctor config`, and the exit code is 78
+
+Verify: `cargo nextest run --test acceptance -E 'test(=config::unknown_key_is_an_error)'`
+
+### `config:secret-in-the-configuration-is-an-error` — A secret in the configuration is an error
+
+If the configuration holds a credential as a plain string, then the program MUST reject the configuration and name the two forms of a secret source, `file` and `command`.
+
+#### Scenario: A pasted token
+
+- GIVEN the configuration holds `token = "abc"` for a service
+- WHEN the user runs `agents-bunker doctor config`
+- THEN the output names the key and both forms, does not print `abc`, and the exit code is 78
+
+Verify: `cargo nextest run --test acceptance -E 'test(=config::secret_in_the_configuration_is_an_error)'`
+
+### `config:gateway-applies-a-change-at-once` — The gateway applies a change with no restart
+
+When a valid configuration file changes, the gateway MUST apply the change to each request that arrives more than 5 seconds later.
+
+#### Scenario: A permission closes during a session
+
+- GIVEN an agent runs, and `issues` is allowed for `acme/foo`
+- WHEN the user sets it to `false` and saves the file
+- THEN after 5 seconds, the gateway refuses a new issue of the agent, and the session still runs
+
+Verify: `cargo nextest run --test acceptance -E 'test(=config::gateway_applies_a_change_at_once)'`
+
+### `config:broken-change-keeps-the-last-good` — A broken change keeps the last good configuration
+
+If a changed configuration holds an error, then the gateway MUST keep the last valid configuration in use.
+
+#### Scenario: A save in the middle of an edit
+
+- GIVEN the gateway runs with a valid configuration
+- WHEN the user saves a file with an open quote
+- THEN the gateway decides each request as before, and `agents-bunker doctor config` names the file and the line
+
+Verify: `cargo nextest run --test acceptance -E 'test(=config::broken_change_keeps_the_last_good)'`
+
+### `config:jail-change-applies-to-the-next-session` — A change of the jail applies to the next session
+
+When the configuration of the jail changes, the program MUST apply the change to each session that starts later and leave each running session as it is.
+
+#### Scenario: A new writable path
+
+- GIVEN a session runs
+- WHEN the user adds a writable path to the configuration
+- THEN the running session cannot write there, and the next one can
+
+Verify: `cargo nextest run --test acceptance -E 'test(=config::jail_change_applies_to_the_next_session)'`
+
+### `config:list-shows-values-and-sources` — List shows each value in use with its source
+
+When the user runs `agents-bunker config list`, the program MUST print each value in use for the context, with its key, its level, and the file and line that set it.
+
+The form of each line is in the [interface contract](./SPEC-config/interface-contract.md#output-of-config-list-and-config-get).
+
+The output names the variables that a session gets and the catalog file that each one comes from.
+
+#### Scenario: A value from each level
+
+- GIVEN `issues` is set at the user level and `push` for the project `acme/foo`
+- WHEN the user runs `agents-bunker config list --project acme/foo`
+- THEN the line of `issues` says `user` with its file and line, the line of `push` says `project` with its file and line, and the line of `merge` says `default`
+
+Verify: `cargo nextest run --test acceptance -E 'test(=config::list_shows_values_and_sources)'`
+
+### `config:context-comes-from-the-folder` — The context is the current folder or a flag
+
+Where a command reads the configuration for a context, the program MUST use the project of the current folder, unless `--project` names another one or `--general` selects none.
+
+A value of `--project` that starts with `/`, `~`, or `.` is a folder. Each other value is the name of a repository, and the project tables of that name apply in every service. For a folder, those tables apply only in the service that has the address of its `origin`. A folder that does not exist, and `--project` together with `--general`, are usage errors.
+
+#### Scenario: The same key in two contexts
+
+- GIVEN the current folder is a clone of `acme/foo`, which allows a push
+- WHEN the user runs `agents-bunker config get services.github.allow.push`, and then the same with `--general`
+- THEN the line of the first ends in `=true`, and the line of the second ends in `=false`
+
+Verify: `cargo nextest run --test acceptance -E 'test(=config::context_comes_from_the_folder)'`
+
+### `config:get-shows-replaced-values` — Get shows the replaced values
+
+When the user passes `--all-levels` to `agents-bunker config get`, the program MUST print one line for each place that sets the key, the highest level first.
+
+The first line is the value in use. A key that `config list` cannot print in the context is a usage error that names `agents-bunker config options`. The key of a table with free names, and `session.env`, are valid when `config list` prints a line for the table or for one of its entries.
+
+#### Scenario: Which file wins
+
+- GIVEN the user level and a project set the same key
+- WHEN the user runs `agents-bunker config get <key> --all-levels --project acme/foo`
+- THEN three lines name the project, the user, and the default value, in this order
+
+Verify: `cargo nextest run --test acceptance -E 'test(=config::get_shows_replaced_values)'`
+
+### `config:options-lists-every-setting` — Options lists every setting
+
+When the user runs `agents-bunker config options`, the program MUST print each available key with its type, its accepted values, its default, and its meaning.
+
+#### Scenario: Find a setting
+
+- GIVEN the user does not know the name of a key
+- WHEN the user runs `agents-bunker config options jail`
+- THEN each key under `jail` is in the output with its type, accepted values, default, and meaning
+
+Verify: `cargo nextest run --test acceptance -E 'test(=config::options_lists_every_setting)'`
+
+### `config:reads-work-on-both-sides` — Each read command works on both sides of the jail
+
+The program MUST run each command that only reads the configuration both on the host and in the jail, with the same values.
+
+#### Scenario: An agent reads its limits
+
+- GIVEN an agent runs in the jail
+- WHEN it runs `agents-bunker config list --json`
+- THEN the output equals the one of the host for the same folder
+
+Verify: `cargo nextest run --test acceptance -E 'test(=config::reads_work_on_both_sides)'`
+
+### `config:migrate-prints-the-current-format` — Migrate prints the current format
+
+When the user runs `agents-bunker config migrate`, the program MUST print the configuration in the format of the installed version on stdout and change no file.
+
+If the configuration has an older format, then each other command that reads it stops with exit code 78 and names `config migrate`, except `agents-bunker doctor`, which reports it as an error with `config migrate` as the next step.
+
+#### Scenario: A generated file
+
+- GIVEN `config.toml` has format 1, another tool generates it, and the installed version uses format 2
+- WHEN the user runs `agents-bunker config migrate`
+- THEN stdout holds a valid configuration of format 2 with the same meaning, stderr lists each change, and `config.toml` is unchanged
+
+Verify: `cargo nextest run --test acceptance -E 'test(=config::migrate_prints_the_current_format)'`

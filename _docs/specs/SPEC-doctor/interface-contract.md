@@ -1,0 +1,86 @@
+# Doctor interface contract
+
+The public interface of `SPEC-doctor.md`.
+
+## Commands and flags
+
+| Command                | Flag or argument | Value            | Default                | Rule                                  |
+| ---------------------- | ---------------- | ---------------- | ---------------------- | ------------------------------------- |
+| `agents-bunker doctor` | `[category]`     | a category below | every category         | `doctor:category-runs-alone`          |
+| `agents-bunker doctor` | `--scope`        | `host`, `jail`   | the side where it runs | `doctor:side-is-found-by-itself`      |
+| `agents-bunker doctor` | `--strict`       | none             | off                    | `doctor:exit-code-follows-the-result` |
+
+## Checks
+
+A check id is stable. The side says where the check runs.
+
+| Category  | Check                  | Side | Kind | Rule                                          |
+| --------- | ---------------------- | ---- | ---- | --------------------------------------------- |
+| `host`    | `system-supported`     | host | hard | `program:linux-with-systemd-only`             |
+| `host`    | `setup-complete`       | host | hard | `setup:setup-makes-a-host-ready`              |
+| `host`    | `protocols-file`       | host | soft | `doctor:protocols-file-is-checked`            |
+| `config`  | `config-valid`         | both | hard | `doctor:config-check-survives-a-broken-file`  |
+| `config`  | `permissions-opened`   | both | note | `doctor:config-shows-the-context`             |
+| `config`  | `shipped-file-changed` | both | soft | `catalog:update-keeps-user-files`             |
+| `jail`    | `jail-starts`          | host | hard | `doctor:host-can-start-the-jail`              |
+| `jail`    | `terminal-injection`   | host | hard | `doctor:host-can-start-the-jail`              |
+| `jail`    | `writable-paths`       | host | hard | `jail:missing-path-is-handled-by-its-kind`    |
+| `jail`    | `write-patterns`       | host | soft | `doctor:write-patterns-are-counted`           |
+| `jail`    | `layout-holds`         | jail | hard | `jail:unlisted-path-is-absent`                |
+| `jail`    | `no-credentials`       | jail | hard | `doctor:jail-shows-no-secret`                 |
+| `jail`    | `no-host-sockets`      | jail | hard | `doctor:jail-shows-no-secret`                 |
+| `jail`    | `desktop-closed`       | jail | hard | `doctor:desktop-refuses-the-jail`             |
+| `network` | `gateway-running`      | host | hard | `gateway:one-local-port-per-service`          |
+| `network` | `local-address-only`   | host | hard | `gateway:one-local-port-per-service`          |
+| `network` | `certificate-trusted`  | both | hard | `gateway:https-where-the-client-needs-it`     |
+| `network` | `services-answer`      | both | hard | `gateway:gateway-answers-its-own-probe`       |
+| `network` | `client-settings`      | jail | hard | `services:session-gets-only-enabled-services` |
+| `network` | `permissions-match`    | jail | hard | `doctor:permissions-behave-as-configured`     |
+| `tokens`  | `token-present`        | host | hard | `tokens:service-with-no-token-says-so`        |
+| `tokens`  | `token-files-private`  | host | hard | `tokens:token-writes-are-atomic`              |
+| `tokens`  | `token-renewal`        | host | hard | `tokens:short-lived-token-is-renewed`         |
+| `tokens`  | `token-expiry`         | host | soft | `tokens:token-state-is-visible`               |
+| `storage` | `storage-encrypted`    | host | hard | `storage:remote-is-encrypted`                 |
+| `storage` | `storage-answers`      | both | hard | `storage:storage-is-a-local-webdav-address`   |
+| `secrets` | `secrets-private`      | host | hard | `doctor:secrets-folder-is-private`            |
+| `secrets` | `secrets-hidden`       | jail | hard | `doctor:secrets-folder-is-private`            |
+| `secrets` | `secret-names`         | host | soft | `doctor:secret-names-in-projects-warn`        |
+| `agents`  | `login-visible`        | both | note | `agents:needed-login-is-an-accepted-risk`     |
+| `agents`  | `skills-current`       | both | soft | `skills:skills-match-the-program`             |
+
+While the configuration holds an error, only these checks run: `config-valid`, `system-supported`, `protocols-file`, `terminal-injection`, `desktop-closed`, and `skills-current`. Each one still runs only on its side and in its category, and `config-valid` runs with each category. `skills-current` then covers only the agents whose command is on the host.
+
+## Machine output
+
+### `agents-bunker doctor --json`
+
+- Stream: stdout
+- Format: one JSON object
+- Rule: `doctor:check-names-its-next-step`
+
+| Field                  | Type           | Always present | Meaning                                                                                                        |
+| ---------------------- | -------------- | -------------- | -------------------------------------------------------------------------------------------------------------- |
+| `scope`                | string         | yes            | `host` or `jail`                                                                                               |
+| `status`               | string         | yes            | `pass`, `warn`, or `fail`                                                                                      |
+| `skipped[]`            | string         | yes            | The id of each check of the chosen category and side that did not run because the configuration holds an error |
+| `checks[].id`          | string         | yes            | The id of the check                                                                                            |
+| `checks[].category`    | string         | yes            | The category                                                                                                   |
+| `checks[].kind`        | string         | yes            | `hard`, `soft`, or `note`. A note never changes the status                                                     |
+| `checks[].status`      | string         | yes            | `pass`, `warn`, or `fail`                                                                                      |
+| `checks[].message`     | string         | yes            | What the check found, with no secret                                                                           |
+| `checks[].remediation` | string or null | yes            | The next step, or null when the check passes                                                                   |
+
+### `agents-bunker doctor config --json`
+
+- Stream: stdout
+- Format: the object of `doctor --json`, with the fields `context`, `settings`, and `session_env` of [`config list --json`](../SPEC-config/interface-contract.md#agents-bunker-config-list---json), and `problems[]`
+- Rule: `doctor:config-shows-the-context`
+
+| Field                | Type            | Always present | Meaning                                                                                                                                                                                                      |
+| -------------------- | --------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `problems[].origin`  | string or null  | yes            | The file that holds the problem, or null where the problem is in no file                                                                                                                                     |
+| `problems[].line`    | integer or null | yes            | The line in that file. For a missing key, the line where the innermost table that exists on the path of the key starts. Null where the parser gives none, and for a missing key at the top level of the file |
+| `problems[].message` | string          | yes            | What is wrong, with no secret, and with a wrong value only where `config:unknown-key-is-an-error` allows it                                                                                                  |
+| `problems[].next`    | string          | yes            | The next step                                                                                                                                                                                                |
+
+`problems[]` holds each error that fails the check `config-valid`, and is empty when the check passes. The results of `permissions-opened` and `shipped-file-changed` are in `checks[]` only.
