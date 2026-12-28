@@ -79,7 +79,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=tokens::plain_token_is_us
 
 When the user runs `agents-bunker setup token <service>`, the program MUST read the first token from the terminal with no echo, or from stdin, and store it only when the service has none.
 
-With `--replace`, the program replaces the stored token.
+With `--replace`, the program replaces the stored token. The command asks for no other yes, because the token that the user gives is the yes.
 
 #### Scenario: A second run
 

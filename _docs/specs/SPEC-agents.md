@@ -13,7 +13,6 @@
   - [`agents:needed-login-is-an-accepted-risk` — A login that must be visible is a stated risk](#agentsneeded-login-is-an-accepted-risk--a-login-that-must-be-visible-is-a-stated-risk)
   - [`agents:agent-project-files-are-protected` — The settings of the agent in a project are protected](#agentsagent-project-files-are-protected--the-settings-of-the-agent-in-a-project-are-protected)
   - [`agents:listed-agents-open-in-each-session` — A listed agent works in each session](#agentslisted-agents-open-in-each-session--a-listed-agent-works-in-each-session)
-- [Unenforced](#unenforced)
 
 <!--TOC-->
 
@@ -65,13 +64,15 @@ Verify: `cargo nextest run --test acceptance -E 'test(=agents::agent_file_extend
 
 The project MUST state each rule of the jail and of the gateway once, outside the agent files.
 
+A shipped agent file names no path that the default layout of the jail or the credential list also names, and no folder above such a path. The login files of its own agent and the folders of that agent that hold them are the exception.
+
 #### Scenario: A rule for every agent
 
-- GIVEN the jail must hide `~/.ssh`
-- WHEN a reader searches the shipped agent files for that path
-- THEN none names it, and the jail of each agent hides it
+- GIVEN the shipped agent files, the default layout of the jail, and the file `checks/credentials`
+- WHEN a reader compares the paths that each agent file names with the other two
+- THEN only the login files of that agent stand in both, and the jail of each agent hides `~/.ssh`
 
-Verify: reviewer confirms that no shipped agent file repeats a path or a rule that holds for every agent
+Verify: `cargo nextest run --test acceptance -E 'test(=agents::agent_file_holds_only_its_own_needs)'`
 
 ### `agents:login-is-hidden-where-possible` — The login is hidden where the agent can work without the file
 
@@ -134,9 +135,3 @@ An agent that starts another one needs this. The user documentation lists the ri
 - THEN Codex answers a prompt, and its state is still there in the next session
 
 Verify: `cargo nextest run --test acceptance -E 'test(=agents::listed_agents_open_in_each_session)'`
-
-## Unenforced
-
-| Rule                                         | Reviewer confirms                                                         |
-| -------------------------------------------- | ------------------------------------------------------------------------- |
-| `agents:agent-file-holds-only-its-own-needs` | No shipped agent file repeats a path or a rule that holds for every agent |

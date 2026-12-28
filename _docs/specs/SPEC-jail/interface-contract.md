@@ -52,3 +52,11 @@ The jail shows each path that exists, by `jail:layout-has-safe-defaults`:
 | `AGENTS_BUNKER_JAIL` | each command, and set to `1` in the jail | the command counts as outside | `jail:two-marks-prove-the-jail` |
 
 The jail removes `SSH_AUTH_SOCK`, `GPG_AGENT_INFO`, `DBUS_SESSION_BUS_ADDRESS`, `DISPLAY`, `WAYLAND_DISPLAY`, and `XAUTHORITY`, by `jail:host-sockets-are-closed`.
+
+## Facts about bwrap
+
+These facts serve `jail:run-returns-the-status-of-the-command` and `jail:failed-start-runs-nothing`. They come from a measurement with bubblewrap 0.13.1.
+
+- When the command does not exist or is not executable, and when the jail cannot be built, `bwrap` exits with 1.
+- With `--json-status-fd`, it then writes no `exit-code`, but it can still write `child-pid`.
+- For a command that it cannot start, stderr holds `execvp <command>:` and the reason `No such file or directory` or `Permission denied`.

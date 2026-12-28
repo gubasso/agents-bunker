@@ -47,7 +47,7 @@ The other commands of `setup` are `setup tools`, `setup token`, `setup tool`, an
 ### `agents-bunker setup --print --json`
 
 - Stream: stdout
-- Format: one JSON object with `files[]`, each with `path`, `mode`, and `content`
+- Format: one JSON object with `files[]`, each with `path`, `mode`, and `content`. `setup tool` and `setup skills` print the same object with `--print`
 - Rule: `setup:user-decides-where-the-setup-lands`
 
 ### `agents-bunker status --json`

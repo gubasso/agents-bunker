@@ -83,3 +83,20 @@ These facts serve `shipped-files:gh-works-inside-a-clone`. They come from measur
 - `gh` compares `GH_HOST` with the host of that address without a port. With a port in `GH_HOST`, it finds no repository in any clone.
 - `GH_REPO` in the form `<host>:<port>/<owner>/<repo>` works with a port. It names one repository, the same in every folder.
 - With the configuration key `http_unix_socket`, `gh` sends each API request as plain HTTP through that Unix socket, also where the address is `https`. The request keeps the host `api.github.com`. With a remote on `github.com` and no `insteadOf` setting for it, `gh` uses the repository of the current clone.
+- With `GH_HOST` as a host without a port, such as `127.0.0.1`, and with `http_unix_socket`, `gh` uses the repository of the current clone also where `insteadOf` gives an address on that host. This holds for an `https` and an `ssh` remote. `gh` then sends REST requests to `/api/v3/`, GraphQL requests to `/api/graphql`, and the token of `GH_ENTERPRISE_TOKEN`.
+
+## Facts about jira-cli
+
+These facts serve `shipped-files:forges-and-services-are-shipped`. They come from a measurement with `jira` 1.7.0.
+
+- Without a configuration file, `jira` stops with exit code 1. `JIRA_CONFIG_FILE` names the file.
+- With `installation: Local`, `jira` sends its requests to `/rest/api/2/`. With each other value, such as `local` or `Cloud`, or with no value, it sends them to `/rest/api/3/`.
+- `jira` reads the token from `JIRA_API_TOKEN`. With `auth_type: bearer`, it sends the token as `Authorization: Bearer <token>`.
+
+## Facts about DVC
+
+These facts serve `shipped-files:starting-set-of-tools` and `tools:large-files-tool-is-per-project`. They come from a measurement with DVC 3.67.1.
+
+- An address `webdav://<host>:<port>` uses plain HTTP. With an address `http://`, DVC does not send `user` and `password` in a form that a WebDAV server accepts.
+- The folder that the address names must exist, because DVC does not create it. The root of the server works.
+- A remote in the global configuration of DVC works with no change in the project.
