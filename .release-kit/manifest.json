@@ -1,0 +1,305 @@
+{
+  "schema_version": 12,
+  "rk_version": "0.12.7",
+  "origin": "init",
+  "landed_at": "2026-12-28T05:36:18Z",
+  "profile": {
+    "technologies": [
+      "rust"
+    ],
+    "forge": "github",
+    "release": {
+      "mode": "automatic",
+      "driver": "rust",
+      "style": "trunk",
+      "line_prefix": "release/"
+    }
+  },
+  "git": {
+    "trunk": "master",
+    "checkout_mode": "linked-worktree",
+    "integration": "local",
+    "merge_form": "squash"
+  },
+  "capabilities": {
+    "nix_packaging": true,
+    "reporting_policy": true,
+    "scorecard": false,
+    "workflow_guards": false
+  },
+  "parameters": {
+    "repo": "gubasso/agents-bunker",
+    "security_contact": "",
+    "security_response": "best-effort",
+    "required_check": "gate",
+    "dev_environment": {
+      "run": "nix develop --command",
+      "github": {
+        "setup": [
+          {
+            "uses": "cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c",
+            "tag": "v32.1.1"
+          }
+        ],
+        "cache": [
+          {
+            "uses": "DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7",
+            "tag": "v15",
+            "with": {
+              "use-flakehub": false,
+              "use-gha-cache": true
+            }
+          }
+        ]
+      }
+    }
+  },
+  "files": [
+    {
+      "destination": ".agents/skills/rk-release/SKILL.md",
+      "kind": "rendered",
+      "sha256": "01c18d55ae5042a2607a075fb3f837a24464e1661c182bd371fedc062dac9f25"
+    },
+    {
+      "destination": ".agents/skills/rk-release/references/lines.md",
+      "kind": "rendered",
+      "sha256": "d975645ab28f081ad2adb99343cdf97982146b37dd443d10563909b633006391"
+    },
+    {
+      "destination": ".agents/skills/rk-release/references/plan-gate.md",
+      "kind": "rendered",
+      "sha256": "2627b4271fa80a9994ab36c1c37523b039461a8f8325775dcc60efa3542040a3"
+    },
+    {
+      "destination": ".agents/skills/rk-release/references/pre-flight-gate.md",
+      "kind": "rendered",
+      "sha256": "32f251a0ac0f8d7d058ceed3623771bc081f0af5fb7912d23a154c8e09fb3715"
+    },
+    {
+      "destination": ".agents/skills/rk-release/references/recover.md",
+      "kind": "rendered",
+      "sha256": "1c43327d783410a591853282353eb24a5de9dd299e57b8f89d73cdc3635c49c8"
+    },
+    {
+      "destination": ".agents/skills/rk-release/references/release.md",
+      "kind": "rendered",
+      "sha256": "8eab5339483c5f644a0686722c066b4ce09564e38ce92f21b3a3e62ed58d43d4"
+    },
+    {
+      "destination": ".agents/skills/rk-setup/SKILL.md",
+      "kind": "rendered",
+      "sha256": "061f7cb32b725654c82438403e765e0b4ffe2ba4086629d5191efe11feae6f82"
+    },
+    {
+      "destination": ".agents/skills/rk-setup/references/adopt.md",
+      "kind": "rendered",
+      "sha256": "53f1653a0d0fc7f818e08cd89ab1db58428a0e9ef8d32201f3503262a2aea5a6"
+    },
+    {
+      "destination": ".agents/skills/rk-setup/references/configure.md",
+      "kind": "rendered",
+      "sha256": "5e32f0bc73f760009f2c64c41712ddec2325d6bc2fd956c6e501e411ab983d8d"
+    },
+    {
+      "destination": ".agents/skills/rk-setup/references/forge-settings.md",
+      "kind": "rendered",
+      "sha256": "376b4454cb9dc266b05bf440dbe339544776b62393efe3b3fc17685218669d12"
+    },
+    {
+      "destination": ".agents/skills/rk-setup/references/land.md",
+      "kind": "rendered",
+      "sha256": "8b76915ac1a0a091c2cb5fb0a16b0725ee1588f93aa8c6297d0a4c778a07e05c"
+    },
+    {
+      "destination": ".agents/skills/rk-setup/references/landing.md",
+      "kind": "rendered",
+      "sha256": "933c092b2754bda64053de66d7a46e16dace4931d338ffbf87282d192dc88ff4"
+    },
+    {
+      "destination": ".agents/skills/rk-setup/references/migrate.md",
+      "kind": "rendered",
+      "sha256": "c424965831b11b30c479ccca125b815dda886109655c81036fe760d8edb938c3"
+    },
+    {
+      "destination": ".agents/skills/rk-setup/references/plan-gate.md",
+      "kind": "rendered",
+      "sha256": "2627b4271fa80a9994ab36c1c37523b039461a8f8325775dcc60efa3542040a3"
+    },
+    {
+      "destination": ".agents/skills/rk-setup/references/pre-flight-gate.md",
+      "kind": "rendered",
+      "sha256": "32f251a0ac0f8d7d058ceed3623771bc081f0af5fb7912d23a154c8e09fb3715"
+    },
+    {
+      "destination": ".agents/skills/rk-setup/references/provision.md",
+      "kind": "rendered",
+      "sha256": "5fceb3791b8ac15fff154be68b8ee24002f0d966ee15c7f7fd08db43c33b29a0"
+    },
+    {
+      "destination": ".agents/skills/rk-setup/references/publish.md",
+      "kind": "rendered",
+      "sha256": "020a5f6aa2a51a358954c819b2882006de2b05e14fd3cf837a06e57d6178ae7d"
+    },
+    {
+      "destination": ".agents/skills/rk-setup/references/repair.md",
+      "kind": "rendered",
+      "sha256": "ff39a0248223584c0837f45fe55d090d848761dfc30c83f26cc74daa118365bd"
+    },
+    {
+      "destination": ".agents/skills/rk-setup/references/upgrade.md",
+      "kind": "rendered",
+      "sha256": "55e57e32dd581cfb0b3f13aab4976e9cd4eb329e5ca673fe6675602ee220afbe"
+    },
+    {
+      "destination": ".claude/skills/rk-release/SKILL.md",
+      "kind": "rendered",
+      "sha256": "01c18d55ae5042a2607a075fb3f837a24464e1661c182bd371fedc062dac9f25"
+    },
+    {
+      "destination": ".claude/skills/rk-release/references/lines.md",
+      "kind": "rendered",
+      "sha256": "d975645ab28f081ad2adb99343cdf97982146b37dd443d10563909b633006391"
+    },
+    {
+      "destination": ".claude/skills/rk-release/references/plan-gate.md",
+      "kind": "rendered",
+      "sha256": "2627b4271fa80a9994ab36c1c37523b039461a8f8325775dcc60efa3542040a3"
+    },
+    {
+      "destination": ".claude/skills/rk-release/references/pre-flight-gate.md",
+      "kind": "rendered",
+      "sha256": "32f251a0ac0f8d7d058ceed3623771bc081f0af5fb7912d23a154c8e09fb3715"
+    },
+    {
+      "destination": ".claude/skills/rk-release/references/recover.md",
+      "kind": "rendered",
+      "sha256": "1c43327d783410a591853282353eb24a5de9dd299e57b8f89d73cdc3635c49c8"
+    },
+    {
+      "destination": ".claude/skills/rk-release/references/release.md",
+      "kind": "rendered",
+      "sha256": "8eab5339483c5f644a0686722c066b4ce09564e38ce92f21b3a3e62ed58d43d4"
+    },
+    {
+      "destination": ".claude/skills/rk-setup/SKILL.md",
+      "kind": "rendered",
+      "sha256": "061f7cb32b725654c82438403e765e0b4ffe2ba4086629d5191efe11feae6f82"
+    },
+    {
+      "destination": ".claude/skills/rk-setup/references/adopt.md",
+      "kind": "rendered",
+      "sha256": "53f1653a0d0fc7f818e08cd89ab1db58428a0e9ef8d32201f3503262a2aea5a6"
+    },
+    {
+      "destination": ".claude/skills/rk-setup/references/configure.md",
+      "kind": "rendered",
+      "sha256": "5e32f0bc73f760009f2c64c41712ddec2325d6bc2fd956c6e501e411ab983d8d"
+    },
+    {
+      "destination": ".claude/skills/rk-setup/references/forge-settings.md",
+      "kind": "rendered",
+      "sha256": "376b4454cb9dc266b05bf440dbe339544776b62393efe3b3fc17685218669d12"
+    },
+    {
+      "destination": ".claude/skills/rk-setup/references/land.md",
+      "kind": "rendered",
+      "sha256": "8b76915ac1a0a091c2cb5fb0a16b0725ee1588f93aa8c6297d0a4c778a07e05c"
+    },
+    {
+      "destination": ".claude/skills/rk-setup/references/landing.md",
+      "kind": "rendered",
+      "sha256": "933c092b2754bda64053de66d7a46e16dace4931d338ffbf87282d192dc88ff4"
+    },
+    {
+      "destination": ".claude/skills/rk-setup/references/migrate.md",
+      "kind": "rendered",
+      "sha256": "c424965831b11b30c479ccca125b815dda886109655c81036fe760d8edb938c3"
+    },
+    {
+      "destination": ".claude/skills/rk-setup/references/plan-gate.md",
+      "kind": "rendered",
+      "sha256": "2627b4271fa80a9994ab36c1c37523b039461a8f8325775dcc60efa3542040a3"
+    },
+    {
+      "destination": ".claude/skills/rk-setup/references/pre-flight-gate.md",
+      "kind": "rendered",
+      "sha256": "32f251a0ac0f8d7d058ceed3623771bc081f0af5fb7912d23a154c8e09fb3715"
+    },
+    {
+      "destination": ".claude/skills/rk-setup/references/provision.md",
+      "kind": "rendered",
+      "sha256": "5fceb3791b8ac15fff154be68b8ee24002f0d966ee15c7f7fd08db43c33b29a0"
+    },
+    {
+      "destination": ".claude/skills/rk-setup/references/publish.md",
+      "kind": "rendered",
+      "sha256": "020a5f6aa2a51a358954c819b2882006de2b05e14fd3cf837a06e57d6178ae7d"
+    },
+    {
+      "destination": ".claude/skills/rk-setup/references/repair.md",
+      "kind": "rendered",
+      "sha256": "ff39a0248223584c0837f45fe55d090d848761dfc30c83f26cc74daa118365bd"
+    },
+    {
+      "destination": ".claude/skills/rk-setup/references/upgrade.md",
+      "kind": "rendered",
+      "sha256": "55e57e32dd581cfb0b3f13aab4976e9cd4eb329e5ca673fe6675602ee220afbe"
+    },
+    {
+      "destination": ".github/workflows/pr-title.yml",
+      "kind": "rendered",
+      "sha256": "5ac13447d4301cd8a1fade255456ab2f8f4c5102a3ee032de4aa41eafddde2ef"
+    },
+    {
+      "destination": ".github/workflows/release-plz.yml",
+      "kind": "rendered",
+      "sha256": "e163c243a65a8c96889a61bc0e87e3af0638164735b17cd56d3741ed679ed659"
+    },
+    {
+      "destination": ".pre-commit-config.yaml",
+      "kind": "rendered",
+      "sha256": "adc8e553838c6b805c8ba61c2f3a47856e2e9ee2e2d07c13a7d68868c1c70fdd",
+      "placement": "region"
+    },
+    {
+      "destination": "AGENTS.md",
+      "kind": "rendered",
+      "sha256": "22bad896bd24465f34e56d360cb73e150a5e1a23282c7a40fce5d4fa3bab9e78",
+      "placement": "region"
+    },
+    {
+      "destination": "SECURITY.md",
+      "kind": "rendered",
+      "sha256": "bf0001b99378319209d7695dae6b8cf1c3efe15038914461d9aa604036bfa486"
+    },
+    {
+      "destination": "dist-workspace.toml",
+      "kind": "seeded",
+      "sha256": "fbb7c283c3ff85c0f59b1eacddaff51153193bea5425529f96f533834ecc7904"
+    },
+    {
+      "destination": "nix/package.nix",
+      "kind": "seeded",
+      "sha256": "bd1537cc2c4ef5e46c29d65a9149bdeaafbc448632f9fabd37aeff6deeb2a3eb"
+    },
+    {
+      "destination": "release-plz.toml",
+      "kind": "seeded",
+      "sha256": "3e3d82e6ed942fc51878e0f36d8718c390a43c3b248924df20f55ed4111027f7"
+    }
+  ],
+  "pins": {
+    "attest": "4",
+    "cargo-dist": "0.34.0",
+    "checkout": "4",
+    "create-github-app-token": "3",
+    "dist-checkout": "6",
+    "dist-download-artifact": "8",
+    "dist-upload-artifact": "7",
+    "magic-nix-cache-action": "13",
+    "nix-image": "2.35.2",
+    "nix-installer-action": "19",
+    "release-plz": "0.4.3",
+    "rust-toolchain": "stable"
+  }
+}
