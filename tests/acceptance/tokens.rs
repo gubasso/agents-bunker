@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::support::Fixture;
-use crate::support::fixture::{Change, Outcome, changes};
+use crate::support::fixture::{Change, Outcome, RAN, RUNS, changes};
 use crate::support::forge::{Forge, carries};
 use crate::support::http::get;
 use crate::support::issuer::{APP, Issuer, moment_after};
@@ -140,7 +140,8 @@ fn secret_file_is_hidden_in_the_jail() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
     let server = demo_server();
-    let tables = ["one", "two"].map(|name| {
+    // The file of the last service does not exist at the start.
+    let tables = ["one", "two", "later"].map(|name| {
         let port = service(&fx, name, &server.url, "", DEMO).port;
         format!("[services.{name}]\nport = {port}\ntoken = {{ file = \"~/secrets/{name}\" }}\n")
     });
@@ -171,6 +172,61 @@ fn secret_file_is_hidden_in_the_jail() {
         ),
         [false, true]
     );
+
+    // During the session, a process of the host replaces each file, and creates
+    // the one that did not exist.
+    let mut session = fx.session(&project);
+    let names = ["one", "real", "key", "later"];
+    for name in names {
+        fx.replace(
+            format!("~/secrets/{name}"),
+            &format!("{}\n", fx.secret(name)),
+        );
+    }
+    fx.follow(&project, &mut session);
+    for name in ["one", "two", "real", "key", "later"] {
+        assert!(
+            !session.can(&format!("grep -q . ~/secrets/{name}")),
+            "the session shows the new {name}"
+        );
+    }
+    assert!(session.can("grep -q open ~/secrets/open"));
+    drop(session);
+
+    // A command could move a file that stands in a folder of the host
+    // that it can write.
+    let other = fx.repository("~/Projects/bar");
+    fx.write("~/work/token", &format!("{}\n", fx.secret("work")));
+    fx.write(project.join("token"), &format!("{}\n", fx.secret("own")));
+    let port = service(&fx, "one", &server.url, "", DEMO).port;
+    let token =
+        |file: &str| format!("[services.one]\nport = {port}\ntoken = {{ file = \"{file}\" }}\n");
+    let key = "[services.three]\ntemplate = \"git\"\nurl = \"ssh://git@git.example\"\nkey = \"~/work/token\"\n";
+    let work = "[jail]\nwritable = [\"~/work\"]\n";
+    for (config, folder) in [
+        (format!("{work}{}", token("~/work/token")), "/work"),
+        (format!("{work}{key}"), "/work"),
+        (token("~/Projects/foo/token"), "/Projects/foo"),
+    ] {
+        fx.config(&config);
+        let outcome = fx.jail(&project, RUNS).go().exits(78).never_says(&[RAN]);
+        outcome.names_file_and_folder(folder, "token");
+    }
+    // The home folder of the jail and a masked folder are no folders of the host,
+    // so a secret there does not stop the start.
+    let masked =
+        "[jail]\nwritable = [\"~/work\"]\nmasked = [{ path = \"~/work/box\", keep = [] }]\n";
+    for (list, file) in [("", "~/token"), (masked, "~/work/box/token")] {
+        fx.write(file, &format!("{}\n", fx.secret("home")));
+        fx.config(&format!("{list}{}", token(file)));
+        let read = format!("{RUNS}; ! grep -q . {file} 2>/dev/null");
+        let outcome = fx.jail(&project, &read).go().exits(0);
+        assert_eq!(outcome.stdout.trim_end(), RAN, "{file}");
+    }
+    // Another project cannot write the folder.
+    fx.config(&token("~/Projects/foo/token"));
+    let read = ["grep -q . ~/Projects/foo/token"];
+    assert_eq!(fx.can(&other, &read), [false]);
 }
 
 /// VERIFIES tokens:service-with-no-token-says-so

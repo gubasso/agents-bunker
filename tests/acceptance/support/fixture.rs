@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, File, Permissions};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -115,6 +115,17 @@ impl Outcome {
                 "stderr does not say {text:?}: {self:#?}"
             );
         }
+        self
+    }
+
+    /// Requires the path of a file on stderr, and the path of its folder apart
+    /// from it. Both can stand there with `~` or in full.
+    #[track_caller]
+    pub fn names_file_and_folder(self, folder: &str, name: &str) -> Self {
+        let file = format!("{folder}/{name}");
+        assert!(self.stderr.contains(&file), "no {file}: {self:#?}");
+        let rest = self.stderr.replace(&file, "");
+        assert!(rest.contains(folder), "no folder {folder}: {self:#?}");
         self
     }
 
@@ -408,6 +419,16 @@ impl Fixture {
         path
     }
 
+    /// Puts a new file in the place of the old one with a rename, as a program
+    /// does that writes its file in one step. No old file needs to exist.
+    pub fn replace(&self, path: impl AsRef<Path>, text: &str) -> PathBuf {
+        let new = self.write("new", text);
+        let path = self.path(path);
+        self.mkdir(path.parent().expect("a folder"));
+        fs::rename(new, &path).unwrap_or_else(|why| panic!("{}: {why}", path.display()));
+        path
+    }
+
     /// Writes a program.
     pub fn script(&self, path: impl AsRef<Path>, text: &str) -> PathBuf {
         let path = self.write(path, text);
@@ -578,6 +599,49 @@ impl Fixture {
     /// Opens a session in the jail that runs several scripts.
     pub fn session(&self, folder: impl AsRef<Path>) -> Session {
         Session::start(self.ab(&["run", "--", "sh"]).dir(folder).command())
+    }
+
+    /// Waits until a session in the project sees what the host did before.
+    #[track_caller]
+    pub fn follow(&self, project: &Path, session: &mut Session) {
+        let mark = self.write(project.join("now"), "");
+        until(LIMIT, "the session sees a change of the host", || {
+            session.can("test -e now").then_some(())
+        });
+        fs::remove_file(mark).expect("the mark goes");
+    }
+
+    /// Requires that no command of the session can take a folder away from its
+    /// path. `mv` copies what it cannot rename, so `--no-copy` makes it only try
+    /// the system call. The same commands pass on a folder that nothing holds.
+    #[track_caller]
+    pub fn stays_in_place(&self, session: &mut Session, folder: impl AsRef<Path>) {
+        let folder = self.path(folder);
+        let parent = folder.parent().expect("a parent").display();
+        let ways = |path: &str| {
+            [
+                format!("mv --no-copy -T '{path}' '{parent}/moved'"),
+                format!("mv -T '{path}' '{parent}/moved'"),
+                format!("mv --exchange --no-copy -T '{parent}/spare' '{path}'"),
+            ]
+        };
+        let (code, output) = session.run(&format!("cd '{parent}' && mkdir free spare"));
+        assert_eq!(code, 0, "{output}");
+        for way in ways(&format!("{parent}/free")) {
+            let (code, output) = session.run(&format!(
+                "{way} && {{ test -d '{parent}/free' || mv '{parent}/moved' '{parent}/free'; }}"
+            ));
+            assert_eq!(code, 0, "{way}: {output}");
+        }
+
+        let number = || folder.metadata().expect("the folder is on the host").ino();
+        let before = number();
+        for way in ways(&folder.display().to_string()) {
+            assert!(!session.can(&way), "a command passed: {way}");
+            assert_eq!(number(), before, "another folder is there after: {way}");
+        }
+        let (code, output) = session.run(&format!("cd '{parent}' && rmdir free spare"));
+        assert_eq!(code, 0, "{output}");
     }
 
     /// Runs git on the host, and returns what it printed.

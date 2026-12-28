@@ -1,13 +1,14 @@
 //! The tests of `SPEC-jail.md`.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use crate::support::fixture::{RAN, RUNS, host_with_other_etc, kill, test_tool};
 use crate::support::http::{Answer, Server};
-use crate::support::process::{LIMIT, Running, signal};
+use crate::support::process::{LIMIT, Running, Session, signal};
 use crate::support::service::service;
 use crate::support::{Fixture, until};
 
@@ -417,6 +418,141 @@ fn read_only_inside_writable() {
     ];
     assert_eq!(fx.can(&project, &commands), [true, true, false, false]);
     assert!(fx.exists("~/.local/state/foo/a") && !fx.exists("~/.local/state/foo/run/a"));
+
+    // A command cannot rename or remove a folder that leads to such a path, of
+    // each kind, and so no new entry takes the place of the path.
+    let secret = format!("{}\n", fx.secret("kept"));
+    for (list, path, file) in [
+        (
+            "protected = [\"~/tree/a/b/run\"]",
+            "~/tree/a/b/run",
+            "~/tree/a/b/run/kept",
+        ),
+        (
+            "read_only = [\"~/tree/a/b/run\"]",
+            "~/tree/a/b/run",
+            "~/tree/a/b/run/kept",
+        ),
+        (
+            "hidden = [\"~/tree/a/b/run\"]",
+            "~/tree/a/b/run",
+            "~/tree/a/b/run/kept",
+        ),
+        (
+            "hidden = [\"~/tree/a/b/key\"]",
+            "~/tree/a/b/key",
+            "~/tree/a/b/key",
+        ),
+        (
+            "masked = [{ path = \"~/tree/a/b/run\", keep = [] }]",
+            "~/tree/a/b/run",
+            "~/tree/a/b/run/kept",
+        ),
+    ] {
+        let _ = fs::remove_dir_all(fx.path("~/tree"));
+        let kept = fx.write(file, &secret);
+        fx.config(&format!("[jail]\nwritable = [\"~/tree\"]\n{list}\n"));
+        let mut session = fx.session(&project);
+        let closed = list.starts_with("protected") || list.starts_with("read_only");
+        // A new entry at the path. A private folder can take it, but the host
+        // never gets it.
+        let stays = |session: &mut Session, after: &str| {
+            let new = if file == path {
+                path.to_owned()
+            } else {
+                format!("{path}/new")
+            };
+            let wrote = session.can(&format!("mkdir -p ~/tree/a/b/run; echo new > {new}"));
+            assert!(!wrote || !closed, "{list}: a write passed after {after}");
+            assert_eq!(fx.read(&kept), secret, "{list}: after {after}");
+            assert!(!fx.exists("~/tree/a/b/run/new"), "{list}: after {after}");
+            let shown = session.can(&format!("grep -rq planted- {path}"));
+            assert_eq!(shown, closed, "{list}: after {after}");
+        };
+        stays(&mut session, "the start");
+        for folder in ["~/tree/a/b", "~/tree/a"] {
+            fx.stays_in_place(&mut session, folder);
+            stays(&mut session, &format!("a rename of {folder}"));
+        }
+        for folder in ["~/tree/a/b", "~/tree/a"] {
+            assert!(!session.can(&format!("rm -rf {folder}")), "{list}");
+            stays(&mut session, &format!("a removal of {folder}"));
+        }
+    }
+
+    // A listed path with a link in it stops the start, because a command can
+    // point the link to another place.
+    fx.write("~/private/run/key", &secret);
+    let open = "[jail]\nwritable = [\"~/links\"]\n";
+    for (link, path) in [
+        ("~/links/run", "~/links/run"),
+        ("~/links/now", "~/links/now/run"),
+    ] {
+        fx.catalog(
+            "agents/demo",
+            &format!("description = \"A demo\"\ncommand = \"demo\"\nread_only = [\"{path}\"]\n"),
+        );
+        for config in [
+            format!("{open}protected = [\"{path}\"]\n"),
+            format!("{open}read_only = [\"{path}\"]\n"),
+            format!("{open}hidden = [\"{path}\"]\n"),
+            format!("{open}masked = [{{ path = \"{path}\", keep = [] }}]\n"),
+            format!("[jail]\nwritable = [\"~/links\", \"{path}\"]\n"),
+            format!("agents = [\"demo\"]\n{open}"),
+        ] {
+            fx.config(&config);
+            for target in ["~/private", "~/gone"] {
+                let _ = fs::remove_dir_all(fx.path("~/links"));
+                fx.link(fx.path(target), link);
+                fx.jail(&project, "echo ran > ran")
+                    .go()
+                    .exits(78)
+                    .stderr_says(&[path.trim_start_matches('~')]);
+                assert!(!project.join("ran").exists(), "{config}: the command ran");
+                assert!(!fx.exists("~/gone"), "{config}: a new folder");
+            }
+        }
+    }
+
+    // The skills folder of an agent file can be a link. It stays one, and the
+    // jail opens nothing through it.
+    let _ = fs::remove_dir_all(fx.path("~/links"));
+    fx.link(fx.path("~/private/run"), "~/links/skills");
+    fx.catalog(
+        "agents/demo",
+        "description = \"A demo\"\ncommand = \"demo\"\nskills = \"~/links/skills\"\n",
+    );
+    fx.config(&format!("agents = [\"demo\"]\n{open}"));
+    let commands = [
+        "echo a > ~/links/a",
+        "test -L ~/links/skills",
+        "cat ~/links/skills/key",
+        "cat ~/private/run/key",
+    ];
+    assert_eq!(fx.can(&project, &commands), [true, true, false, false]);
+
+    // Where a hidden or masked path is a link, the place at its end is hidden too.
+    let dots = fx.repository("~/Projects/dotfiles");
+    fx.write(dots.join("foo/login"), &secret);
+    fx.write(dots.join("foo/state/login"), &secret);
+    fx.link(dots.join("foo/login"), "~/.foo/login");
+    fx.link(dots.join("foo/state"), "~/.foo/state");
+    for (list, place) in [
+        ("hidden = [\"~/.foo/login\"]", "login"),
+        (
+            "masked = [{ path = \"~/.foo/state\", keep = [] }]",
+            "state/login",
+        ),
+    ] {
+        fx.config(&format!("[jail]\n{list}\n"));
+        let commands = [
+            "cat ~/Projects/dotfiles/README.md".to_owned(),
+            format!("grep planted- ~/Projects/dotfiles/foo/{place}"),
+            format!("grep planted- ~/.foo/{place}"),
+        ];
+        let can = fx.can(&project, &commands.each_ref().map(String::as_str));
+        assert_eq!(can, [true, false, false], "{list}");
+    }
 }
 
 /// VERIFIES jail:variables-can-name-folders
@@ -462,6 +598,41 @@ fn masked_folder_keeps_named_parts() {
         !fx.exists("~/.demo/other"),
         "the masked folder is not private"
     );
+
+    // The same holds in each kind of parent, also while the host changes the
+    // folder during the session.
+    for (list, parent) in [
+        ("", "~"),
+        ("writable = [\"~/writable\"]\n", "~/writable"),
+        ("read_only = [\"~/read_only\"]\n", "~/read_only"),
+    ] {
+        fx.write(format!("{parent}/now/login.json"), &fx.secret("login"));
+        fx.write(format!("{parent}/now/history/old"), "old\n");
+        let later = fx.path(format!("{parent}/later"));
+        fx.config(&format!(
+            "[jail]\n{list}masked = [{{ path = \"{parent}/now\", keep = [\"history\"] }}, {{ path = \"{parent}/later\", keep = [] }}]\n"
+        ));
+        let mut session = fx.session(&project);
+        // The parent is visible, so the program made the missing folder on the
+        // host. In the home folder, which is private, it can also leave it out.
+        if parent == "~" && !later.exists() {
+            assert!(!session.can("ls ~/later"));
+        } else {
+            let mode = fs::metadata(&later).expect("the folder is on the host");
+            assert_eq!(mode.permissions().mode() & 0o777, 0o700, "{parent}");
+            fs::write(later.join("login.json"), fx.secret("login")).expect("a file");
+        }
+        fx.write(format!("{parent}/now/new.json"), &fx.secret("login"));
+        fx.follow(&project, &mut session);
+        let show = format!(
+            "ls -A {parent}/now; cat {parent}/now/history/old; ls -A {parent}/later 2>/dev/null; true"
+        );
+        let shown = (0, "history\nold\n".to_owned());
+        assert_eq!(session.run(&show), shown, "{parent}");
+        if parent != "~" {
+            assert!(session.can(&format!("test -d {parent}/later")), "{parent}");
+        }
+    }
 }
 
 /// VERIFIES jail:host-sockets-are-closed

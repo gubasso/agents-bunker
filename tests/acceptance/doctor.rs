@@ -511,6 +511,18 @@ fn jail_shows_no_secret() {
         );
     }
     is(&jail(), "no-credentials", "pass", &[]);
+
+    // A session file is no file of the host, so its path can be in the list.
+    fx.catalog(
+        "tools/client",
+        "description = \"A tool\"\nkind = \"tool\"\nsession_files = [{ path = \"~/.client\", content = \"shown\\n\" }]\n",
+    );
+    fx.config(&format!(
+        "agents = [\"opencode\"]\ntools = [\"client\"]\n{BIN}[doctor]\ncredential_paths = [\"~/.client\", \"~/.config/opencode/service.json\"]\n"
+    ));
+    fx.setup();
+    assert_eq!(fx.can(&project, &["grep -q shown ~/.client"]), [true]);
+    is(&jail(), "no-credentials", "pass", &[]);
 }
 
 /// VERIFIES doctor:desktop-refuses-the-jail

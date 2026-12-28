@@ -166,6 +166,8 @@ fn project_files_change_nothing() {
 /// VERIFIES config:configuration-is-read-only-in-the-jail
 #[test]
 fn configuration_is_read_only_in_the_jail() {
+    folder_of_the_configuration_stays();
+
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/dots");
     let server = demo_server();
@@ -221,6 +223,39 @@ fn configuration_is_read_only_in_the_jail() {
     };
     push().is(403).says(&["services.demo.allow.push"]);
     assert_eq!(note(demo.port, "acme/foo"), 200);
+}
+
+/// A command cannot rename the folder of the file behind the link.
+fn folder_of_the_configuration_stays() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/dots");
+    let open = fx.mkdir("~/open");
+    let closed = fx.mkdir("~/closed");
+    fx.config("[jail]\nwritable = [\"~/open\"]\n");
+    let text = fx.read(FILE);
+    let target = fx.write(project.join("conf/config.toml"), &text);
+    fx.link(&target, FILE);
+
+    let mut session = fx.session(&project);
+    fx.stays_in_place(&mut session, project.join("conf"));
+    let new = text.replace("~/open", "~/closed");
+    let write = format!("mkdir -p conf && echo '{new}' > conf/config.toml");
+    assert!(!session.can(&write), "a write of a new file passed");
+    drop(session);
+    assert_eq!(fx.read(&target), text);
+
+    let commands = ["echo a > ~/open/a", "echo a > ~/closed/a"];
+    assert_eq!(fx.can(&project, &commands), [true, false]);
+    assert!(open.join("a").exists() && !closed.join("a").exists());
+
+    // A second link on the way stops the start.
+    let real = fx.write(project.join("real.toml"), &text);
+    fx.link(&real, &target);
+    fx.jail(&project, "echo ran > ran")
+        .go()
+        .exits(78)
+        .stderr_says(&["dots/conf/config.toml"]);
+    assert!(!project.join("ran").exists(), "the command ran");
 }
 
 /// VERIFIES config:most-specific-level-wins

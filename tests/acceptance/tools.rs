@@ -154,6 +154,25 @@ fn tools_are_proposed_from_the_projects() {
     assert_eq!(fx.home_state(), before);
 }
 
+/// The files of a project that can hold a remote, each with its text.
+fn remotes(fx: &Fixture, project: &std::path::Path) -> Vec<(&'static str, Option<String>)> {
+    [".git/config", ".dvc/config", ".dvc/config.local"]
+        .into_iter()
+        .map(|file| {
+            let path = project.join(file);
+            (file, fx.exists(&path).then(|| fx.read(&path)))
+        })
+        .collect()
+}
+
+/// Runs a session with no command of the user about a remote, which changes none.
+#[track_caller]
+fn session_keeps_remotes(fx: &Fixture, project: &std::path::Path) {
+    let before = remotes(fx, project);
+    fx.jail(project, "echo ran").go().exits(0).says(&["ran\n"]);
+    assert_eq!(remotes(fx, project), before, "{}", project.display());
+}
+
 /// VERIFIES tools:large-files-tool-is-per-project
 #[test]
 fn large_files_tool_is_per_project() {
@@ -175,12 +194,18 @@ fn large_files_tool_is_per_project() {
     fx.setup();
     {
         let _gateway = fx.gateway(&[storage.port]);
+        // The user has no remote yet, and the program adds none.
+        session_keeps_remotes(&fx, &photos);
+        session_keeps_remotes(&fx, &model);
         annex_remote(&fx, &photos, storage.port);
     }
     configure("");
     let _gateway = fx.gateway(&[storage.port]);
     let url = format!("127.0.0.1:{}", storage.port);
 
+    session_keeps_remotes(&fx, &photos);
+    let remote_names = || fx.git(&photos, &["remote", "-v"]);
+    let before = remote_names();
     fx.jail(
         &photos,
         "set -e; head -c 50000 /dev/urandom > big; git annex add --quiet big; git commit --quiet -m big
@@ -190,10 +215,17 @@ fn large_files_tool_is_per_project() {
     .exits(0);
     let of_photos = storage.files();
     assert!(of_photos > 0, "git-annex stored nothing");
+    assert_eq!(remote_names(), before);
+    session_keeps_remotes(&fx, &photos);
+
+    fx.jail(&model, "dvc init --quiet").go().exits(0);
+    assert!(fx.exists(model.join(".dvc/config")));
+    session_keeps_remotes(&fx, &model);
+    let remotes_before = fx.git(&model, &["remote", "-v"]);
     fx.jail(
         &model,
         &format!(
-            "set -e; dvc init --quiet; head -c 50000 /dev/urandom > big; dvc add --quiet big
+            "set -e; head -c 50000 /dev/urandom > big; dvc add --quiet big
              dvc remote add --quiet --default st webdav://{url}/
              dvc remote modify --quiet st user agents-bunker
              dvc remote modify --quiet st password agents-bunker
@@ -203,6 +235,23 @@ fn large_files_tool_is_per_project() {
     .go()
     .exits(0);
     assert!(storage.files() > of_photos, "DVC stored nothing");
+    // The remote is the one of the user, with nothing of the program.
+    let config = fx.read(model.join(".dvc/config"));
+    let added: Vec<&str> = config.lines().map(str::trim).collect();
+    let url_line = format!("url = webdav://{url}/");
+    assert_eq!(
+        added,
+        [
+            "[core]",
+            "remote = st",
+            "['remote \"st\"']",
+            &url_line,
+            "user = agents-bunker",
+            "password = agents-bunker",
+        ]
+    );
+    assert_eq!(fx.git(&model, &["remote", "-v"]), remotes_before);
+    session_keeps_remotes(&fx, &model);
 
     let (annex, dvc) = (variables(&fx, "git-annex"), variables(&fx, "dvc"));
     let own = |own: &[String], other: &[String], folder: &std::path::Path| {

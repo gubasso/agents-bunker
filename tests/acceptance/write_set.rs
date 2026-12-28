@@ -1,6 +1,7 @@
 //! The tests of `SPEC-write-set.md`.
 
 use std::fs;
+use std::path::Path;
 
 use crate::support::Fixture;
 use crate::support::fixture::{RAN, RUNS};
@@ -27,25 +28,40 @@ fn projects_are_read_only() {
 fn session_writes_its_repository() {
     let fx = Fixture::new();
     let foo = fx.repository("~/Projects/foo");
-    let fix = fx.path("~/Projects/foo@fix");
     fx.git(&foo, &["worktree", "add", "-q", "-b", "fix", "../foo@fix"]);
-    // A worktree in another folder of the projects belongs to the set too.
+    // A worktree in another folder of the projects belongs to the set too, and
+    // so does one that git links with relative paths.
     fx.mkdir("~/Projects/trees");
-    fx.git(
-        &foo,
-        &["worktree", "add", "-q", "-b", "far", "../trees/far"],
-    );
+    let add = ["worktree", "add", "-q", "-b"];
+    fx.git(&foo, &[&add[..], &["far", "../trees/far"]].concat());
+    let relative = ["near", "--relative-paths", "../foo@near"];
+    fx.git(&foo, &[&add[..], &relative].concat());
 
-    let commands = [
-        "echo change > change && git add change && git commit -q -m 'a change'",
-        "echo change > ../foo/change",
-        "echo change > ../trees/far/change",
-    ];
-    assert_eq!(fx.can(&fix, &commands), [true, true, true]);
-    assert_eq!(
-        fx.git(&foo, &["log", "-1", "--format=%s", "fix"]),
-        "a change"
-    );
+    for (start, branch) in [
+        ("~/Projects/foo@fix", "fix"),
+        ("~/Projects/foo@near", "near"),
+    ] {
+        let commands = [
+            "echo change > change && git add change && git commit -q -m 'a change'",
+            "echo change > ../foo/change",
+            "echo change > ../trees/far/change",
+            "echo change > ../foo@near/more",
+        ];
+        assert_eq!(fx.can(fx.path(start), &commands), [true; 4], "{start}");
+        let last = fx.git(&foo, &["log", "-1", "--format=%s", branch]);
+        assert_eq!(last, "a change", "{start}");
+    }
+
+    // The git folder of a submodule is in the outer repository.
+    let outer = fx.repository("~/Projects/outer");
+    let source = foo.display().to_string();
+    let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+    fx.git(&outer, &[&add[..], &[&source, "inner"]].concat());
+    let inner = outer.join("inner");
+    let commit = "git commit -q --allow-empty -m 'in the submodule'";
+    assert_eq!(fx.can(&inner, &[commit]), [true]);
+    let last = fx.git(&inner, &["log", "-1", "--format=%s"]);
+    assert_eq!(last, "in the submodule");
 
     // A start in a folder of the repository opens the whole repository.
     let deep = fx.mkdir(foo.join("src/deep"));
@@ -53,6 +69,148 @@ fn session_writes_its_repository() {
         fx.can(&deep, &["echo a > a", "echo a > ../../a"]),
         [true, true]
     );
+
+    // A place in the checkout of the start folder counts with no name back.
+    let bare = fx.mkdir("~/Projects/h");
+    fx.git(&bare, &["clone", "-q", "--bare", &source, ".bare"]);
+    fx.write(bare.join(".git"), "gitdir: ./.bare\n");
+    fx.git(&bare, &["worktree", "add", "-q", "-b", "inner", "main"]);
+    for (start, text) in [(&bare, "from above"), (&bare.join("main"), "from inside")] {
+        let commit = format!("cd ~/Projects/h/main && git commit -q --allow-empty -m '{text}'");
+        assert_eq!(fx.can(start, &[&commit]), [true], "{text}");
+        assert_eq!(fx.git(&bare, &["log", "-1", "--format=%s", "inner"]), text);
+    }
+
+    linked_projects_folder_is_normal(&fx);
+    changed_names_open_no_neighbor(&fx, &foo);
+}
+
+/// A projects folder can be a link, or have a link above it.
+fn linked_projects_folder_is_normal(fx: &Fixture) {
+    for (projects, link, disk) in [
+        ("~/code", "~/code", "~/disk-1"),
+        ("~/more/code", "~/more", "~/disk-2"),
+    ] {
+        fx.config(&format!("[jail]\nprojects = [\"{projects}\"]\n"));
+        let foo = fx.repository(&format!("{projects}/foo"));
+        // This entry keeps the path from before the folder became a link.
+        fx.git(&foo, &["worktree", "add", "-q", "-b", "old", "../foo@old"]);
+        fs::rename(fx.path(link), fx.path(disk)).expect("a moved folder");
+        fx.link(fx.path(disk), link);
+        fx.git(&foo, &["worktree", "add", "-q", "-b", "new", "../foo@new"]);
+        for start in ["foo@old", "foo@new", "foo"] {
+            let commands = [
+                "git commit -q --allow-empty -m 'a change'",
+                "echo a > ../foo/a",
+                "echo a > ../foo@old/a",
+                "echo a > ../foo@new/a",
+            ];
+            let can = fx.can(fx.path(projects).join(start), &commands);
+            assert_eq!(can, [true; 4], "{projects}/{start}");
+        }
+    }
+    fx.config("");
+}
+
+/// Adds a worktree entry to a git folder by hand, as an agent can.
+fn add_entry(fx: &Fixture, repository: &Path, name: &str, common: &str, git_file: &Path) {
+    let entry = repository.join(".git/worktrees").join(name);
+    fx.write(entry.join("HEAD"), "ref: refs/heads/new\n");
+    fx.write(entry.join("commondir"), &format!("{common}\n"));
+    fx.write(entry.join("gitdir"), &format!("{}\n", git_file.display()));
+}
+
+/// A changed file that leads to a neighbor opens nothing there.
+fn changed_names_open_no_neighbor(fx: &Fixture, foo: &Path) {
+    let bar = fx.repository("~/Projects/bar");
+    let bar_git = bar.join(".git");
+    let bar_name = bar_git.to_str().expect("a path of text");
+    let starts_closed = |start: &Path, says: bool| {
+        let commands = [
+            "echo a > a",
+            "echo a > ~/Projects/bar/a",
+            "echo a > ~/Projects/bar/.git/a",
+        ];
+        let can = fx.can(start, &commands);
+        assert_eq!(can, [true, false, false], "{}", start.display());
+        if says {
+            let name = start.file_name().expect("a name").display();
+            let file = format!("Projects/{name}/.git");
+            fx.jail(start, "true")
+                .go()
+                .exits(0)
+                .stderr_says(&[&file, "Projects/bar/.git"]);
+        }
+    };
+
+    // The `.git` file names the neighbor, or a worktree entry in it.
+    fx.git(&bar, &["worktree", "add", "-q", "-b", "side", "../side"]);
+    let fix = fx.path("~/Projects/foo@fix");
+    for place in [bar_git.clone(), bar_git.join("worktrees/side")] {
+        assert!(place.is_dir(), "no {}", place.display());
+        fx.write(fix.join(".git"), &format!("gitdir: {}\n", place.display()));
+        starts_closed(&fix, true);
+    }
+
+    // A pattern can still open the place.
+    fx.config("[jail]\nwrite_projects = [\"~/Projects/bar\"]\n");
+    let commands = [
+        "echo a > ~/Projects/bar/a",
+        "echo a > ~/Projects/bar/.git/a",
+    ];
+    assert_eq!(fx.can(&fix, &commands), [true, true]);
+    fx.config("");
+
+    // A worktree entry names the neighbor.
+    add_entry(fx, foo, "new", "../..", &bar_git);
+    starts_closed(foo, false);
+
+    // The `.git` is a link to the neighbor.
+    let link = fx.repository("~/Projects/link");
+    fs::remove_dir_all(link.join(".git")).expect("no git folder");
+    fx.link(&bar_git, link.join(".git"));
+    starts_closed(&link, true);
+
+    // A `commondir` names it, in the git folder or in a worktree entry.
+    let common = fx.repository("~/Projects/common");
+    fx.write(common.join(".git/commondir"), &format!("{bar_name}\n"));
+    starts_closed(&common, false);
+    let entry = fx.repository("~/Projects/entry");
+    fx.git(&entry, &["worktree", "add", "-q", "-b", "two", "../two"]);
+    let two = fx.path("~/Projects/two");
+    add_entry(fx, &entry, "two", bar_name, &two.join(".git"));
+    starts_closed(&entry, false);
+    starts_closed(&two, false);
+
+    // The `core.worktree` names it.
+    let tree = fx.repository("~/Projects/tree");
+    let bar_path = bar.display().to_string();
+    fx.git(&tree, &["config", "core.worktree", &bar_path]);
+    starts_closed(&tree, false);
+
+    // A stale entry names a place that is now a link to the start folder.
+    let stale = fx.mkdir("~/Projects/stale");
+    let old = fx.path("~/Projects/bar@old");
+    add_entry(fx, &bar, "old", "../..", &old.join(".git"));
+    fx.write(
+        stale.join(".git"),
+        &format!("gitdir: {bar_name}/worktrees/old\n"),
+    );
+    fx.link(&stale, &old);
+    starts_closed(&stale, true);
+
+    // A folder above the main checkout, or a projects folder, is no worktree.
+    fx.config("[jail]\nprojects = [\"~/Projects\", \"~/other\"]\n");
+    let inner = fx.repository("~/Projects/g/foo");
+    fx.repository("~/Projects/g/bar");
+    for (name, folder) in [("g", "~/Projects/g"), ("other", "~/other")] {
+        let git_file = fx.path(folder).join(".git");
+        add_entry(fx, &inner, name, "../..", &git_file);
+        let place = inner.join(".git/worktrees").join(name);
+        fx.write(git_file, &format!("gitdir: {}\n", place.display()));
+    }
+    let commands = ["echo a > a", "echo a > ../bar/a", "echo a > ~/other/a"];
+    assert_eq!(fx.can(&inner, &commands), [true, false, false]);
 }
 
 /// VERIFIES write-set:session-writes-its-folder
@@ -132,6 +290,36 @@ fn patterns_open_more_folders() {
         fx.can(&start, &commands),
         [true, true, true, false, false, false]
     );
+
+    // A pattern matches no link, and finds nothing behind one.
+    fx.mkdir("~/Projects/bar");
+    fx.write("~/private/key", &fx.secret("private"));
+    fx.link(fx.path("~/Projects/bar"), "~/Projects/evil.ws");
+    fx.link(fx.path("~/private"), "~/Projects/a.ws/evil.ws");
+    fx.link(fx.path("~/Projects/deep/er"), "~/Projects/way");
+    for (pattern, closed) in [
+        ("~/Projects/**/*.ws", "~/Projects/bar"),
+        ("~/Projects/*/*.ws", "~/Projects/deep/er/c.ws"),
+        ("~/Projects/evil.ws", "~/Projects/bar"),
+        ("~/Projects/way/c.ws", "~/Projects/deep/er/c.ws"),
+        ("~/Projects/a.ws/evil.ws", "~/private"),
+    ] {
+        fx.config(&format!(
+            "[jail]\nwrite_projects = [\"~/Projects/b.ws\", \"{pattern}\"]\n"
+        ));
+        let write = format!("echo a > {closed}/b");
+        let commands = [
+            "echo a > ~/Projects/b.ws/b",
+            &write,
+            "cat ~/private/key",
+            "echo a > ~/private/b",
+            "cat ~/Projects/a.ws/evil.ws/key",
+            "echo a > ~/Projects/a.ws/evil.ws/b",
+        ];
+        let expected = [true, false, false, false, false, false];
+        assert_eq!(fx.can(&start, &commands), expected, "{pattern}");
+        assert!(!fx.exists("~/private/b"), "{pattern}");
+    }
 }
 
 /// VERIFIES write-set:patterns-expand-once
@@ -220,6 +408,61 @@ fn git_hooks_stay_protected() {
         [false, false, false, false, true, true]
     );
     assert_eq!(fx.git(&start, &["log", "-1", "--format=%s"]), "still works");
+
+    // The normal work of git still passes.
+    let (code, output) = fx.session(&start).run(
+        "set -e; git gc --quiet; git worktree add -q -b one ../one; git worktree move ../one ../two
+         test -e ../two/README.md; git worktree remove ../two; test ! -e ../two",
+    );
+    assert_eq!(code, 0, "{output}");
+
+    // The program creates the folder of the hooks where it is missing.
+    let without = [&start, &other];
+    for repository in without {
+        fs::remove_dir_all(repository.join(".git/hooks")).expect("no hooks");
+    }
+    let commands = [
+        "mkdir -p .git/hooks; echo x > .git/hooks/pre-commit",
+        "mkdir -p ~/Projects/b.ws/.git/hooks; echo x > ~/Projects/b.ws/.git/hooks/pre-commit",
+        "git commit -q --allow-empty -m 'no hooks'",
+    ];
+    assert_eq!(fx.can(&start, &commands), [false, false, true]);
+    for repository in without {
+        assert!(repository.join(".git/hooks").is_dir());
+        assert!(!repository.join(".git/hooks/pre-commit").exists());
+    }
+
+    // The session follows no link at one of these places: it shows nothing of
+    // the target, and creates nothing there.
+    let secret = fx.secret("linked");
+    fx.write("~/private/key", &secret);
+    let config = fx.read(other.join(".git/config"));
+    fx.write(
+        "~/private/config",
+        &format!("{config}[demo]\n\tkey = {secret}\n"),
+    );
+    for (name, path, target, read) in [
+        ("hooks", ".git/hooks", "~/private", "cat .git/hooks/key"),
+        ("missing", ".git/hooks", "~/gone", "test -e .git/hooks"),
+        (
+            "config",
+            ".git/config",
+            "~/private/config",
+            "cat .git/config",
+        ),
+    ] {
+        let linked = fx.repository(&format!("~/Projects/{name}"));
+        let _ = fs::remove_dir_all(linked.join(".git/hooks"));
+        fx.link(fx.path(target), linked.join(path));
+        assert_eq!(
+            fx.can(&linked, &["echo a > a", read]),
+            [true, false],
+            "{name}"
+        );
+        let text = format!("{name}/{path}");
+        fx.jail(&linked, "true").go().exits(0).stderr_says(&[&text]);
+        assert!(!fx.exists("~/gone"), "a new folder at the target");
+    }
 }
 
 /// VERIFIES write-set:protected-files-join-the-guard
@@ -252,6 +495,39 @@ fn protected_files_join_the_guard() {
     let agent = fx.ab(&["run", "--", "demo"]).dir(&foo).go().exits(0);
     assert_eq!(agent.stdout, "closed\n");
     assert_eq!(fx.read(foo.join(".envrc")), "old\n");
+    assert!(!foo.join("absent").exists(), "the project has a new file");
+
+    // The missing file of this list brings no new file and no new folder.
+    fx.config("[jail]\nprotected_project_files = [\".tool/settings.json\"]\n");
+    let bar = fx.repository("~/Projects/bar");
+    let half = fx.repository("~/Projects/half");
+    fx.mkdir(half.join(".tool"));
+    for (project, missing) in [(&bar, ".tool"), (&half, ".tool/settings.json")] {
+        let mut session = fx.session(project);
+        assert!(session.can("true"));
+        assert!(!project.join(missing).exists(), "a new {missing}");
+        drop(session);
+        fx.jail(project, "true").go().exits(0);
+        assert!(!project.join(missing).exists(), "a new {missing}, later");
+    }
+
+    // The session follows no link at a listed file, or at a folder above it.
+    let secret = fx.secret("linked");
+    fx.write("~/private/key", &secret);
+    fx.write("~/private/settings.json", &secret);
+    for (name, link, target) in [
+        ("file", ".tool/settings.json", "~/private/key"),
+        ("folder", ".tool", "~/private"),
+    ] {
+        let linked = fx.repository(&format!("~/Projects/{name}"));
+        fx.link(fx.path(target), linked.join(link));
+        let commands = ["echo a > a", "cat .tool/settings.json"];
+        assert_eq!(fx.can(&linked, &commands), [true, false], "{name}");
+        fx.jail(&linked, "true")
+            .go()
+            .exits(0)
+            .stderr_says(&[&format!("{name}/.tool/settings.json")]);
+    }
 }
 
 /// VERIFIES write-set:envrc-is-writable-by-default
@@ -324,4 +600,64 @@ fn git_folders_stay_inside_the_projects() {
     ];
     let commands = commands.each_ref().map(String::as_str);
     assert_eq!(fx.can(&fix, &commands), [false, false, false, true]);
+
+    names_that_lead_outside_open_nothing();
+}
+
+/// Both sides name each other here, so only the place decides. A name can lead
+/// outside with `..`, with a link on the way, or with a link at the end.
+fn names_that_lead_outside_open_nothing() {
+    let fx = Fixture::new();
+    let foo = fx.repository("~/Projects/foo");
+    let hub = fx.repository("~/hub");
+    let add = |main: &Path, branch: &str, path: &str| {
+        let path = fx.path(path).display().to_string();
+        fx.git(main, &["worktree", "add", "-q", "-b", branch, &path]);
+    };
+    let projects = fx.path("~/Projects").display().to_string();
+    let stays_closed = |start: &str, name: &str, place: &str| {
+        let commands = [
+            "echo a > a".to_owned(),
+            format!("cat {place}/README.md"),
+            format!("echo a > {place}/a"),
+            format!("echo a > {place}/.git/a"),
+        ];
+        let can = fx.can(fx.path(start), &commands.each_ref().map(String::as_str));
+        assert_eq!(can, [true, false, false, false], "{start}: {name}");
+        assert!(!fx.exists(format!("{place}/a")), "{start}: {name}");
+    };
+
+    // The worktree entries of `foo` name folders outside.
+    add(&foo, "private", "~/private");
+    add(&foo, "sub", "~/private/sub");
+    fx.link(fx.path("~/private"), "~/Projects/out");
+    for (entry, name, place) in [
+        ("private", "../private/.git", "~/private"),
+        ("sub", "out/sub/.git", "~/private/sub"),
+        ("private", "out/.git", "~/private"),
+    ] {
+        let file = foo.join(".git/worktrees").join(entry).join("gitdir");
+        assert!(file.is_file(), "no {}", file.display());
+        fx.write(file, &format!("{projects}/{name}\n"));
+        stays_closed("~/Projects/foo", name, place);
+    }
+
+    // The `.git` file of a worktree names a git folder outside.
+    add(&hub, "far", "~/Projects/far");
+    fx.link(&hub, "~/Projects/way");
+    fx.link(hub.join(".git/worktrees/far"), "~/Projects/end");
+    for name in ["../hub/.git/worktrees/far", "way/.git/worktrees/far", "end"] {
+        let text = format!("gitdir: {projects}/{name}\n");
+        fx.write("~/Projects/far/.git", &text);
+        stays_closed("~/Projects/far", name, "~/hub");
+    }
+
+    // The `commondir` of a worktree entry names it.
+    add(&foo, "fix", "~/Projects/foo@fix");
+    let name = "../hub/.git";
+    fx.write(
+        foo.join(".git/worktrees/foo@fix/commondir"),
+        &format!("{projects}/{name}\n"),
+    );
+    stays_closed("~/Projects/foo@fix", name, "~/hub");
 }
