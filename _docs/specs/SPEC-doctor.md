@@ -225,12 +225,12 @@ Verify: `cargo nextest run --test acceptance -E 'test(=doctor::secret_names_in_p
 
 ### `doctor:protocols-file-is-checked` — A missing protocols file is reported
 
-If `/etc/protocols` is missing on the host, then the program MUST warn, name the programs that can fail without it, and name the correction.
+If `/etc/protocols` is missing on the host, then the program MUST warn, say that programs built with Nix can fail to open a network connection without it, and name the correction.
 
 #### Scenario: A host that keeps it in another folder
 
 - GIVEN the host has only `/usr/etc/protocols`
 - WHEN the user runs `agents-bunker doctor host`
-- THEN the check `protocols-file` warns and names a copy to `/etc/protocols` as the correction
+- THEN the check `protocols-file` warns, its text holds the word `Nix`, and it names a copy to `/etc/protocols` as the correction
 
 Verify: `cargo nextest run --test acceptance -E 'test(=doctor::protocols_file_is_checked)'`
