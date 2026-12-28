@@ -29,7 +29,7 @@ The program MUST read each secret from the source that the configuration names, 
 
 A command that asks for input, or that runs longer than 30 seconds, counts as failed.
 
-The gateway cannot see a new output of a command. It runs the command again after the service answers 401, and uses the new output for the next request.
+The gateway cannot see a new output of a command. After the command fails, or after the service answers 401, it runs the command again for the next request.
 
 #### Scenario: A password manager
 
@@ -42,6 +42,12 @@ The gateway cannot see a new output of a command. It runs the command again afte
 - GIVEN the source of a token is a `command`, its output changed, and the service refuses the old token with 401
 - WHEN a client sends two allowed requests, one after the other
 - THEN the answer to the first is 401, and the second passes with the new token
+
+#### Scenario: A locked password manager
+
+- GIVEN the source of a token is a `command` that fails while the password manager is locked, and a first request got 503
+- WHEN the user unlocks the password manager, and the client sends the request again
+- THEN the request passes, and the gateway did not restart
 
 Verify: `cargo nextest run --test acceptance -E 'test(=tokens::secret_has_a_source)'`
 

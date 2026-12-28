@@ -40,7 +40,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=program::agent_holds_no_c
 
 The jail MUST refuse each request of a command that asks the kernel to put input into the terminal of the host, also where the kernel setting `dev.tty.legacy_tiocsti` is `1`.
 
-Where that setting is `0`, the command keeps the terminal in which the session started. When the size of its window changes, the command learns the new size, and the interrupt key of the user reaches it. A plain command can end on that key with no time to save. On a text console, the refusal holds from Linux 6.7. The user documentation states this limit, and what a session loses where the setting is `1`.
+Where that setting is `0`, the command keeps the terminal in which the session started. When the size of its window changes, the command learns the new size, and the interrupt key of the user reaches it. A command that leaves the terminal in its normal mode can end on that key with no time to save, because the 5 seconds of `jail:stop-signal-reaches-the-command` do not cover this key. On a text console, the refusal holds from Linux 6.7. The user documentation states both limits, and what a session loses where the setting is `1`.
 
 #### Scenario: A command types for the user
 
