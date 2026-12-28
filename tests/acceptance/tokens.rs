@@ -1,0 +1,572 @@
+//! The tests of `SPEC-tokens.md`.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::Path;
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::support::Fixture;
+use crate::support::fixture::{Change, Outcome, changes};
+use crate::support::forge::{Forge, carries};
+use crate::support::http::get;
+use crate::support::issuer::{APP, Issuer, moment_after};
+use crate::support::process::{LIMIT, throughout, until};
+use crate::support::service::{DEMO, demo_server, service, token_file};
+use crate::support::terminal::Terminal;
+
+/// The folder of the stored tokens.
+const STORE: &str = "~/.local/state/agents-bunker/tokens";
+
+/// A service of the issuer with the port and the name, which renews its token
+/// by `method`.
+fn renewed(fx: &Fixture, issuer: &Issuer, name: &str, method: &str, every: &str) -> u16 {
+    let more = if method == "rotate" {
+        format!("url = \"{}/rotate\"\n", issuer.server.url)
+    } else {
+        format!(
+            "url = \"{}/exchange\"\nissuer = \"{{settings.app}}\"\n",
+            issuer.server.url
+        )
+    };
+    let body = format!(
+        "[credential.renew]\nmethod = \"{method}\"\nevery = \"{every}\"\ntoken_field = \"token\"\nexpiry_field = \"expires_at\"\n{more}\n{DEMO}"
+    );
+    let head = if method == "rotate" {
+        ""
+    } else {
+        "settings = [\"app\"]"
+    };
+    service(fx, name, &issuer.server.url, head, &body).port
+}
+
+/// The table of a service that signs its requests.
+fn app_table(name: &str, port: u16, key: &str) -> String {
+    format!(
+        "[services.{name}]\nport = {port}\nsigning_key = {{ file = \"{key}\" }}\nsettings.app = \"{APP}\"\n"
+    )
+}
+
+fn rotate_table(name: &str, port: u16) -> String {
+    format!("[services.{name}]\nport = {port}\nrotate = true\n")
+}
+
+fn set_token(fx: &Fixture, more: &[&str], token: &str) -> Outcome {
+    let args = [&["setup", "token", "demo"], more].concat();
+    fx.ab(&args).stdin(&format!("{token}\n")).go()
+}
+
+/// Waits until a request passes with another token than `old`, because the first
+/// renewal can end after the gateway listens.
+fn wait_for_new_token(issuer: &Issuer, port: u16, old: &str) {
+    until(LIMIT, "a new token is in use", || {
+        let passed = get(port, "/api/a").status == 200;
+        let seen = issuer.server.seen();
+        let last = seen.iter().rfind(|seen| seen.method == "GET")?;
+        (passed && !carries(last, old)).then_some(())
+    });
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::metadata(path)
+        .expect("the path exists")
+        .permissions()
+        .mode()
+        & 0o777
+}
+
+/// The checks of `doctor tokens`.
+fn checks(fx: &Fixture) -> Vec<Value> {
+    let report = fx.ab(&["doctor", "tokens", "--json"]).go().json();
+    report["checks"].as_array().expect("the checks").clone()
+}
+
+/// VERIFIES tokens:secret-has-a-source
+#[test]
+fn secret_has_a_source() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = service(&fx, "demo", &server.url, "", DEMO);
+    let file = fx.path("secrets/demo");
+    let show = format!("cat {}", file.display());
+    // The first line is the secret.
+    fx.write(&file, &format!("{}\nnot the token\n", demo.token));
+    let source = |source: &str| {
+        fx.config(&format!(
+            "[services.demo]\nport = {}\ntoken = {{ {source} }}\n",
+            demo.port
+        ));
+        fx.gateway(&[demo.port])
+    };
+
+    for text in [
+        format!("file = \"{}\"", file.display()),
+        format!("command = \"{show}\""),
+        format!("command = \"printf %s \\\"$({show} | head -n 1)\\\"\""),
+    ] {
+        let _gateway = source(&text);
+        server.forget();
+        get(demo.port, "/api/a").is(200);
+        let seen = server.seen();
+        assert_eq!(
+            seen[0].header("authorization"),
+            format!("Bearer {}", demo.token),
+            "{text}"
+        );
+    }
+
+    server.forget();
+    for text in [
+        format!("command = \"read -r answer && {show}\""),
+        format!("command = \"{show}; exit 1\""),
+        // Longer than 30 seconds.
+        format!("command = \"sleep 36; {show}\""),
+    ] {
+        let _gateway = source(&text);
+        get(demo.port, "/api/a").is(503);
+        assert_eq!(server.lines(), [""; 0], "{text}");
+    }
+}
+
+/// VERIFIES tokens:secret-file-is-hidden-in-the-jail
+#[test]
+fn secret_file_is_hidden_in_the_jail() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let server = demo_server();
+    let tables = ["one", "two"].map(|name| {
+        let port = service(&fx, name, &server.url, "", DEMO).port;
+        format!("[services.{name}]\nport = {port}\ntoken = {{ file = \"~/secrets/{name}\" }}\n")
+    });
+    fx.write("~/secrets/one", &format!("{}\n", fx.secret("one")));
+    fx.write("~/secrets/real", &format!("{}\n", fx.secret("two")));
+    fx.link("real", "~/secrets/two");
+    fx.write("~/secrets/key", &format!("{}\n", fx.secret("key")));
+    fx.write("~/secrets/open", "open\n");
+    let third = "[services.three]\ntemplate = \"git\"\nurl = \"ssh://git@git.example\"\nkey = \"~/secrets/key\"\n";
+    fx.config(&format!(
+        "[jail]\nread_only = [\"~/secrets\"]\n{}{third}",
+        tables.concat()
+    ));
+
+    let outcome = fx
+        .jail(
+            &project,
+            "cd ~/secrets; for name in one two real key open; do echo \"$name\"; grep -E 'plante[d]|open' $name; done; true",
+        )
+        .go()
+        .exits(0);
+
+    assert_eq!(outcome.stdout, "one\ntwo\nreal\nkey\nopen\nopen\n");
+    assert_eq!(
+        fx.can(
+            &project,
+            &["grep -q . ~/secrets/one", "grep -q . ~/secrets/open"]
+        ),
+        [false, true]
+    );
+}
+
+/// VERIFIES tokens:service-with-no-token-says-so
+#[test]
+fn service_with_no_token_says_so() {
+    let fx = Fixture::new();
+    let gitlab = Forge::gitlab(&fx);
+    let clone = gitlab.clone(
+        &fx,
+        "acme/foo",
+        "https://gitlab.com/acme/foo.git",
+        "~/Projects/foo",
+    );
+    let server = demo_server();
+    let demo = service(&fx, "demo", &server.url, "", DEMO);
+    fx.write("secrets/demo", "");
+    fx.config(&format!(
+        "{}{}",
+        rotate_table("gitlab", gitlab.port),
+        demo.table
+    ));
+    let _gateway = fx.gateway(&[gitlab.port, demo.port]);
+
+    get(gitlab.port, "/api/v4/projects/acme%2Ffoo/issues")
+        .is(503)
+        .says(&["gitlab", "no token yet", "agents-bunker setup token gitlab"]);
+    let list = fx.jail(&clone, "glab issue list").go();
+    assert_ne!(list.code, 0, "{list:#?}");
+    get(demo.port, "/api/a")
+        .is(503)
+        .says(&["demo", "no token yet"]);
+
+    assert_eq!(gitlab.web.lines(), [""; 0]);
+    assert_eq!(server.lines(), [""; 0]);
+}
+
+/// VERIFIES tokens:plain-token-is-used-as-it-is
+#[test]
+fn plain_token_is_used_as_it_is() {
+    let fx = Fixture::new();
+    let issuer = Issuer::start(&fx, Duration::from_mins(10));
+    let port = renewed(&fx, &issuer, "demo", "rotate", "1m");
+    let (token, source) = token_file(&fx, "demo");
+    issuer.accept(&token);
+    let state = || {
+        let about = fs::metadata(fx.path("secrets/demo")).expect("the file");
+        (about.ino(), about.mtime_nsec(), fx.read("secrets/demo"))
+    };
+    let before = state();
+    fx.config(&format!(
+        "[services.demo]\nport = {port}\ntoken = {source}\n"
+    ));
+
+    // A renewal runs at each start of the gateway, where the user wants one.
+    for _ in 0..2 {
+        let _gateway = fx.gateway(&[port]);
+        throughout(Duration::from_secs(1), "the token is in use", || {
+            get(port, "/api/a").status == 200
+        });
+    }
+
+    assert_eq!(issuer.requests(), 0);
+    assert!(
+        issuer
+            .server
+            .seen()
+            .iter()
+            .all(|seen| carries(seen, &token))
+    );
+    assert_eq!(state(), before);
+    assert!(!fx.exists(format!("{STORE}/demo")));
+}
+
+/// VERIFIES tokens:first-token-is-set-once
+#[test]
+fn first_token_is_set_once() {
+    let fx = Fixture::new();
+    let issuer = Issuer::start(&fx, Duration::from_mins(10));
+    let port = renewed(&fx, &issuer, "demo", "rotate", "7d");
+    fx.config(&rotate_table("demo", port));
+    let tokens = [1, 2, 3].map(|_| fx.secret("first"));
+    for token in &tokens {
+        issuer.accept(token);
+    }
+    // The first request of the gateway carries the stored token.
+    let stored = |token: &str| {
+        issuer.server.forget();
+        let _gateway = fx.gateway(&[port]);
+        get(port, "/api/a").is(200);
+        let seen = issuer.server.seen();
+        assert!(carries(&seen[0], token), "another token is in use");
+    };
+
+    set_token(&fx, &[], &tokens[0]).exits(0);
+    let file = fx.read(format!("{STORE}/demo"));
+    set_token(&fx, &[], &tokens[1])
+        .exits(77)
+        .stderr_says(&["--replace"]);
+    assert_eq!(fx.read(format!("{STORE}/demo")), file);
+    stored(&tokens[0]);
+    let outcome = set_token(&fx, &["--replace", "--json"], &tokens[1]).exits(0);
+    let made = changes(&outcome.json());
+    let token = |change: &Change| change.kind == "token" && change.done;
+    assert!(made.iter().any(token), "{outcome:#?}");
+    stored(&tokens[1]);
+
+    // The end of the test searches the output of the terminal for the token.
+    let mut terminal = Terminal::start(&fx, &["setup", "token", "demo", "--replace"]);
+    terminal.wait_for_no_echo();
+    terminal.type_line(&tokens[2]);
+    let (code, text) = terminal.end();
+    assert_eq!(code, 0, "{text}");
+    stored(&tokens[2]);
+}
+
+/// VERIFIES tokens:token-writes-are-atomic
+#[test]
+fn token_writes_are_atomic() {
+    let fx = Fixture::new();
+    let issuer = Issuer::start(&fx, Duration::from_mins(10));
+    let port = renewed(&fx, &issuer, "demo", "rotate", "7d");
+    fx.config(&rotate_table("demo", port));
+    let tokens = [1, 2, 3].map(|_| fx.secret("first"));
+    let file = fx.path(format!("{STORE}/demo"));
+    let store = |script: &str, token: &str| {
+        fx.start(&["sh", "-c", script])
+            .stdin(&format!("{token}\n"))
+            .go()
+    };
+
+    // The modes do not depend on the caller.
+    store("umask 0; \"$AB\" setup token demo", &tokens[0]).exits(0);
+    assert_eq!((mode(&file), mode(file.parent().unwrap())), (0o600, 0o700));
+    let inode = |path: &Path| fs::metadata(path).expect("the file").ino();
+    let first = inode(&file);
+    // An open file shows a write in place.
+    let mut open = fs::File::open(&file).expect("the file");
+    let before = fs::read(&file).expect("the file");
+    store("umask 0; \"$AB\" setup token demo --replace", &tokens[1]).exits(0);
+    let mut old = Vec::new();
+    std::io::Read::read_to_end(&mut open, &mut old).expect("the old file");
+    assert_eq!(old, before);
+    assert_ne!(inode(&file), first);
+    assert_eq!(mode(&file), 0o600);
+
+    // No file can grow, as on a full disk.
+    let kept = fs::read(&file).expect("the file");
+    let full = "ulimit -f 0; trap '' XFSZ; \"$AB\" setup token demo --replace";
+    let outcome = store(full, &tokens[2]);
+    assert!(
+        ![0, 64, 126, 127].contains(&outcome.code) && !outcome.stderr.is_empty(),
+        "the write did not fail: {outcome:#?}"
+    );
+    assert_eq!(fs::read(&file).expect("the file"), kept);
+    issuer.accept(&tokens[1]);
+    let _gateway = fx.gateway(&[port]);
+    get(port, "/api/a").is(200);
+    assert!(carries(&issuer.server.seen()[0], &tokens[1]));
+}
+
+/// VERIFIES tokens:credential-is-in-no-process-list
+#[test]
+fn credential_is_in_no_process_list() {
+    let fx = Fixture::new();
+    let issuer = Issuer::start(&fx, Duration::from_mins(10));
+    let app = renewed(&fx, &issuer, "app", "signed-exchange", "45m");
+    let demo = renewed(&fx, &issuer, "demo", "rotate", "7d");
+    let plain = renewed(&fx, &issuer, "plain", "rotate", "7d");
+    let key = issuer.app_key(&fx);
+    let (token, source) = token_file(&fx, "plain");
+    issuer.accept(&token);
+    fx.config(&format!(
+        "{}{}[services.plain]\nport = {plain}\ntoken = {source}\n",
+        app_table("app", app, &key),
+        rotate_table("demo", demo)
+    ));
+
+    // Another process lists the processes for the whole time of the test: those
+    // of the program, and each process that one of them started, because it can
+    // start with a cleared environment.
+    let stop = Arc::new(AtomicBool::new(false));
+    let watch = {
+        let (stop, mark) = (
+            Arc::clone(&stop),
+            format!("AB_FIXTURE={}", fx.root.display()),
+        );
+        thread::spawn(move || {
+            let mut lists = BTreeSet::new();
+            let mut ours = BTreeSet::new();
+            while !stop.load(Ordering::Relaxed) {
+                for entry in fs::read_dir("/proc").expect("/proc").flatten() {
+                    let read = |name: &str| {
+                        let bytes = fs::read(entry.path().join(name)).unwrap_or_default();
+                        String::from_utf8_lossy(&bytes).replace('\0', "\n")
+                    };
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if !name.starts_with(|sign: char| sign.is_ascii_digit()) {
+                        continue;
+                    }
+                    let environment = read("environ");
+                    let status = read("status");
+                    let parent = status
+                        .lines()
+                        .find_map(|line| line.strip_prefix("PPid:"))
+                        .unwrap_or_default()
+                        .trim();
+                    if environment.contains(&mark) || ours.contains(parent) || ours.contains(&name)
+                    {
+                        ours.insert(name);
+                        lists.insert(format!("{}{environment}", read("cmdline")));
+                    }
+                }
+            }
+            lists.into_iter().collect::<Vec<_>>().join("\n")
+        })
+    };
+    let first = fx.secret("first");
+    issuer.accept(&first);
+    set_token(&fx, &[], &first).exits(0);
+    {
+        let _gateway = fx.gateway(&[app, demo, plain]);
+        wait_for_new_token(&issuer, app, &first);
+        wait_for_new_token(&issuer, demo, &first);
+        get(plain, "/api/a").is(200);
+    }
+    assert_eq!(issuer.requests(), 2);
+    stop.store(true, Ordering::Relaxed);
+    let lists = watch.join().expect("the lists");
+
+    // The program printed nothing here, and the guard reads each output.
+    assert!(lists.contains("gateway\n"), "no list shows the gateway");
+    let lists = fx.write("lists", &lists);
+    fx.start(&["cat", lists.to_str().unwrap()]).go().exits(0);
+}
+
+/// VERIFIES tokens:token-state-is-visible
+#[test]
+fn token_state_is_visible() {
+    let fx = Fixture::new();
+    let issuer = Issuer::start(&fx, Duration::from_hours(1));
+    let app = renewed(&fx, &issuer, "signed", "signed-exchange", "45m");
+    let demo = renewed(&fx, &issuer, "demo", "rotate", "7d");
+    let plain = renewed(&fx, &issuer, "plain", "rotate", "7d");
+    let key = issuer.app_key(&fx);
+    let (token, source) = token_file(&fx, "plain");
+    issuer.accept(&token);
+    let day = |days: u32| {
+        let ago = format!("-{days} days");
+        let output = Command::new("date")
+            .args(["-d", &ago, "+%Y-%m-%d"])
+            .output();
+        String::from_utf8(output.expect("date starts").stdout).expect("a day")
+    };
+    let configure = |days: u32| {
+        fx.config(&format!(
+            "{}key_created = {}\n{}[services.plain]\nport = {plain}\ntoken = {source}\n",
+            app_table("signed", app, &key),
+            day(days).trim(),
+            rotate_table("demo", demo)
+        ));
+    };
+    configure(400);
+    let first = fx.secret("first");
+    issuer.accept(&first);
+    set_token(&fx, &[], &first).exits(0);
+    let before = moment_after(Duration::from_hours(1));
+    let _gateway = fx.gateway(&[app, demo, plain]);
+    wait_for_new_token(&issuer, app, &first);
+    wait_for_new_token(&issuer, demo, &first);
+    let after = moment_after(Duration::from_hours(1));
+
+    let text = fx.ab(&["doctor", "tokens"]).go().exits(0).stdout;
+    let has = |words: &[&str]| {
+        assert!(
+            text.lines()
+                .any(|line| words.iter().all(|word| line.contains(word))),
+            "no line says {words:?}: {text}"
+        );
+    };
+    has(&["signed", &key]);
+    let words = |line: &str| {
+        line.split(|letter: char| !letter.is_ascii_alphanumeric())
+            .any(|word| word == "app")
+    };
+    assert!(
+        text.lines()
+            .any(|line| line.contains("signed") && words(line)),
+        "no line names the kind: {text}"
+    );
+    has(&["plain", fx.path("secrets/plain").to_str().unwrap()]);
+    // The two moments can be on two days.
+    for name in ["signed", "demo"] {
+        assert!(
+            text.lines().any(|line| line.contains(name)
+                && (line.contains(&before[..10]) || line.contains(&after[..10]))),
+            "no expiry date of {name}: {text}"
+        );
+    }
+
+    let expiry = || {
+        let checks = checks(&fx);
+        let check = checks.iter().find(|check| check["id"] == "token-expiry");
+        let check = check.expect("the check runs");
+        (check["status"].clone(), check["message"].to_string())
+    };
+    let (status, message) = expiry();
+    assert_eq!(status, "warn", "{message}");
+    assert!(message.contains("signed"), "{message}");
+    configure(300);
+    assert_eq!(expiry().0, "pass");
+}
+
+/// VERIFIES tokens:short-lived-token-is-renewed
+#[test]
+fn short_lived_token_is_renewed() {
+    let fx = Fixture::new();
+    // A token ends soon after the time of its renewal.
+    let issuer = Issuer::start(&fx, Duration::from_secs(66));
+    let app = renewed(&fx, &issuer, "app", "signed-exchange", "1m");
+    let demo = renewed(&fx, &issuer, "demo", "rotate", "1m");
+    let key = issuer.app_key(&fx);
+    fx.config(&format!(
+        "{}{}",
+        app_table("app", app, &key),
+        rotate_table("demo", demo)
+    ));
+    let first = fx.secret("first");
+    issuer.accept(&first);
+    set_token(&fx, &[], &first).exits(0);
+
+    {
+        let _gateway = fx.gateway(&[app, demo]);
+        wait_for_new_token(&issuer, app, &first);
+        throughout(Duration::from_secs(72), "each request passes", || {
+            [app, demo]
+                .iter()
+                .all(|&port| get(port, "/api/a").status == 200)
+        });
+        // One renewal at the start, and one after a minute.
+        assert_eq!(issuer.requests(), 4);
+    }
+
+    // The next start renews both, and no request waits for a minute.
+    let _gateway = fx.gateway(&[app, demo]);
+    until(LIMIT, "each token is new", || {
+        (issuer.requests() == 6).then_some(())
+    });
+    get(app, "/api/a").is(200);
+    get(demo, "/api/a").is(200);
+}
+
+/// VERIFIES tokens:failed-renewal-keeps-the-token
+#[test]
+fn failed_renewal_keeps_the_token() {
+    let fx = Fixture::new();
+    let lifetime = Duration::from_secs(45);
+    let issuer = Issuer::start(&fx, lifetime);
+    let port = renewed(&fx, &issuer, "demo", "rotate", "1m");
+    fx.config(&rotate_table("demo", port));
+    let first = fx.secret("first");
+    issuer.accept(&first);
+    set_token(&fx, &[], &first).exits(0);
+    let stored = || fx.read(format!("{STORE}/demo"));
+    let before = stored();
+    let expiry = moment_after(lifetime);
+    {
+        let _gateway = fx.gateway(&[port]);
+        wait_for_new_token(&issuer, port, &first);
+        until(LIMIT, "the new token is stored", || {
+            (stored() != before).then_some(())
+        });
+    }
+    assert_eq!(issuer.requests(), 1);
+
+    // The renewal at the next start fails.
+    issuer.broken(true);
+    let _gateway = fx.gateway(&[port]);
+    until(LIMIT, "a renewal fails", || {
+        (issuer.requests() > 1).then_some(())
+    });
+    get(port, "/api/a").is(200);
+    until(LIMIT, "the diagnosis warns", || {
+        checks(&fx)
+            .iter()
+            .any(|check| {
+                check["status"] != "pass" && check["message"].to_string().contains(&expiry[..10])
+            })
+            .then_some(())
+    });
+    get(port, "/api/a").is(200);
+
+    // The program tries again before the token ends.
+    let failed = issuer.requests();
+    issuer.broken(false);
+    throughout(lifetime, "each request passes", || {
+        get(port, "/api/a").status == 200
+    });
+    assert!(issuer.requests() > failed, "no other renewal ran");
+}

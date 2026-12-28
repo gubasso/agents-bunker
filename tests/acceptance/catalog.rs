@@ -1,0 +1,393 @@
+//! The tests of `SPEC-catalog.md`.
+
+use std::fmt::Write as _;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use toml::Table;
+
+use crate::support::Fixture;
+use crate::support::fixture::{RAN, RUNS};
+use crate::support::forge::shipped_file;
+use crate::support::http::{get, send_json};
+use crate::support::process::{listeners, throughout};
+use crate::support::service::{DEMO, demo_server, service, settings, token_file};
+use crate::support::storage::Storage;
+
+/// The entries of the catalog.
+#[track_caller]
+fn entries(fx: &Fixture) -> Vec<Value> {
+    let object = fx.ab(&["catalog", "list", "--json"]).go().exits(0).json();
+    object["entries"].as_array().expect("the entries").clone()
+}
+
+/// The name of an entry, as `catalog view` takes it.
+fn full_name(entry: &Value) -> String {
+    let text = |key: &str| entry[key].as_str().expect("a text").to_owned();
+    format!("{}/{}", text("kind"), text("name"))
+}
+
+/// A configuration that enables each shipped service and tool.
+fn everything(fx: &Fixture, entries: &[Value]) -> String {
+    let (_, token) = token_file(fx, "all");
+    let mut text = String::new();
+    let tools: Vec<&str> = entries
+        .iter()
+        .filter(|entry| entry["kind"] == "tools")
+        .filter(|entry| shipped_file(fx, &full_name(entry))["kind"].as_str() == Some("tool"))
+        .map(|entry| entry["name"].as_str().expect("a name"))
+        .collect();
+    writeln!(text, "tools = {tools:?}\nagents = [\"claude\", \"codex\"]").expect("a text");
+    for entry in entries.iter().filter(|entry| entry["kind"] == "services") {
+        let name = entry["name"].as_str().expect("a name");
+        let file = shipped_file(fx, &full_name(entry));
+        let lines = match name {
+            "storage" => {
+                text.push_str(&Storage::new(fx, name).table);
+                continue;
+            }
+            "gitolite" => {
+                "url = \"ssh://git@git.example:22\"\nkey = \"~/.ssh/id_ed25519\"\n".to_owned()
+            }
+            _ if file.contains_key("url") => format!("token = {token}\n"),
+            _ => format!("url = \"https://{name}.example\"\ntoken = {token}\n"),
+        };
+        write!(text, "[services.{name}]\n{lines}").expect("a text");
+        text.push_str(&settings(&file, name));
+    }
+    text
+}
+
+/// VERIFIES catalog:every-entry-is-a-readable-file
+#[test]
+fn every_entry_is_a_readable_file() {
+    let fx = Fixture::new();
+    let shipped = entries(&fx);
+    for kind in ["services", "tools", "agents", "checks"] {
+        assert!(
+            shipped.iter().any(|entry| entry["kind"] == kind),
+            "the catalog has no {kind}"
+        );
+    }
+    fx.config(&everything(&fx, &shipped));
+    let before = fx.ab(&["service", "list"]).go().exits(0).stdout;
+
+    for entry in &shipped {
+        let name = full_name(entry);
+        let text = fx.ab(&["catalog", "view", &name]).go().exits(0).stdout;
+        let file: Table = text.parse().expect("a TOML file");
+        assert_eq!(file["version"].as_integer(), Some(1), "{name}");
+        assert!(
+            !file["description"].as_str().expect("a text").is_empty(),
+            "{name}"
+        );
+        fx.write(format!("~/.config/agents-bunker/{name}.toml"), &text);
+    }
+
+    // Each copy is in use, and the program accepts it.
+    for entry in entries(&fx) {
+        assert_eq!(entry["origin"], "user", "{entry}");
+    }
+    fx.ab(&["config", "list"]).go().exits(0);
+    assert_eq!(fx.ab(&["service", "list"]).go().exits(0).stdout, before);
+}
+
+/// VERIFIES catalog:nothing-is-on-by-default
+#[test]
+fn nothing_is_on_by_default() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+
+    let services = fx.ab(&["service", "list", "--json"]).go().exits(0).json();
+    assert_eq!(services["services"], json!([]));
+    let shipped = entries(&fx);
+    for entry in shipped.iter().filter(|entry| entry["kind"] != "checks") {
+        assert_eq!(entry["in_use"], false, "{entry}");
+    }
+
+    // No file of the catalog gives a session one of its variables.
+    let mut variables = Vec::new();
+    for entry in &shipped {
+        let file = shipped_file(&fx, &full_name(entry));
+        let tables = [
+            file.get("env"),
+            file.get("session").and_then(|part| part.get("env")),
+        ];
+        for table in tables
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_table)
+        {
+            variables.extend(table.keys().cloned());
+        }
+    }
+    assert_ne!(variables, [""; 0], "no catalog file sets a variable");
+    let session = fx.jail(&project, "env").go().exits(0).stdout;
+    assert!(session.contains("AGENTS_BUNKER_JAIL=1"), "{session}");
+    for name in variables {
+        assert!(
+            !session.contains(&format!("\n{name}=")),
+            "{name}: {session}"
+        );
+    }
+
+    let mut gateway = fx.gateway(&[]);
+    let id = gateway.process.0.id();
+    throughout(
+        Duration::from_secs(2),
+        "the gateway runs with no port",
+        || gateway.process.ended().is_none() && listeners(id).is_empty(),
+    );
+}
+
+/// VERIFIES catalog:user-file-replaces-the-shipped-one
+#[test]
+fn user_file_replaces_the_shipped_one() {
+    let fx = Fixture::new();
+    let (_, token) = token_file(&fx, "github");
+    fx.config(&format!(
+        "tools = [\"uv\"]\n[services.github]\ntoken = {token}\n"
+    ));
+    let rules = || {
+        let list = fx.ab(&["service", "list", "--json"]).go().exits(0).json();
+        list["services"][0]["rules"]
+            .as_array()
+            .expect("the rules")
+            .clone()
+    };
+    let shipped = rules();
+    let mut file = shipped_file(&fx, "services/github");
+    let list = file["rules"].as_array_mut().expect("the rules");
+    let index = list
+        .iter()
+        .position(|rule| rule["action"].as_str() == Some("releases"))
+        .expect("a rule for a release");
+    list.remove(index);
+
+    let copy = fx.write(
+        "~/.config/agents-bunker/services/github.toml",
+        &toml::to_string(&file).expect("a file"),
+    );
+    fx.catalog(
+        "tools/uv",
+        "description = \"My uv\"\nkind = \"tool\"\nenv = { MY_UV = \"mine\" }\n",
+    );
+
+    let mut expected = shipped;
+    expected.remove(index);
+    assert_eq!(rules(), expected);
+    let line = fx
+        .ab(&["config", "get", "services.github.allow.merge"])
+        .go()
+        .exits(0)
+        .stdout;
+    assert!(
+        line.starts_with(&format!("default\t{}:", copy.display())),
+        "{line}"
+    );
+    let view = |more: &[&str]| {
+        let args = [&["catalog", "view", "services/github"], more].concat();
+        fx.ab(&args).go().exits(0).stdout
+    };
+    assert_eq!(view(&[]), fx.read(&copy));
+    assert_ne!(view(&["--shipped"]), fx.read(&copy));
+
+    // The program joins no field of the shipped file to the file of the user.
+    let project = fx.repository("~/Projects/foo");
+    let session = fx.jail(&project, "env").go().exits(0).stdout;
+    assert!(session.contains("\nMY_UV=mine\n"), "{session}");
+    let shipped = shipped_file(&fx, "tools/uv");
+    for name in shipped
+        .get("env")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(Table::keys)
+    {
+        assert!(
+            !session.contains(&format!("\n{name}=")),
+            "{name}: {session}"
+        );
+    }
+}
+
+/// VERIFIES catalog:update-keeps-user-files
+#[test]
+fn update_keeps_user_files() {
+    let fx = Fixture::new();
+    let (_, token) = token_file(&fx, "github");
+    fx.config(&format!("[services.github]\ntoken = {token}\n"));
+    let mut file = shipped_file(&fx, "services/github");
+    assert!(
+        file.contains_key("shipped_version"),
+        "a copy names no version"
+    );
+    let path = "~/.config/agents-bunker/services/github.toml";
+    let status = || {
+        let outcome = fx.ab(&["doctor", "config", "--json"]).go().exits(0);
+        let object = outcome.json();
+        let checks = object["checks"].as_array().expect("the checks");
+        let check = checks
+            .iter()
+            .find(|check| check["id"] == "shipped-file-changed");
+        check.map(|check| check["status"].clone())
+    };
+
+    fx.write(path, &toml::to_string(&file).expect("a file"));
+    assert!(
+        status().is_none_or(|status| status == "pass"),
+        "a copy of the current file warns"
+    );
+
+    // The copy comes from an earlier version of the program.
+    file.insert("shipped_version".to_owned(), "0.0.1".into());
+    file.insert("port".to_owned(), 29_999.into());
+    let text = toml::to_string(&file).expect("a file");
+    fx.write(path, &text);
+
+    assert_eq!(status(), Some(json!("warn")));
+    fx.ab(&["doctor", "config"])
+        .go()
+        .exits(0)
+        .says(&["shipped-file-changed", "services/github"]);
+    assert_eq!(fx.read(path), text);
+    let list = fx.ab(&["service", "list", "--json"]).go().exits(0).json();
+    assert_eq!(list["services"][0]["port"], 29_999);
+}
+
+/// VERIFIES catalog:new-entry-needs-no-new-program
+#[test]
+fn new_entry_needs_no_new_program() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let server = demo_server();
+    let forgejo = service(&fx, "forgejo", &server.url, "", DEMO);
+    fx.catalog(
+        "tools/hammer",
+        "description = \"A tool\"\nkind = \"tool\"\nread_only = [\"~/.hammer\"]\nenv = { HAMMER = \"steel\" }\n",
+    );
+    fx.write("~/.hammer/head", "heavy\n");
+    fx.catalog(
+        "agents/robot",
+        "description = \"An agent\"\ncommand = \"robot\"\nargs = [\"--quiet\"]\nenv = { ROBOT = \"yes\" }\n",
+    );
+    fx.script("bin/robot", "#!/bin/sh\necho \"robot $* $ROBOT\"\n");
+    fx.config(&format!(
+        "tools = [\"hammer\"]\n[jail]\nread_only = [\"{{bin}}\"]\n{}[services.forgejo.projects.\"acme/foo\"]\n",
+        forgejo.table
+    ));
+
+    fx.ab(&["service", "list"]).go().exits(0).says(&[
+        "forgejo",
+        &server.url,
+        &forgejo.port.to_string(),
+    ]);
+    let _gateway = fx.gateway(&[forgejo.port]);
+    get(forgejo.port, "/api/a").is(200);
+    let write = |project: &str| {
+        let path = format!("/api/projects/{project}/notes");
+        send_json("POST", forgejo.port, &path, &json!({}))
+    };
+    write("acme%2Ffoo").is(200);
+    write("acme%2Fbar").is(403);
+    fx.jail(&project, "cat ~/.hammer/head; echo $HAMMER")
+        .go()
+        .exits(0)
+        .says(&["heavy\nsteel\n"]);
+    let outcome = fx.ab(&["run", "--", "robot", "go"]).dir(&project).go();
+    assert_eq!(outcome.exits(0).stdout, "robot --quiet go yes\n");
+}
+
+/// VERIFIES catalog:list-shows-each-entry
+#[test]
+fn list_shows_each_entry() {
+    let fx = Fixture::new();
+    let mine = fx.catalog(
+        "tools/mine",
+        "description = \"My own tool\"\nkind = \"tool\"\n",
+    );
+    fx.config("tools = [\"mine\", \"uv\"]\n");
+
+    let entries = entries(&fx);
+
+    let of_user: Vec<&Value> = entries
+        .iter()
+        .filter(|entry| entry["origin"] != "shipped")
+        .collect();
+    let expected = json!({
+        "kind": "tools", "name": "mine", "origin": "user",
+        "path": mine.to_str().unwrap(), "in_use": true,
+    });
+    assert_eq!(of_user, [&expected]);
+    let used: Vec<String> = entries
+        .iter()
+        .filter(|entry| entry["in_use"] == true && entry["kind"] != "checks")
+        .map(full_name)
+        .collect();
+    assert_eq!(used.len(), 2, "{used:?}");
+    assert!(used.contains(&"tools/uv".to_owned()), "{used:?}");
+    let shipped = entries.iter().filter(|entry| entry["origin"] == "shipped");
+    for entry in shipped {
+        assert_eq!(entry["path"], Value::Null, "{entry}");
+    }
+
+    let plain = fx.ab(&["catalog", "list"]).go().exits(0).stdout;
+    for entry in &entries {
+        let parts = ["kind", "name", "origin"].map(|key| entry[key].as_str().expect("a text"));
+        assert!(
+            plain
+                .lines()
+                .any(|line| parts.iter().all(|part| line.contains(part))),
+            "no line shows {entry}: {plain}"
+        );
+    }
+    let tools = fx.ab(&["catalog", "list", "tools", "--json"]).go().exits(0);
+    let tools = tools.json();
+    let expected: Vec<&Value> = entries
+        .iter()
+        .filter(|entry| entry["kind"] == "tools")
+        .collect();
+    assert_eq!(
+        tools["entries"]
+            .as_array()
+            .expect("the entries")
+            .iter()
+            .collect::<Vec<_>>(),
+        expected
+    );
+}
+
+/// VERIFIES catalog:broken-entry-is-named
+#[test]
+fn broken_entry_is_named() {
+    let fx = Fixture::new();
+    let path = "~/.config/agents-bunker/services/demo.toml";
+    let text = "version = 1\ndescription = \"A service\"\nport = 20001\nurl = \"http://demo.example\"\n\
+        credential = { header = \"Authorization\", form = \"Bearer {token}\" }\n\
+        test = { method = \"GET\", path = \"/\", status = 200 }\n\
+        actions.read = { default = true, listed_only = false, covers = \"Each read\" }\n\n\
+        [[rules]]\naction = \"read\"\nmethods = [\"GET\"]\npath = \"/**\"\n";
+    assert_eq!(text.lines().nth(8), Some("[[rules]]"));
+    fx.write(path, text);
+    let (_, token) = token_file(&fx, "demo");
+    let table = format!("[services.demo]\ntoken = {token}\n");
+
+    // No part of the configuration uses the file.
+    fx.ab(&["config", "list"]).go().exits(0);
+
+    fx.config(&table);
+    fx.ab(&["doctor", "config"])
+        .go()
+        .exits(78)
+        .says(&["services/demo.toml", "reason"])
+        .names_line(9);
+    let project = fx.repository("~/Projects/foo");
+    fx.jail(&project, RUNS)
+        .go()
+        .exits(78)
+        .stderr_says(&["services/demo.toml", "reason"])
+        .never_says(&[RAN])
+        .names_line(9);
+
+    fx.write(path, &format!("{text}reason = \"A read is open\"\n"));
+    fx.ab(&["doctor", "config"]).go().exits(0);
+}

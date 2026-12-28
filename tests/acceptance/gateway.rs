@@ -1,0 +1,693 @@
+//! The tests of `SPEC-gateway.md`.
+
+use std::fmt::Write as _;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::support::Fixture;
+use crate::support::forge::Forge;
+use crate::support::http::{Answer, Server, get, send, send_json};
+use crate::support::process::{listeners, loopback, throughout};
+use crate::support::service::{DEMO, demo, demo_server, service};
+use crate::support::storage::{Storage, dav};
+
+const PROBE: &str = "/__agents_bunker_probe";
+
+/// Lists the projects that a write can reach.
+const LISTED: &str = "[services.demo.projects.\"acme/foo\"]\n";
+
+/// VERIFIES gateway:one-local-port-per-service
+#[test]
+fn one_local_port_per_service() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    let other = service(&fx, "other", &server.url, "", DEMO);
+    fx.config(&format!("{}{}", demo.table, other.table));
+
+    let gateway = fx.gateway(&[demo.port, other.port]);
+
+    get(demo.port, "/api/a").is(200);
+    get(other.port, "/api/a").is(200);
+    let mut expected = vec![(loopback(), demo.port), (loopback(), other.port)];
+    expected.sort();
+    assert_eq!(listeners(gateway.process.0.id()), expected);
+}
+
+/// VERIFIES gateway:credential-is-added-on-the-host
+#[test]
+fn credential_is_added_on_the_host() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let rules = DEMO.to_owned();
+    let demo = service(&fx, "demo", &server.url, "", &rules);
+    let file = "~/.config/agents-bunker/services/demo.toml";
+    let text = fx
+        .read(file)
+        .replace("form = ", "remove = [\"X-Demo-Key\"]\nform = ");
+    fx.write(file, &text);
+    fx.config(&demo.table);
+    let _gateway = fx.gateway(&[demo.port]);
+
+    let dummies = [
+        ("authorization", "token dummy"),
+        ("x-demo-key", "dummy"),
+        ("x-kept", "kept"),
+    ];
+    let reply = send("GET", demo.port, "/api/a", &dummies, "").is(200);
+
+    let seen = server.seen();
+    assert_eq!(seen.len(), 1);
+    let values: Vec<_> = seen[0].headers.get_all("authorization").iter().collect();
+    assert_eq!(values, [format!("Bearer {}", demo.token).as_str()]);
+    assert_eq!(
+        (seen[0].header("x-demo-key"), seen[0].header("x-kept")),
+        (String::new(), "kept".to_owned())
+    );
+    assert!(
+        !format!("{reply:?}{}", reply.text()).contains(&demo.token),
+        "the client got the token"
+    );
+}
+
+/// VERIFIES gateway:unmatched-request-is-refused
+#[test]
+fn unmatched_request_is_refused() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    fx.config(&format!("{}{LISTED}", demo.table));
+    let _gateway = fx.gateway(&[demo.port]);
+
+    for (method, path) in [
+        ("PUT", "/admin"),
+        ("DELETE", "/api/a"),
+        ("GET", "/admin"),
+        ("POST", "/api"),
+    ] {
+        send(method, demo.port, path, &[], "")
+            .is(403)
+            .says(&["demo"]);
+    }
+
+    assert_eq!(server.lines(), [""; 0]);
+    get(demo.port, "/api/a").is(200);
+}
+
+/// VERIFIES gateway:refusal-wins
+#[test]
+fn refusal_wins() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    fx.config(&demo.table);
+    let _gateway = fx.gateway(&[demo.port]);
+
+    get(demo.port, "/api/tokens/self")
+        .is(403)
+        .says(&["A token belongs to the user"]);
+    // The pattern also matches the path without its end.
+    get(demo.port, "/api/tokens")
+        .is(403)
+        .says(&["A token belongs to the user"]);
+
+    assert_eq!(server.lines(), [""; 0]);
+    get(demo.port, "/api/token").is(200);
+}
+
+/// VERIFIES gateway:unclear-request-is-refused
+#[test]
+fn unclear_request_is_refused() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    fx.config(&format!("{}{LISTED}", demo.table));
+    let _gateway = fx.gateway(&[demo.port]);
+
+    send_json("POST", demo.port, "/api/items/9/notes", &json!({}))
+        .is(403)
+        .says(&["project", "unknown"]);
+    send_json(
+        "POST",
+        demo.port,
+        "/api/notes",
+        &json!({ "text": "no project" }),
+    )
+    .is(403)
+    .says(&["project", "unknown"]);
+
+    assert!(
+        server.lines().iter().all(|line| line == "GET /api/items/9"),
+        "{:?}",
+        server.lines()
+    );
+    send_json("POST", demo.port, "/api/items/7/notes", &json!({})).is(200);
+}
+
+/// VERIFIES gateway:paths-match-after-decoding
+#[test]
+fn paths_match_after_decoding() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    fx.config(&format!("{}{LISTED}", demo.table));
+    let _gateway = fx.gateway(&[demo.port]);
+
+    for path in [
+        "/api/x/%2e%2e/tokens/self",
+        "/api/x/../tokens/self",
+        "/api/./tokens/self",
+        "/api/%74okens/self",
+        "/api/x/%2E%2E/%74%6f%6Bens/self",
+    ] {
+        get(demo.port, path)
+            .is(403)
+            .says(&["A token belongs to the user"]);
+    }
+    assert_eq!(server.lines(), [""; 0]);
+
+    get(demo.port, "/%61pi/x/../a").is(200);
+    // An encoded slash can stay in the name of a project.
+    send_json(
+        "POST",
+        demo.port,
+        "/api/projects/acme%2Ffoo/notes",
+        &json!({}),
+    )
+    .is(200);
+}
+
+/// VERIFIES gateway:hidden-body-is-refused
+#[test]
+fn hidden_body_is_refused() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    fx.config(&format!("{}{LISTED}", demo.table));
+    let _gateway = fx.gateway(&[demo.port]);
+    let kind = ("content-type", "application/json");
+    let query = json!({ "query": "query { viewer { login } }" }).to_string();
+
+    let reply = send(
+        "POST",
+        demo.port,
+        "/graphql",
+        &[kind, ("content-encoding", "gzip")],
+        query.clone(),
+    )
+    .is(403);
+    let text = reply.text().to_lowercase();
+    assert!(
+        text.contains("compress") || text.contains("gzip"),
+        "no word about the compression: {text}"
+    );
+    for broken in [
+        "{ \"query\": ",
+        "no json",
+        "{\"query\":\"query { a }\",\"query\":\"mutation { addNote }\"}",
+    ] {
+        send("POST", demo.port, "/graphql", &[kind], broken).is(403);
+    }
+
+    assert_eq!(server.lines(), [""; 0]);
+    send("POST", demo.port, "/graphql", &[kind], query).is(200);
+}
+
+/// VERIFIES gateway:refusal-names-its-reason
+#[test]
+fn refusal_names_its_reason() {
+    let fx = Fixture::new();
+    let forge = Forge::github(&fx);
+    let clone = forge.clone(
+        &fx,
+        "acme/foo",
+        "https://github.com/acme/foo.git",
+        "~/Projects/foo",
+    );
+    fx.git(&clone, &["commit", "-q", "--allow-empty", "-m", "a change"]);
+    fx.config(&format!(
+        "{}push_help = \"Ask Ada to push the branch\"\n[services.github.projects.\"acme/foo\"]\n",
+        forge.table
+    ));
+    let _gateway = fx.gateway(&[forge.port]);
+    let before = forge.branch(&fx, "acme/foo", "main");
+
+    let outcome = fx.jail(&clone, "git push origin HEAD:main").go();
+
+    assert_ne!(outcome.code, 0, "the push passed: {outcome:#?}");
+    outcome.stderr_says(&[
+        "the gateway refused",
+        "github",
+        "the user's",
+        "services.github.allow.push",
+        "Ask Ada to push the branch",
+    ]);
+    assert_eq!(forge.branch(&fx, "acme/foo", "main"), before);
+}
+
+/// VERIFIES gateway:refusal-has-the-form-of-the-client
+#[test]
+fn refusal_has_the_form_of_the_client() {
+    // A service with a git side answers JSON to an API request.
+    let fx = Fixture::new();
+    let forge = Forge::github(&fx);
+    let clone = forge.clone(
+        &fx,
+        "acme/foo",
+        "https://github.com/acme/foo.git",
+        "~/Projects/foo",
+    );
+    let listed = format!("{}[services.github.projects.\"acme/foo\"]\n", forge.table);
+    fx.config(&listed);
+    let gateway = fx.gateway(&[forge.port]);
+    let outcome = fx
+        .jail(&clone, "gh release create v1 --notes text --repo acme/foo")
+        .go();
+    assert_ne!(outcome.code, 0, "the release passed: {outcome:#?}");
+    outcome.stderr_says(&["the gateway refused", "services.github.allow.releases"]);
+    drop(gateway);
+
+    forge.adapt(&fx, "github", "github", |file| {
+        file.insert("tls".to_owned(), false.into());
+    });
+    let _gateway = fx.gateway(&[forge.port]);
+    let push = "/acme/foo.git/info/refs?service=git-receive-pack";
+    let reply = get(forge.port, push)
+        .is(403)
+        .says(&["the gateway refused", "services.github.allow.push"]);
+    assert_eq!(reply.header("content-type"), "text/plain; charset=utf-8");
+    assert_eq!(reply.text().trim_end().lines().count(), 1);
+
+    // A service with no git side answers one line of text.
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    fx.config(&format!("{}{LISTED}", demo.table));
+    let gateway = fx.gateway(&[demo.port]);
+    let reply = send_json(
+        "POST",
+        demo.port,
+        "/api/projects/acme/foo/commits",
+        &json!({}),
+    )
+    .is(403);
+    assert_eq!(reply.header("content-type"), "text/plain; charset=utf-8");
+    assert_eq!(
+        reply.text().trim_end(),
+        "agents-bunker: the gateway refused this request, not demo: A push is the user's (services.demo.allow.push)"
+    );
+
+    drop(gateway);
+
+    // The same service with a git side answers the same text in JSON.
+    let git = service(
+        &fx,
+        "demo",
+        &server.url,
+        "",
+        &format!("{DEMO}\n[git]\naddresses = [\"https://demo.example/\"]\n"),
+    );
+    fx.config(&format!("{}{LISTED}", git.table));
+    let _gateway = fx.gateway(&[git.port]);
+    let answer = send_json(
+        "POST",
+        git.port,
+        "/api/projects/acme/foo/commits",
+        &json!({}),
+    )
+    .is(403);
+    assert_eq!(answer.header("content-type"), "application/json");
+    assert_eq!(answer.json()["message"], reply.text().trim_end());
+}
+
+/// VERIFIES gateway:new-credential-needs-no-restart
+#[test]
+fn new_credential_needs_no_restart() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    fx.config(&demo.table);
+    let mut gateway = fx.gateway(&[demo.port]);
+    get(demo.port, "/api/a").is(200);
+
+    let next = fx.secret("next");
+    fx.write("secrets/demo", &format!("{next}\n"));
+    get(demo.port, "/api/b").is(200);
+
+    let used: Vec<String> = server
+        .seen()
+        .iter()
+        .map(|seen| seen.header("authorization"))
+        .collect();
+    assert_eq!(
+        used,
+        [format!("Bearer {}", demo.token), format!("Bearer {next}")]
+    );
+    assert_eq!(gateway.process.ended(), None);
+}
+
+/// VERIFIES gateway:gateway-keeps-no-record-of-requests
+#[test]
+fn gateway_keeps_no_record_of_requests() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    let down = service(&fx, "down", "http://127.0.0.1:1", "", DEMO);
+    fx.config(&format!("{}{LISTED}{}", demo.table, down.table));
+    let gateway = fx.gateway(&[demo.port, down.port]);
+
+    let headers = [
+        ("x-demo", "marked-header"),
+        ("content-type", "application/json"),
+    ];
+    let body = json!({ "text": "marked-body" }).to_string();
+    let post = |port, path| send("POST", port, path, &headers, body.clone()).status;
+    assert_eq!(post(demo.port, "/api/projects/acme/foo/notes"), 200);
+    assert_eq!(post(demo.port, "/api/projects/acme/foo/commits"), 403);
+    assert_eq!(send("GET", down.port, "/api/a", &headers, "").status, 502);
+
+    let mut log = gateway.log();
+    assert!(!log.is_empty(), "the gateway does not log its start");
+    // The end of the gateway closes the log.
+    drop(gateway);
+    write!(log, "{}", fx.read("logs/gateway-1")).expect("a text");
+    assert!(
+        !log.contains("marked-"),
+        "the log holds a part of a request: {log}"
+    );
+}
+
+/// VERIFIES gateway:gateway-has-no-remote-control
+#[test]
+fn gateway_has_no_remote_control() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    let project = fx.repository("~/Projects/foo");
+    let file = fx.config(&format!("{}{LISTED}", demo.table));
+    let before = fx.read(&file);
+    let gateway = fx.gateway(&[demo.port]);
+
+    assert_eq!(listeners(gateway.process.0.id()), [(loopback(), demo.port)]);
+    let change = json!({ "services": { "demo": { "allow": { "push": true } } }, "key": "services.demo.allow.push", "value": true });
+    for method in ["POST", "PUT", "PATCH", "DELETE"] {
+        for path in [
+            PROBE,
+            "/__agents_bunker_config",
+            "/__agents_bunker",
+            "/config",
+            "/reload",
+        ] {
+            let reply = send_json(method, demo.port, path, &change);
+            assert!(
+                (400..500).contains(&reply.status),
+                "{method} {path} gave {}",
+                reply.status
+            );
+        }
+    }
+    // No signal and no command in the jail changes a setting either.
+    fx.jail(
+        &project,
+        "\"$AB\" config --set services.demo.allow.push=true",
+    )
+    .go()
+    .exits(64);
+
+    let push = || {
+        send_json(
+            "POST",
+            demo.port,
+            "/api/projects/acme/foo/commits",
+            &json!({}),
+        )
+        .status
+            == 403
+    };
+    throughout(Duration::from_secs(1), "the push stays refused", push);
+    assert_eq!(fx.read(&file), before);
+    assert_eq!(server.lines(), [""; 0]);
+}
+
+/// VERIFIES gateway:gateway-answers-its-own-probe
+#[test]
+fn gateway_answers_its_own_probe() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    let down = service(&fx, "down", "http://127.0.0.1:1", "", DEMO);
+    let storage = Storage::new(&fx, "files");
+    fx.config(&format!("{}{}{}", demo.table, down.table, storage.table));
+    let _gateway = fx.gateway(&[demo.port, down.port, storage.port]);
+
+    get(demo.port, PROBE)
+        .is(403)
+        .says(&["the gateway refused", "demo"]);
+    get(down.port, PROBE)
+        .is(403)
+        .says(&["the gateway refused", "down"]);
+    get(storage.port, PROBE).is(401);
+    dav("GET", storage.port, PROBE, "")
+        .is(403)
+        .says(&["the gateway refused", "files"]);
+
+    assert_eq!(server.lines(), [""; 0]);
+}
+
+/// VERIFIES gateway:https-where-the-client-needs-it
+#[test]
+fn https_where_the_client_needs_it() {
+    let fx = Fixture::new();
+    let forge = Forge::github(&fx);
+    let clone = forge.clone(
+        &fx,
+        "acme/foo",
+        "https://github.com/acme/foo.git",
+        "~/Projects/foo",
+    );
+    // The list opens the folder that holds the state of the program.
+    fx.config(&format!(
+        "{}[jail]\nread_only = [\"~/.local\"]\n",
+        forge.table
+    ));
+    let _gateway = fx.gateway(&[forge.port]);
+
+    let outcome = fx.jail(&clone, "gh api user --jq .login").go().exits(0);
+    assert_eq!(
+        (outcome.stdout.as_str(), outcome.stderr.as_str()),
+        ("ada\n", "")
+    );
+
+    let search = "grep -rl 'PRIVATE KEY' ~ /run /tmp \"$XDG_RUNTIME_DIR\" 2>/dev/null";
+    let on_host = "grep -rl 'PRIVATE KEY' ~/.local/state/agents-bunker";
+    fx.start(&["sh", "-c", on_host]).go().exits(0);
+    let outcome = fx
+        .jail(&clone, &format!("{search}; echo end"))
+        .go()
+        .exits(0);
+    assert_eq!(outcome.stdout, "end\n");
+}
+
+/// VERIFIES gateway:one-port-serves-each-part-of-a-service
+#[test]
+fn one_port_serves_each_part_of_a_service() {
+    let fx = Fixture::new();
+    let (pages, api) = (demo_server(), demo_server());
+    let parts = format!(
+        r#"{DEMO}
+[[upstreams]]
+path = "/api/v2/**"
+url = "{api}"
+strip = "/api/v2"
+credential = {{ header = "X-Api-Key", form = "key {{token}}" }}
+
+[[upstreams]]
+path = "/api/special"
+url = "{api}"
+replace = {{ "/api/special" = "/other/place" }}
+
+[[upstreams]]
+path = "/**"
+"#,
+        api = api.url
+    );
+    let demo = service(&fx, "demo", &pages.url, "", &parts);
+    fx.config(&demo.table);
+    let gateway = fx.gateway(&[demo.port]);
+    for path in ["/api/v2/user", "/api/special", "/api/page"] {
+        get(demo.port, path).is(200);
+    }
+    assert_eq!(api.lines(), ["GET /user", "GET /other/place"]);
+    assert_eq!(pages.lines(), ["GET /api/page"]);
+    let own = &api.seen()[0];
+    assert_eq!(own.header("x-api-key"), format!("key {}", demo.token));
+    assert_eq!(own.header("authorization"), "");
+    assert_eq!(
+        pages.seen()[0].header("authorization"),
+        format!("Bearer {}", demo.token)
+    );
+    drop(gateway);
+
+    // The same holds for a real forge with two addresses.
+    let forge = Forge::github(&fx);
+    let clone = forge.clone(
+        &fx,
+        "acme/foo",
+        "https://github.com/acme/foo.git",
+        "~/Projects/foo",
+    );
+    fx.config(&forge.table);
+    let _gateway = fx.gateway(&[forge.port]);
+    fx.jail(&clone, "git fetch && gh api user").go().exits(0);
+    assert!(
+        forge.api.lines().contains(&"GET /user".to_owned()),
+        "{:?}",
+        forge.api.lines()
+    );
+    assert!(
+        forge
+            .web
+            .lines()
+            .contains(&"GET /acme/foo.git/info/refs".to_owned()),
+        "{:?}",
+        forge.web.lines()
+    );
+}
+
+/// VERIFIES gateway:body-can-name-the-project
+#[test]
+fn body_can_name_the_project() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    fx.config(&format!("{}{LISTED}", demo.table));
+    let _gateway = fx.gateway(&[demo.port]);
+    let mutation = |id: &str| {
+        json!({ "query": "mutation($project: ID!) { addNote(input: { project: $project }) { id } }",
+                "variables": { "project": id } })
+    };
+    let field = |name: &str| json!({ "target": { "project": name } });
+
+    send_json("POST", demo.port, "/graphql", &mutation("7")).is(200);
+    let seen = server.seen();
+    assert_eq!(server.lines(), ["GET /api/items/7", "POST /graphql"]);
+    assert_eq!(
+        seen[0].header("authorization"),
+        format!("Bearer {}", demo.token)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&seen[1].body).expect("the body"),
+        mutation("7")
+    );
+
+    server.forget();
+    send_json("POST", demo.port, "/graphql", &mutation("8"))
+        .is(403)
+        .says(&["other/lib"]);
+    send_json("POST", demo.port, "/api/items/8/notes", &json!({}))
+        .is(403)
+        .says(&["other/lib"]);
+    assert!(
+        server.lines().iter().all(|line| line == "GET /api/items/8"),
+        "{:?}",
+        server.lines()
+    );
+
+    server.forget();
+    send_json("POST", demo.port, "/api/notes", &field("other/lib")).is(403);
+    assert_eq!(server.lines(), [""; 0]);
+    send_json("POST", demo.port, "/api/notes", &field("acme/foo")).is(200);
+}
+
+/// VERIFIES gateway:unnamed-mutation-is-refused
+#[test]
+fn unnamed_mutation_is_refused() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    fx.config(&format!("{}{LISTED}", demo.table));
+    let _gateway = fx.gateway(&[demo.port]);
+    let ask = |query: &str| {
+        let body = json!({ "query": query, "variables": { "project": "7" }, "operationName": "A" });
+        send_json("POST", demo.port, "/graphql", &body)
+    };
+
+    for query in [
+        "query A { viewer { login } } mutation B { archiveProject(id: 7) { id } }",
+        "mutation A { addNote(id: 7) { id } archiveProject(id: 7) { id } }",
+        "mutation A { addNote: archiveProject(id: 7) { id } }",
+        "mutation A { ...F } fragment F on Mutation { archiveProject(id: 7) { id } }",
+    ] {
+        ask(query).is(403).says(&["archiveProject"]);
+    }
+    assert!(
+        !server.lines().contains(&"POST /graphql".to_owned()),
+        "{:?}",
+        server.lines()
+    );
+
+    ask("query A { viewer { login } }").is(200);
+}
+
+/// VERIFIES gateway:probe-tells-a-decision
+#[test]
+fn probe_tells_a_decision() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    fx.config(&format!("{}{LISTED}", demo.table));
+    let _gateway = fx.gateway(&[demo.port]);
+    let ask = |method: &str, path: &str| {
+        let request = json!({ "method": method, "path": path, "body": "{}" });
+        send_json("POST", demo.port, PROBE, &request).is(200).json()
+    };
+
+    let push = ask("POST", "/api/projects/acme/foo/commits");
+    let field = |name: &str| push[name].as_str().unwrap_or_default().to_owned();
+    assert_eq!(
+        (field("decision").as_str(), field("action").as_str()),
+        ("refuse", "push")
+    );
+    assert_eq!(
+        (field("setting").as_str(), field("level").as_str()),
+        ("services.demo.allow.push", "default")
+    );
+    assert_eq!(
+        (field("service").as_str(), field("project").as_str()),
+        ("demo", "acme/foo")
+    );
+    assert_eq!(field("reason"), "A push is the user's");
+    assert_eq!(push["rule"]["path"], "/api/projects/{project}/commits");
+    assert_eq!(
+        ask("POST", "/api/projects/acme/foo/notes")["decision"],
+        "allow"
+    );
+    assert_eq!(server.lines(), [""; 0]);
+
+    // A request with an id sends the one question about its project.
+    assert_eq!(ask("POST", "/api/items/7/notes")["project"], "acme/foo");
+    assert_eq!(server.lines(), ["GET /api/items/7"]);
+}
+
+/// VERIFIES gateway:service-that-is-down-gives-502
+#[test]
+fn service_that_is_down_gives_502() {
+    let fx = Fixture::new();
+    let silent = Server::start(|_| Answer::HangUp);
+    let hangs_up = service(&fx, "silent", &silent.url, "", DEMO);
+    let down = service(
+        &fx,
+        "down",
+        &format!("http://127.0.0.1:{}", fx.port()),
+        "",
+        DEMO,
+    );
+    fx.config(&format!("{}{}", down.table, hangs_up.table));
+    let _gateway = fx.gateway(&[down.port, hangs_up.port]);
+
+    get(down.port, "/api/a").is(502).says(&["down"]);
+    get(hangs_up.port, "/api/a").is(502).says(&["silent"]);
+    // The gateway itself still decides.
+    get(down.port, "/admin").is(403);
+}

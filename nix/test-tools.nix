@@ -8,6 +8,8 @@
   glab,
   openssh,
   python3,
+  runCommand,
+  util-linux,
   uv,
 }:
 
@@ -19,9 +21,16 @@ let
   python = python3.override {
     packageOverrides = _: prev: {
       pytest-test-utils = prev.pytest-test-utils.overridePythonAttrs { doCheck = false; };
+      # The tests of webdav4 0.11.0 fail with the same pytest.
+      webdav4 = prev.webdav4.overridePythonAttrs { doCheck = false; };
     };
   };
-  dvc = python.pkgs.toPythonApplication python.pkgs.dvc;
+  # The tests store files on a WebDAV address, and the default DVC reaches none.
+  dvc = python.pkgs.toPythonApplication (
+    python.pkgs.dvc.overridePythonAttrs (prev: {
+      dependencies = prev.dependencies ++ [ python.pkgs.dvc-webdav ];
+    })
+  );
 in
 buildEnv {
   name = "agents-bunker-test-tools";
@@ -34,6 +43,11 @@ buildEnv {
     glab
     openssh # ssh and sshd
     uv
+    # Only `script`, which gives a test a terminal.
+    (runCommand "script" { } ''
+      mkdir -p $out/bin
+      ln -s ${util-linux}/bin/script $out/bin/script
+    '')
   ];
   pathsToLink = [ "/bin" ];
 }

@@ -1,0 +1,841 @@
+//! The tests of `SPEC-services.md`.
+
+use serde_json::json;
+
+use crate::support::Fixture;
+use crate::support::fixture::{Outcome, RAN, RUNS};
+use crate::support::forge::{Forge, shipped_file};
+use crate::support::http::{Answer, Server, get, send_json};
+use crate::support::service::{DEMO, demo, demo_server, service, settings, token_file};
+use crate::support::ssh::{SshServer, make_key};
+
+/// Requires a failure, and returns the outcome.
+#[track_caller]
+fn fails(outcome: Outcome) -> Outcome {
+    assert_ne!(outcome.code, 0, "the command passed: {outcome:#?}");
+    outcome
+}
+
+/// VERIFIES services:service-starts-from-a-template
+#[test]
+fn service_starts_from_a_template() {
+    let fx = Fixture::new();
+    let (_, first) = token_file(&fx, "first");
+    let (_, second) = token_file(&fx, "second");
+    fx.config(&format!(
+        r#"[services.home]
+template = "gitlab"
+url = "https://gitlab.home.example"
+port = 18201
+token = {first}
+
+[services.work]
+template = "gitlab"
+url = "https://gitlab.work.example"
+port = 18202
+client_settings = false
+token = {second}
+"#
+    ));
+
+    let list = fx.ab(&["service", "list"]).go().exits(0);
+    for text in [
+        "home",
+        "https://gitlab.home.example",
+        "18201",
+        "work",
+        "https://gitlab.work.example",
+        "18202",
+    ] {
+        assert!(
+            list.stdout.contains(text),
+            "{text} is not in the list: {list:#?}"
+        );
+    }
+    let services = fx.ab(&["service", "list", "--json"]).go().exits(0).json()["services"].clone();
+    let services = services.as_array().expect("a list");
+    let find = |name: &str| {
+        services
+            .iter()
+            .find(|service| service["name"] == name)
+            .expect("the service")
+    };
+    assert_eq!(services.len(), 2);
+    assert_eq!(
+        (&find("home")["template"], &find("home")["port"]),
+        (&json!("gitlab"), &json!(18201))
+    );
+    assert_eq!(
+        (&find("work")["template"], &find("work")["port"]),
+        (&json!("gitlab"), &json!(18202))
+    );
+    assert_eq!(find("work")["url"], "https://gitlab.work.example");
+
+    // With no `template`, the name of the table is the name of the file.
+    let demo = service(&fx, "demo", "http://127.0.0.1:1", "", DEMO);
+    fx.config(&demo.table);
+    let services = fx.ab(&["service", "list", "--json"]).go().exits(0).json()["services"].clone();
+    assert_eq!(
+        (&services[0]["template"], &services[0]["port"]),
+        (&json!("demo"), &json!(demo.port))
+    );
+}
+
+/// VERIFIES services:service-values-are-the-users
+#[test]
+fn service_values_are_the_users() {
+    let fx = Fixture::new();
+    let (_, source) = token_file(&fx, "jira");
+    let file = shipped_file(&fx, "services/jira");
+    let values = settings(&file, "work");
+    fx.config(&format!(
+        "[services.work]\ntemplate = \"jira\"\ntoken = {source}\n{values}"
+    ));
+
+    fx.ab(&["doctor", "config"])
+        .go()
+        .exits(78)
+        .says(&["services.work.url", "missing"]);
+
+    for name in ["jira", "git", "gitolite"] {
+        let file = shipped_file(&fx, &format!("services/{name}"));
+        assert_eq!(
+            file.get("url"),
+            None,
+            "services/{name} holds the address of a server"
+        );
+    }
+}
+
+/// VERIFIES services:each-action-is-a-setting
+#[test]
+fn each_action_is_a_setting() {
+    let fx = Fixture::new();
+    let forge = Forge::github(&fx);
+    forge.repository(&fx, "acme/bar");
+    fx.config(&format!(
+        "{}[services.github.projects.\"acme/foo\".allow]\npush = true\n[services.github.projects.\"acme/bar\"]\n",
+        forge.table
+    ));
+    let gateway = fx.gateway(&[forge.port]);
+    let push = |name: &str| {
+        let origin = format!("https://github.com/acme/{name}.git");
+        let clone = forge.clone(
+            &fx,
+            &format!("acme/{name}"),
+            &origin,
+            &format!("~/Projects/{name}"),
+        );
+        fx.jail(
+            &clone,
+            "git commit -q --allow-empty -m new && git push origin HEAD:refs/heads/new",
+        )
+        .go()
+    };
+    push("foo").exits(0);
+    fails(push("bar")).stderr_says(&["services.github"]);
+    assert_ne!(forge.branch(&fx, "acme/foo", "new"), "");
+    assert_eq!(forge.branch(&fx, "acme/bar", "new"), "");
+    drop(gateway);
+
+    // A setting also refuses in general what the service file allows.
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    fx.config(&format!(
+        "{}allow = {{ read = false }}\n[services.demo.projects.\"acme/foo\"]\nallow = {{ notes = false }}\n[services.demo.projects.\"acme/bar\"]\n",
+        demo.table
+    ));
+    let _gateway = fx.gateway(&[demo.port]);
+    get(demo.port, "/api/a")
+        .is(403)
+        .says(&["services.demo.allow.read"]);
+    send_json(
+        "POST",
+        demo.port,
+        "/api/projects/acme/foo/notes",
+        &json!({}),
+    )
+    .is(403);
+    send_json(
+        "POST",
+        demo.port,
+        "/api/projects/acme/bar/notes",
+        &json!({}),
+    )
+    .is(200);
+}
+
+/// VERIFIES services:reads-pass-by-default
+#[test]
+fn reads_pass_by_default() {
+    let fx = Fixture::new();
+    let forge = Forge::github(&fx);
+    forge.repository(&fx, "other/lib");
+    let work = fx.mkdir("~/Projects/work");
+    fx.config(&forge.table);
+    let _gateway = fx.gateway(&[forge.port]);
+
+    fx.jail(
+        &work,
+        "git clone https://github.com/other/lib && gh api repos/other/lib/issues",
+    )
+    .go()
+    .exits(0);
+
+    assert_eq!(fx.read(work.join("lib/README.md")), "a project\n");
+    assert!(
+        forge
+            .api
+            .lines()
+            .contains(&"GET /repos/other/lib/issues".to_owned()),
+        "{:?}",
+        forge.api.lines()
+    );
+}
+
+/// VERIFIES services:writes-need-a-listed-project
+#[test]
+fn writes_need_a_listed_project() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    fx.config(&format!(
+        r#"{}allow = {{ notes = true, push = true }}
+[services.demo.projects."acme/*"]
+allow = {{ push = false }}
+[services.demo.projects."acme/foo"]
+allow = {{ push = true }}
+[services.demo.projects."acme/bar"]
+allow = {{ notes = false }}
+"#,
+        demo.table
+    ));
+    let _gateway = fx.gateway(&[demo.port]);
+    let write = |project: &str, kind: &str| {
+        send_json(
+            "POST",
+            demo.port,
+            &format!("/api/projects/{project}/{kind}"),
+            &json!({}),
+        )
+    };
+
+    write("other/lib", "notes")
+        .is(403)
+        .says(&["other/lib", "not listed"]);
+    write("other/lib", "commits").is(403).says(&["not listed"]);
+    write("acme", "notes").is(403).says(&["not listed"]);
+    assert_eq!(server.lines(), [""; 0]);
+
+    // For each action, the longest name that sets it wins.
+    write("acme/any", "notes").is(200);
+    write("acme/any", "commits").is(403);
+    write("acme/foo", "commits").is(200);
+    write("acme/bar", "commits").is(403);
+    write("acme/bar", "notes").is(403);
+}
+
+/// VERIFIES services:setting-never-exceeds-the-credential
+#[test]
+fn setting_never_exceeds_the_credential() {
+    for (access, refuses) in [("read", true), ("write", false)] {
+        let fx = Fixture::new();
+        let server = SshServer::plain(&fx, access, "");
+        let (port, table) = server.table(&fx, "work", "git");
+        fx.config(&format!(
+            "{table}[services.work.projects.\"acme/foo\".allow]\npush = true\n"
+        ));
+        let _gateway = fx.gateway(&[port]);
+        let before = server.branch(&fx, "acme/foo", "main");
+
+        let outcome = fx
+            .ab(&["service", "test", "work", "--project", "acme/foo"])
+            .go();
+
+        if refuses {
+            assert_ne!(outcome.code, 0, "the limit is no refusal: {outcome:#?}");
+            outcome.says(&["push", "refuse", "key"]);
+        } else {
+            outcome.exits(0);
+        }
+        assert_eq!(
+            server.branch(&fx, "acme/foo", "main"),
+            before,
+            "the test changed the repository"
+        );
+    }
+}
+
+/// VERIFIES services:git-servers-over-ssh-are-served
+#[test]
+fn git_servers_over_ssh_are_served() {
+    let fx = Fixture::new();
+    let server = SshServer::plain(&fx, "write", "");
+    let (port, table) = server.table(&fx, "work", "git");
+    let work = fx.mkdir("~/Projects/work");
+    fx.config(&format!(
+        "{table}[services.work.projects.\"acme/foo\".allow]\npush = true\n[jail]\nread_only = [\"~/keys\"]\n"
+    ));
+    let _gateway = fx.gateway(&[port]);
+
+    fx.jail(&work, &format!("git clone {}", server.address("acme/foo")))
+        .go()
+        .exits(0);
+    let clone = work.join("foo");
+    assert_eq!(fx.read(clone.join("README.md")), "a project\n");
+    // The jail opens the folder of the key, and the key stays hidden.
+    assert_eq!(
+        fx.can(&work, &["cat ~/keys/work.pub", "cat ~/keys/work"]),
+        [true, false]
+    );
+
+    let push = "git commit -q --allow-empty -m new && git push origin HEAD:refs/heads/new";
+    fx.jail(&clone, push).go().exits(0);
+    assert_eq!(
+        server.branch(&fx, "acme/foo", "new"),
+        fx.git(&clone, &["rev-parse", "HEAD"])
+    );
+}
+
+/// VERIFIES services:locked-key-comes-from-the-ssh-agent
+#[test]
+fn locked_key_comes_from_the_ssh_agent() {
+    let fx = Fixture::new();
+    let phrase = fx.secret("passphrase");
+    let server = SshServer::plain(&fx, "write", &phrase);
+    let (port, table) = server.table(&fx, "work", "git");
+    let clone = fx.path("~/Projects/foo");
+    fx.git(
+        &fx.root,
+        &[
+            "clone",
+            "-q",
+            "ssh/repositories/acme/foo.git",
+            clone.to_str().unwrap(),
+        ],
+    );
+    fx.git(
+        &clone,
+        &["remote", "set-url", "origin", &server.address("acme/foo")],
+    );
+    fx.config(&table);
+    let socket = fx.runtime.join("agent");
+    let mut agent = fx
+        .start(&["ssh-agent", "-D", "-a", socket.to_str().unwrap()])
+        .command();
+    let agent = agent
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("the ssh-agent starts");
+    let _agent = crate::support::process::Running(agent);
+    crate::support::until(
+        crate::support::process::LIMIT,
+        "the ssh-agent answers",
+        || socket.exists().then_some(()),
+    );
+    fx.write(
+        "systemd/environment",
+        &format!("SSH_AUTH_SOCK={}\n", socket.display()),
+    );
+    let start = fx.ab(&["gateway"]).env("SSH_AUTH_SOCK", &socket);
+    let _gateway = fx.gateway_with(start, &[port]);
+
+    let command = format!("ssh-add {}", server.key.display());
+    fails(fx.jail(&clone, "git fetch").go()).stderr_says(&["work", "locked", &command]);
+    get(port, "/acme/foo.git/info/refs?service=git-upload-pack")
+        .is(503)
+        .says(&["work", "locked", &command]);
+    assert_eq!(server.logins(), 0);
+
+    let ask = fx.script("ask", &format!("#!/bin/sh\necho '{phrase}'\n"));
+    fx.start(&["sh", "-c", &command])
+        .env("SSH_AUTH_SOCK", &socket)
+        .env("SSH_ASKPASS", &ask)
+        .env("SSH_ASKPASS_REQUIRE", "force")
+        .go()
+        .exits(0);
+    fx.jail(&clone, "git fetch")
+        .env("SSH_AUTH_SOCK", &socket)
+        .go()
+        .exits(0);
+    assert_ne!(server.logins(), 0);
+    let search = format!(
+        "test -z \"$SSH_AUTH_SOCK\" -a ! -e {} && echo closed",
+        socket.display()
+    );
+    let outcome = fx
+        .jail(&clone, &search)
+        .env("SSH_AUTH_SOCK", &socket)
+        .go()
+        .exits(0);
+    assert_eq!(outcome.stdout, "closed\n");
+}
+
+/// VERIFIES services:refused-push-never-reaches-an-ssh-server
+#[test]
+fn refused_push_never_reaches_an_ssh_server() {
+    let fx = Fixture::new();
+    let server = SshServer::plain(&fx, "write", "");
+    let (port, table) = server.table(&fx, "work", "git");
+    let work = fx.mkdir("~/Projects/work");
+    fx.config(&format!("{table}[services.work.projects.\"acme/foo\"]\n"));
+    let _gateway = fx.gateway(&[port]);
+    fx.jail(&work, &format!("git clone {}", server.address("acme/foo")))
+        .go()
+        .exits(0);
+
+    let push = "git commit -q --allow-empty -m new && git push origin HEAD:refs/heads/new";
+    fails(fx.jail(work.join("foo"), push).go()).stderr_says(&["services.work.allow.push"]);
+    // A client can also skip the first request of a push.
+    send_json("POST", port, "/acme/foo.git/git-receive-pack", &json!({})).is(403);
+
+    let commands = server.commands();
+    assert!(
+        commands.contains("upload-pack"),
+        "the clone did not reach the server: {commands}"
+    );
+    assert!(
+        !commands.contains("receive-pack"),
+        "the push reached the server: {commands}"
+    );
+    assert_eq!(server.branch(&fx, "acme/foo", "new"), "");
+}
+
+/// VERIFIES services:server-commands-pass-by-name
+#[test]
+fn server_commands_pass_by_name() {
+    let fx = Fixture::new();
+    let server = SshServer::plain(&fx, "write", "");
+    let work = fx.mkdir("~/Projects/work");
+    let mut file = shipped_file(&fx, "services/git");
+    file.insert("commands".to_owned(), toml::toml! { info = "read" }.into());
+    fx.write(
+        "~/.config/agents-bunker/services/mine.toml",
+        &toml::to_string(&file).expect("a file"),
+    );
+    let (port, table) = server.table(&fx, "work", "mine");
+    fx.config(&table);
+    let gateway = fx.gateway(&[port]);
+
+    let command = |text: &str| {
+        fx.jail(&work, &format!("\"$AB\" service command work {text}"))
+            .go()
+    };
+    assert_eq!(command("info").exits(0).stdout, "acme/foo\n");
+    assert_eq!(server.commands(), "info\n");
+    for refused in ["reboot", "'info; reboot'", "-- reboot"] {
+        fails(command(refused)).stderr_says(&["reboot"]);
+    }
+    assert_eq!((server.commands().as_str(), server.logins()), ("info\n", 1));
+    // The same holds on the host.
+    assert_eq!(
+        fx.ab(&["service", "command", "work", "info"])
+            .go()
+            .exits(0)
+            .stdout,
+        "acme/foo\n"
+    );
+
+    drop(gateway);
+    fx.config(&format!("{table}allow = {{ read = false }}\n"));
+    let _gateway = fx.gateway(&[port]);
+    fails(fx.ab(&["service", "command", "work", "info"]).go())
+        .stderr_says(&["services.work.allow.read"]);
+}
+
+/// VERIFIES services:clones-stay-unchanged
+#[test]
+fn clones_stay_unchanged() {
+    let fx = Fixture::new();
+    let forge = Forge::github(&fx);
+    let clone = forge.clone(
+        &fx,
+        "acme/foo",
+        "git@github.com:acme/foo.git",
+        "~/Projects/foo",
+    );
+    fx.catalog(
+        "tools/demo",
+        "description = \"A tool\"\nkind = \"tool\"\ngit_config = { \"demo.tool\" = \"from the tool\" }\n",
+    );
+    fx.config(&format!("tools = [\"demo\"]\n{}", forge.table));
+    let _gateway = fx.gateway(&[forge.port]);
+    let before = fx.read(clone.join(".git/config"));
+
+    let script = "git fetch && git config demo.caller && git config demo.tool && git config user.name
+git remote set-url --add origin https://github.com/acme/foo && git ls-remote https://github.com/acme/foo main
+git ls-remote ssh://git@github.com/acme/foo.git main";
+    let outcome = fx
+        .jail(&clone, script)
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "demo.caller")
+        .env("GIT_CONFIG_VALUE_0", "from the caller")
+        .go()
+        .exits(0);
+
+    outcome.says(&[
+        "from the caller\nfrom the tool\nAda Tester\n",
+        "refs/heads/main",
+    ]);
+    assert_eq!(fx.read(clone.join(".git/config")), before);
+    assert!(
+        forge.web.lines().len() >= 3,
+        "a request went another way: {:?}",
+        forge.web.lines()
+    );
+}
+
+/// VERIFIES services:session-gets-only-enabled-services
+#[test]
+fn session_gets_only_enabled_services() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let names = |entry: &str| -> Vec<String> {
+        let file = shipped_file(&fx, entry);
+        let env = file
+            .get("session")
+            .and_then(|session| session.get("env"))
+            .and_then(toml::Value::as_table);
+        env.expect("the variables of a session")
+            .keys()
+            .cloned()
+            .collect()
+    };
+    let (token, source) = token_file(&fx, "firecrawl");
+    let port = fx.port();
+    let table = format!("[services.firecrawl]\nport = {port}\ntoken = {source}\n");
+    fx.config(&table);
+
+    let outcome = fx.ab(&["run", "--", "env"]).dir(&project).go().exits(0);
+    let value = |name: &str| {
+        outcome
+            .stdout
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("{name}=")))
+    };
+    assert!(
+        value("FIRECRAWL_API_URL").is_some_and(|url| url.contains(&port.to_string())),
+        "{outcome:#?}"
+    );
+    assert!(
+        value("FIRECRAWL_API_KEY").is_some_and(|key| !key.is_empty() && key != token),
+        "{outcome:#?}"
+    );
+    for name in names("services/firecrawl") {
+        assert!(value(&name).is_some(), "{name} is not set: {outcome:#?}");
+    }
+    for name in names("services/github") {
+        assert_eq!(value(&name), None, "{name} is set");
+    }
+
+    fx.config(&format!("{table}client_settings = false\n"));
+    let outcome = fx.ab(&["run", "--", "env"]).dir(&project).go().exits(0);
+    let outcome = outcome.says(&["AGENTS_BUNKER_JAIL=1"]);
+    assert!(!outcome.stdout.contains("FIRECRAWL"), "{outcome:#?}");
+
+    // A client file is in the jail only, beside the file of the user.
+    let demo = service(
+        &fx,
+        "demo",
+        "http://127.0.0.1:1",
+        "",
+        &format!(
+            "{DEMO}\n[[session.files]]\npath = \"~/.config/demo/client\"\ncontent = \"{{gateway_url}} {{gateway_host}}\"\n\
+             [session.env]\nDEMO_URL = \"{{gateway_url}}\"\nDEMO_HOST = \"{{gateway_host}}\"\n"
+        ),
+    );
+    fx.write("~/.config/demo/client", "the login of the user\n");
+    fx.config(&demo.table);
+    let script = "cat ~/.config/demo/client; echo; echo \"$DEMO_URL $DEMO_HOST\"";
+    let outcome = fx.jail(&project, script).go().exits(0);
+    let host = format!("127.0.0.1:{}", demo.port);
+    let line = format!("http://{host} {host}\n");
+    assert_eq!(outcome.stdout, line.repeat(2));
+    assert_eq!(fx.read("~/.config/demo/client"), "the login of the user\n");
+}
+
+/// VERIFIES services:list-names-each-rule
+#[test]
+fn list_names_each_rule() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    let (_, github) = token_file(&fx, "github");
+    let (_, jira) = token_file(&fx, "jira");
+    let values = settings(&shipped_file(&fx, "services/jira"), "jira");
+    fx.config(&format!(
+        "{}[services.github]\ntoken = {github}\n[services.jira]\nurl = \"https://jira.example\"\ntoken = {jira}\n{values}",
+        demo.table
+    ));
+
+    let list = fx.ab(&["service", "list"]).go().exits(0);
+    for text in [
+        "github",
+        "48101",
+        "github.com",
+        "jira",
+        "48104",
+        "https://jira.example",
+        "A push is the user's",
+    ] {
+        assert!(
+            list.stdout.contains(text),
+            "{text} is not in the list: {list:#?}"
+        );
+    }
+
+    let services = fx
+        .ab(&["service", "list", "jira", "--json"])
+        .go()
+        .exits(0)
+        .json()["services"]
+        .clone();
+    assert_eq!(services.as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        (&services[0]["name"], &services[0]["url"]),
+        (&json!("jira"), &json!("https://jira.example"))
+    );
+    let rules = services[0]["rules"].as_array().expect("the rules");
+    assert!(!rules.is_empty(), "jira has no rule");
+    for rule in rules {
+        let filled = |field: &str| rule[field].as_str().is_some_and(|text| !text.is_empty());
+        assert!(
+            filled("reason") && filled("action") && filled("path"),
+            "{rule}"
+        );
+    }
+}
+
+/// VERIFIES services:explain-decides-without-sending
+#[test]
+fn explain_decides_without_sending() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    let (_, github) = token_file(&fx, "github");
+    fx.config(&format!(
+        "{}[services.demo.projects.\"acme/foo\".allow]\nnotes = false\n[services.github]\ntoken = {github}\n[services.github.projects.\"acme/foo\"]\n",
+        demo.table
+    ));
+    let explain = |args: &[&str]| {
+        fx.ab(&[&["service", "explain"], args].concat())
+            .go()
+            .exits(0)
+    };
+
+    let release = ["POST", "https://github.com/acme/foo/releases"];
+    explain(&release).says(&["refused", "services.github.allow.releases", "default"]);
+    let object = explain(&[&release[..], &["--json"]].concat()).json();
+    for (field, value) in [
+        ("service", "github"),
+        ("decision", "refuse"),
+        ("action", "releases"),
+        ("setting", "services.github.allow.releases"),
+        ("level", "default"),
+        ("project", "acme/foo"),
+    ] {
+        assert_eq!(object[field], value, "{field}: {object:#}");
+    }
+    assert!(
+        object["remediation"]
+            .as_str()
+            .is_some_and(|text| text.contains("releases")),
+        "{object:#}"
+    );
+
+    let note = format!("{}/api/projects/acme/foo/notes", server.url);
+    let object = explain(&["POST", &note, "--json"]).json();
+    assert_eq!(
+        (&object["decision"], &object["level"]),
+        (&json!("refuse"), &json!("project"))
+    );
+    let read = format!("{}/api/a", server.url);
+    assert_eq!(
+        explain(&["GET", &read, "--json"]).json()["decision"],
+        "allow"
+    );
+    let by_body = format!("{}/api/notes", server.url);
+    let body = json!({ "target": { "project": "acme/foo" } }).to_string();
+    let object = explain(&["POST", &by_body, "--body", &body, "--json"]).json();
+    assert_eq!(
+        (&object["decision"], &object["project"]),
+        (&json!("refuse"), &json!("acme/foo"))
+    );
+    let object = explain(&["GET", "https://unknown.example/a", "--json"]).json();
+    assert_eq!(
+        (&object["decision"], &object["service"]),
+        (&json!("none"), &json!(null))
+    );
+
+    assert_eq!(server.lines(), [""; 0]);
+}
+
+/// VERIFIES services:test-sends-one-request
+#[test]
+fn test_sends_one_request() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    let refuses =
+        Server::start(|_| Answer::json(401, &json!({ "message": "the token is expired" })));
+    let (_, jira) = token_file(&fx, "jira");
+    let port = fx.port();
+    let values = settings(&shipped_file(&fx, "services/jira"), "jira");
+    fx.config(&format!(
+        "{}[services.jira]\nurl = \"{}\"\nport = {port}\ntoken = {jira}\n{values}",
+        demo.table, refuses.url
+    ));
+    let _gateway = fx.gateway(&[demo.port, port]);
+
+    fx.ab(&["service", "test", "demo"]).go().exits(0);
+    assert_eq!(server.lines(), ["GET /api/ping"]);
+    assert_eq!(
+        server.seen()[0].header("authorization"),
+        format!("Bearer {}", demo.token)
+    );
+    let object = fx
+        .ab(&["service", "test", "demo", "--json"])
+        .go()
+        .exits(0)
+        .json();
+    assert_eq!(
+        (&object["service"], &object["result"]),
+        (&json!("demo"), &json!("pass"))
+    );
+    assert_eq!(
+        (&object["expected"], &object["got"]),
+        (&json!(200), &json!(200))
+    );
+
+    fx.ab(&["service", "test", "jira"])
+        .go()
+        .exits(69)
+        .says(&["jira", "refused the token"]);
+    assert_eq!(refuses.lines().len(), 1);
+}
+
+/// VERIFIES services:one-service-sets-the-client
+#[test]
+fn one_service_sets_the_client() {
+    let fx = Fixture::new();
+    let first = Forge::gitlab(&fx);
+    let second = Forge::gitlab(&fx);
+    // Both use the shipped file, each with the address of its own server.
+    let shipped = toml::to_string(&shipped_file(&fx, "services/gitlab")).expect("a file");
+    fx.write("~/.config/agents-bunker/services/gitlab.toml", &shipped);
+    let (_, token) = token_file(&fx, "both");
+    let both = fx.read("secrets/both").trim().to_owned();
+    for forge in [&first, &second] {
+        forge.tokens.lock().expect("the tokens").push(both.clone());
+    }
+    let table = |name: &str, forge: &Forge| {
+        format!(
+            "[services.{name}]\ntemplate = \"gitlab\"\nurl = \"{}\"\nport = {}\ntoken = {token}\n",
+            forge.web.url, forge.port
+        )
+    };
+    let clone = |name: &str, forge: &Forge| {
+        forge.clone(
+            &fx,
+            "acme/foo",
+            &format!("{}/acme/foo.git", forge.web.url),
+            &format!("~/Projects/{name}"),
+        )
+    };
+    let (home, work) = (clone("home", &first), clone("work", &second));
+
+    fx.config(&format!(
+        "{}{}",
+        table("one", &first),
+        table("two", &second)
+    ));
+    let outcome = fx.jail(&home, RUNS).go().exits(78);
+    outcome
+        .stderr_says(&["one", "two", "client_settings"])
+        .never_says(&[RAN]);
+
+    fx.config(&format!(
+        "{}{}client_settings = false\n",
+        table("one", &first),
+        table("two", &second)
+    ));
+    let _gateway = fx.gateway(&[first.port, second.port]);
+    fx.jail(&home, "glab api user").go().exits(0).says(&["ada"]);
+    assert!(
+        first.web.lines().contains(&"GET /api/v4/user".to_owned()),
+        "{:?}",
+        first.web.lines()
+    );
+    assert_eq!(second.web.lines(), [""; 0]);
+    fx.jail(&home, "git fetch").go().exits(0);
+    fx.jail(&work, "git fetch").go().exits(0);
+    assert!(
+        second
+            .web
+            .lines()
+            .contains(&"GET /acme/foo.git/info/refs".to_owned()),
+        "{:?}",
+        second.web.lines()
+    );
+}
+
+/// VERIFIES services:project-names-compare-loosely
+#[test]
+fn project_names_compare_loosely() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    fx.config(&format!(
+        "{}allow = {{ push = true }}\n[services.demo.projects.\"acme/foo\"]\nallow = {{ push = false }}\n[services.demo.projects.\"Acme/Bar\"]\n",
+        demo.table
+    ));
+    let _gateway = fx.gateway(&[demo.port]);
+    let push = |project: &str| {
+        send_json(
+            "POST",
+            demo.port,
+            &format!("/api/projects/{project}/commits"),
+            &json!({}),
+        )
+        .status
+    };
+
+    for spelling in ["acme/foo", "Acme/Foo.git", "ACME/FOO", "acme/foo.git"] {
+        assert_eq!(push(spelling), 403, "{spelling}");
+    }
+    assert_eq!(server.lines(), [""; 0]);
+    for spelling in ["acme/bar", "Acme/Bar.git"] {
+        assert_eq!(push(spelling), 200, "{spelling}");
+    }
+}
+
+/// VERIFIES services:ssh-server-is-verified
+#[test]
+fn ssh_server_is_verified() {
+    let fx = Fixture::new();
+    let server = SshServer::plain(&fx, "write", "");
+    let (port, table) = server.table(&fx, "work", "git");
+    let work = fx.mkdir("~/Projects/work");
+    fx.config(&table);
+    let _gateway = fx.gateway(&[port]);
+    let known = fx.read("~/.ssh/known_hosts");
+    let list = format!("git ls-remote {} main", server.address("acme/foo"));
+
+    let other = make_key(&fx, "other-host", "").with_extension("pub");
+    server.trust(&fx, &fx.read(other));
+    fails(fx.jail(&work, &list).go()).stderr_says(&["host key", "work"]);
+    fx.write("~/.ssh/known_hosts", "");
+    fails(fx.jail(&work, &list).go()).stderr_says(&["host key", "work"]);
+    assert_eq!((server.logins(), server.commands().as_str()), (0, ""));
+    assert_eq!(
+        fx.read("~/.ssh/known_hosts"),
+        "",
+        "the gateway added the key by itself"
+    );
+
+    fx.write("~/.ssh/known_hosts", &known);
+    fx.jail(&work, &list)
+        .go()
+        .exits(0)
+        .says(&["refs/heads/main"]);
+}

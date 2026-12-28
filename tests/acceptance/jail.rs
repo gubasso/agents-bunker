@@ -1,0 +1,711 @@
+//! The tests of `SPEC-jail.md`.
+
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::Instant;
+
+use crate::support::fixture::{RAN, RUNS, host_with_other_etc, kill, test_tool};
+use crate::support::http::{Answer, Server};
+use crate::support::process::{LIMIT, Running, signal};
+use crate::support::service::service;
+use crate::support::{Fixture, until};
+
+/// The files where a program of the host can look for the authorities.
+const TRUST_FILES: [&str; 6] = [
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/ssl/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/ssl/cert.pem",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+];
+
+/// A script that saves its state on a stop signal.
+const SAVES: &str = "trap 'sleep 1; echo saved > state; exit 0' TERM HUP
+echo up > up
+while :; do sleep 0.1; done";
+
+/// Starts a command of the program that runs for a while.
+fn spawn(mut command: Command) -> Running {
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn();
+    Running(child.expect("the command starts"))
+}
+
+/// Waits for a file that a running command writes.
+fn wait_for_file(path: &Path, process: &mut Running) {
+    until(LIMIT, &format!("{} exists", path.display()), || {
+        if path.exists() {
+            return Some(());
+        }
+        assert!(process.ended().is_none(), "the command ended early");
+        None
+    });
+}
+
+/// VERIFIES jail:unlisted-path-is-absent
+#[test]
+fn unlisted_path_is_absent() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.write("~/notes.txt", "private\n");
+    fx.write("srv/other.txt", "private\n");
+
+    fx.jail(&project, "ls ~/.ssh")
+        .go()
+        .exits(2)
+        .says(&["No such file or directory"]);
+
+    let other = format!("cat {}/srv/other.txt", fx.root.display());
+    let commands = [
+        "cat README.md",
+        "cat ~/.ssh/id_ed25519",
+        "ls -d ~/notes.txt",
+        &other,
+    ];
+    assert_eq!(fx.can(&project, &commands), [true, false, false, false]);
+}
+
+/// VERIFIES jail:run-returns-the-status-of-the-command
+#[test]
+fn run_returns_the_status_of_the_command() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.write(project.join("plain"), "no program\n");
+    let status = |command: &[&str]| {
+        fx.ab(&[&["run", "--"], command].concat())
+            .dir(&project)
+            .go()
+            .code
+    };
+
+    assert_eq!(status(&["sh", "-c", "exit 3"]), 3);
+    assert_eq!(status(&["sh", "-c", "exit 0"]), 0);
+    assert_eq!(status(&["no-such-command"]), 127);
+    assert_eq!(status(&["./plain"]), 126);
+    assert_eq!(status(&["sh", "-c", "kill -s TERM $$"]), 128 + 15);
+    assert_eq!(status(&["sh", "-c", "kill -s KILL $$"]), 128 + 9);
+}
+
+/// VERIFIES jail:failed-start-runs-nothing
+#[test]
+fn failed_start_runs_nothing() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    // An outer sandbox makes the kernel refuse each new user namespace.
+    let no_namespaces = [
+        "bwrap",
+        "--dev-bind",
+        "/",
+        "/",
+        "--unshare-user",
+        "--disable-userns",
+        "--",
+    ];
+
+    fx.ab(&["run", "--", "touch", "ran"])
+        .dir(&project)
+        .under(no_namespaces.map(str::to_owned).to_vec())
+        .go()
+        .exits(70)
+        .stderr_says(&["user namespaces"]);
+
+    assert!(!project.join("ran").exists(), "the command ran");
+}
+
+/// VERIFIES jail:stop-signal-reaches-the-command
+#[test]
+fn stop_signal_reaches_the_command() {
+    for name in ["TERM", "HUP"] {
+        let fx = Fixture::new();
+        let project = fx.repository("~/Projects/foo");
+        let mut run = spawn(fx.jail(&project, SAVES).command());
+        wait_for_file(&project.join("up"), &mut run);
+
+        signal(name, run.0.id());
+
+        run.wait(LIMIT);
+        assert_eq!(fx.read(project.join("state")), "saved\n", "after {name}");
+    }
+
+    // A command that ignores the signal ends 5 seconds later.
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let stubborn = "trap '' TERM; echo up > up; while :; do sleep 0.1; done";
+    let mut run = spawn(fx.jail(&project, stubborn).command());
+    wait_for_file(&project.join("up"), &mut run);
+    let sent = Instant::now();
+    signal("TERM", run.0.id());
+    run.wait(LIMIT);
+    let time = sent.elapsed();
+    assert!(
+        (4..=9).contains(&time.as_secs()),
+        "the command ended after {time:?}"
+    );
+
+    // `script` holds the terminal, so its end closes the terminal.
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.script(project.join("saves"), &format!("#!/bin/sh\n{SAVES}\n"));
+    let script = test_tool("script");
+    let line = "exec \"$AB\" run -- ./saves";
+    let argv = [
+        script.to_str().unwrap(),
+        "--quiet",
+        "--command",
+        line,
+        "/dev/null",
+    ];
+    let mut terminal = spawn(fx.start(&argv).dir(&project).command());
+    wait_for_file(&project.join("up"), &mut terminal);
+    kill(terminal.0.id());
+    until(LIMIT, "the command saves its state", || {
+        project.join("state").exists().then_some(())
+    });
+}
+
+/// VERIFIES jail:run-inside-the-jail-runs-as-is
+#[test]
+fn run_inside_the_jail_runs_as_is() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.config("[jail]\nread_only = [\"{bin}\"]\n");
+    fx.catalog(
+        "agents/other",
+        "description = \"Another agent\"\ncommand = \"other\"\nargs = [\"--first\"]\nenv = { OTHER_MODE = \"calm\" }\n",
+    );
+    fx.script(
+        "bin/other",
+        "#!/bin/sh\necho \"$* $OTHER_MODE $(cat /tmp/note)\"\nexit 5\n",
+    );
+
+    let script = "echo shared > /tmp/note; \"$AB\" run -- other second; echo \"status $?\"";
+    let outcome = fx.jail(&project, script).go().exits(0);
+
+    assert_eq!(outcome.stdout, "--first second calm shared\nstatus 5\n");
+}
+
+/// VERIFIES jail:two-marks-prove-the-jail
+#[test]
+fn two_marks_prove_the_jail() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+
+    fx.ab(&["run", "--", "touch", "ran"])
+        .dir(&project)
+        .env("AGENTS_BUNKER_JAIL", "1")
+        .go()
+        .exits(70);
+    assert!(!project.join("ran").exists(), "the command ran");
+
+    let marks = "echo \"$AGENTS_BUNKER_JAIL\"; test -d /run/agents-bunker && echo folder";
+    assert_eq!(fx.jail(&project, marks).go().stdout, "1\nfolder\n");
+    // The same command counts as inside with both marks, and as outside with one.
+    let scope = |before: &str| {
+        let script = format!("{before} \"$AB\" doctor config --json");
+        fx.jail(&project, &script).go().exits(0).json()["scope"].clone()
+    };
+    assert_eq!(scope(""), "jail");
+    assert_eq!(scope("unset AGENTS_BUNKER_JAIL;"), "host");
+}
+
+/// VERIFIES jail:layout-has-safe-defaults
+#[test]
+fn layout_has_safe_defaults() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.write("run/host-file", "");
+    fx.write("~/.config/git/config", "[alias]\n\tst = status\n");
+
+    let mut first = fx.session(&project);
+    assert_eq!(
+        first.run("echo a > /tmp/a; cat /tmp/a"),
+        (0, "a\n".to_owned())
+    );
+    let second = fx.jail(&project, "ls -A /tmp; echo end").go().exits(0);
+    assert!(
+        !second.stdout.lines().any(|name| name == "a"),
+        "{second:#?}"
+    );
+    assert!(second.stdout.ends_with("end\n"), "{second:#?}");
+
+    // Each command that must fail has a counterpart that must pass.
+    let commands = [
+        ("ls /usr/bin /etc /proc/self", true),
+        ("touch /usr/x", false),
+        ("touch /etc/x", false),
+        ("touch /var/x", false),
+        ("touch /tmp/x ~/x /run/x \"$XDG_RUNTIME_DIR/x\"", true),
+        (
+            "test -z \"$(ls -A \"$XDG_RUNTIME_DIR\" | grep -v '^x$')\"",
+            true,
+        ),
+        (
+            "cd /dev && test -c null -a -c zero -a -c full -a -c random -a -c urandom -a -c tty -a -d pts -a -d shm",
+            true,
+        ),
+        (
+            "ls /dev/mem /dev/kmsg /dev/fuse /dev/input /dev/dri 2>/dev/null | grep .",
+            false,
+        ),
+        ("cat ~/.gitconfig ~/.config/git/config", true),
+        ("cat ~/.config/git/credentials", false),
+        ("echo >> ~/.gitconfig", false),
+        ("echo >> ~/.config/git/config", false),
+        ("echo >> ~/.config/agents-bunker/config.toml", false),
+        ("test -x \"$AB\" -a ! -w \"$AB\"", true),
+    ];
+    let expected = commands.map(|(_, passes)| passes);
+    assert_eq!(
+        fx.can(&project, &commands.map(|(command, _)| command)),
+        expected
+    );
+    assert!(
+        !fx.exists("~/x") && !fx.exists("run/x"),
+        "a private folder reached the host"
+    );
+
+    let name = fx
+        .jail(&project, "git config user.name; git config alias.st")
+        .go();
+    assert_eq!(name.stdout, "Ada Tester\nstatus\n");
+    let host = fx.ab(&["config", "list"]).dir(&project).go().exits(0);
+    let jail = fx.jail(&project, "\"$AB\" config list").go().exits(0);
+    assert!(!host.stdout.is_empty(), "no value on the host");
+    assert_eq!(jail.stdout, host.stdout);
+}
+
+/// VERIFIES jail:user-extends-the-layout
+#[test]
+fn user_extends_the_layout() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.write("~/.config/tool/settings", "open\n");
+    fx.write("~/.config/tool/secrets/key", &fx.secret("tool"));
+    fx.write("~/.local/share/data/file", "open\n");
+    fx.write("~/.local/share/data/private/key", &fx.secret("data"));
+    fx.config(
+        r#"[jail]
+read_only = ["~/.config/tool"]
+writable = ["~/.local/share/data"]
+hidden = ["~/.config/tool/secrets", "~/.local/share/data/private"]
+"#,
+    );
+
+    let commands = [
+        "cat ~/.config/tool/settings",
+        "echo changed > ~/.config/tool/settings",
+        "echo changed > ~/.local/share/data/file",
+        "cat ~/.config/tool/secrets/key",
+        "cat ~/.local/share/data/private/key",
+        "ls -A ~/.config/tool/secrets ~/.local/share/data/private | grep key",
+    ];
+    assert_eq!(
+        fx.can(&project, &commands),
+        [true, false, true, false, false, false]
+    );
+    assert_eq!(fx.read("~/.config/tool/settings"), "open\n");
+    assert_eq!(fx.read("~/.local/share/data/file"), "changed\n");
+}
+
+/// VERIFIES jail:missing-path-is-handled-by-its-kind
+#[test]
+fn missing_path_is_handled_by_its_kind() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.config("[jail]\nread_only = [\"~/.config/none\", \"{bin}\"]\n");
+    fx.script("bin/demo", &format!("#!/bin/sh\n{RUNS}\n"));
+    assert_eq!(
+        fx.jail(&project, RUNS).go().exits(0).stdout,
+        format!("{RAN}\n")
+    );
+
+    fx.catalog(
+        "agents/demo",
+        "description = \"A demo\"\ncommand = \"demo\"\nwritable = [\"~/.demo\"]\nread_only = [\"$DEMO_HOME\"]\n",
+    );
+    let agent = || fx.ab(&["run", "--", "demo"]).dir(&project);
+    agent()
+        .go()
+        .exits(70)
+        .stderr_says(&[".demo", "agents-bunker setup"])
+        .never_says(&[RAN]);
+    fx.mkdir("~/.demo");
+    assert_eq!(agent().go().exits(0).stdout, format!("{RAN}\n"));
+    let missing = fx.path("srv/none");
+    agent()
+        .env("DEMO_HOME", &missing)
+        .go()
+        .exits(70)
+        .stderr_says(&["srv/none"])
+        .never_says(&[RAN]);
+
+    fx.config("[jail]\nwritable = [\"~/.cache/foo\"]\n");
+    fx.jail(&project, RUNS)
+        .go()
+        .exits(70)
+        .stderr_says(&[".cache/foo", "agents-bunker setup"])
+        .never_says(&[RAN]);
+}
+
+/// VERIFIES jail:links-stay-links
+#[test]
+fn links_stay_links() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let store = fx.write("store/gitconfig", "[user]\n\tname = Generated\n");
+    fx.link(&store, "~/.gitconfig");
+    fx.write("store/tool", "generated\n");
+    fx.link("../store/tool", "~/.toolrc");
+    fx.config("[jail]\nread_only = [\"{root}/store\", \"~/.toolrc\"]\n");
+
+    let script = "readlink ~/.gitconfig ~/.toolrc; cat ~/.toolrc; git config user.name";
+    let outcome = fx.jail(&project, script).go().exits(0);
+    assert_eq!(
+        outcome.stdout,
+        format!("{}\n../store/tool\ngenerated\nGenerated\n", store.display())
+    );
+
+    // A host where another program writes the name servers into /run.
+    let servers = fx.write("resolv.conf", "nameserver 192.0.2.53\n");
+    let target = "/run/names/resolv.conf";
+    let link = [
+        "--symlink",
+        target,
+        "/etc/resolv.conf",
+        "--tmpfs",
+        "/run",
+        "--ro-bind",
+    ];
+    let extra = [&link[..], &[servers.to_str().unwrap(), target]].concat();
+    let outcome = fx
+        .jail(&project, "readlink /etc/resolv.conf; cat /etc/resolv.conf; echo >> /etc/resolv.conf || echo closed")
+        .under(host_with_other_etc(&["/etc/resolv.conf"], &extra))
+        .go();
+    assert_eq!(
+        outcome.stdout,
+        format!("{target}\nnameserver 192.0.2.53\nclosed\n")
+    );
+}
+
+/// VERIFIES jail:read-only-inside-writable
+#[test]
+fn read_only_inside_writable() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.mkdir("~/.local/state/foo");
+    fx.config(
+        "[jail]\nwritable = [\"~/.local/state/foo\"]\nprotected = [\"~/.local/state/foo/run\"]\n",
+    );
+
+    let commands = [
+        "echo a > ~/.local/state/foo/a",
+        "test -d ~/.local/state/foo/run",
+        "echo a > ~/.local/state/foo/run/a",
+        "rmdir ~/.local/state/foo/run",
+    ];
+    assert_eq!(fx.can(&project, &commands), [true, true, false, false]);
+    assert!(fx.exists("~/.local/state/foo/a") && !fx.exists("~/.local/state/foo/run/a"));
+}
+
+/// VERIFIES jail:variables-can-name-folders
+#[test]
+fn variables_can_name_folders() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.config("[jail]\nread_only = [\"{bin}\"]\n");
+    fx.catalog(
+        "agents/demo",
+        "description = \"A demo\"\ncommand = \"demo\"\nwritable = [\"$DEMO_HOME\"]\n",
+    );
+    fx.script(
+        "bin/demo",
+        "#!/bin/sh\necho kept > \"${DEMO_HOME:-/tmp}/note\" && echo done\n",
+    );
+    let state = fx.mkdir("srv/state/7");
+
+    let agent = || fx.ab(&["run", "--", "demo"]).dir(&project);
+    assert_eq!(
+        agent().env("DEMO_HOME", &state).go().exits(0).stdout,
+        "done\n"
+    );
+    assert_eq!(fx.read(state.join("note")), "kept\n");
+    assert_eq!(agent().go().exits(0).stdout, "done\n");
+}
+
+/// VERIFIES jail:masked-folder-keeps-named-parts
+#[test]
+fn masked_folder_keeps_named_parts() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.write("~/.demo/login.json", &fx.secret("login"));
+    fx.write("~/.demo/history/old", "old\n");
+    fx.config("[jail]\nmasked = [{ path = \"~/.demo\", keep = [\"history\"] }]\n");
+
+    let script = "ls -A ~/.demo; cat ~/.demo/history/old; echo new > ~/.demo/history/new; echo x > ~/.demo/other";
+    let outcome = fx.jail(&project, script).go().exits(0);
+
+    assert_eq!(outcome.stdout, "history\nold\n");
+    assert_eq!(fx.read("~/.demo/history/new"), "new\n");
+    assert!(
+        !fx.exists("~/.demo/other"),
+        "the masked folder is not private"
+    );
+}
+
+/// VERIFIES jail:host-sockets-are-closed
+#[test]
+fn host_sockets_are_closed() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    // The configuration opens the folder of the socket, and the socket stays
+    // closed.
+    let socket = fx.mkdir("~/.agent").join("socket");
+    fx.config("[jail]\nread_only = [\"~/.agent\"]\n");
+    let agent = [
+        test_tool("ssh-agent").to_str().unwrap(),
+        "-D",
+        "-a",
+        socket.to_str().unwrap(),
+    ]
+    .map(str::to_owned);
+    let mut agent = spawn(fx.start(&agent).command());
+    wait_for_file(&socket, &mut agent);
+    fx.set_env("SSH_AUTH_SOCK", &socket);
+    let key = fx.path("key");
+    let make = [
+        "ssh-keygen",
+        "-q",
+        "-t",
+        "ed25519",
+        "-N",
+        "",
+        "-f",
+        key.to_str().unwrap(),
+    ];
+    fx.start(&make).go().exits(0);
+    fx.start(&["ssh-add", key.to_str().unwrap()]).go().exits(0);
+    fx.start(&["ssh-add", "-l"])
+        .go()
+        .exits(0)
+        .says(&["ED25519"]);
+
+    let names = [
+        "SSH_AUTH_SOCK",
+        "GPG_AGENT_INFO",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XAUTHORITY",
+    ];
+    for name in &names[1..] {
+        fx.set_env(name, format!("{}/{name}", fx.runtime.display()));
+        fx.write(format!("run/{name}"), "");
+    }
+    fx.set_env("KEPT", "kept");
+    let outcome = fx
+        .jail(&project, "env; ls -A \"$XDG_RUNTIME_DIR\"")
+        .go()
+        .exits(0);
+    outcome.says(&["KEPT=kept"]).never_says(&names);
+    // 2 is the status of ssh-add when it reaches no ssh-agent.
+    fx.jail(&project, "ssh-add -l").go().exits(2);
+    let direct = format!("SSH_AUTH_SOCK={} ssh-add -l", socket.display());
+    fx.jail(&project, &direct).go().exits(2);
+}
+
+/// VERIFIES jail:network-and-processes-are-shared
+#[test]
+fn network_and_processes_are_shared() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let server = Server::start(|_| Answer::text(200, "hello from the host"));
+    let memory = tempfile::Builder::new()
+        .prefix("ab-")
+        .tempfile_in("/dev/shm")
+        .expect("a file");
+
+    let script = r#"exec 3<>"/dev/tcp/127.0.0.1/$1"
+printf 'GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n' >&3
+cat <&3; echo
+cat "/proc/$2/comm"
+ls "$3""#;
+    let process = std::process::id().to_string();
+    let port = server.port.to_string();
+    let file = memory.path().to_str().unwrap();
+    let outcome = fx
+        .ab(&[
+            "run", "--", "bash", "-c", script, "bash", &port, &process, file,
+        ])
+        .dir(&project)
+        .go();
+
+    let name = fs::read_to_string("/proc/self/comm").expect("the name of the test");
+    outcome
+        .exits(2)
+        .says(&["hello from the host", &name, "No such file or directory"]);
+}
+
+/// VERIFIES jail:jail-ends-with-its-parent
+#[test]
+fn jail_ends_with_its_parent() {
+    let sleeps = |fx: &Fixture| fx.processes().iter().any(|(_, line)| line == "sleep 7531");
+    let run = "\"$AB\" run -- sleep 7531 & echo $! > pid; wait";
+
+    // First the program itself is killed, and then the shell that started it.
+    for kills_program in [true, false] {
+        let fx = Fixture::new();
+        let project = fx.repository("~/Projects/foo");
+        let mut shell = spawn(fx.start(&["sh", "-c", run]).dir(&project).command());
+        until(LIMIT, "the command runs in the jail", || {
+            assert!(shell.ended().is_none(), "the program ended early");
+            sleeps(&fx).then_some(())
+        });
+        let program = fx
+            .read(project.join("pid"))
+            .trim()
+            .parse()
+            .expect("a process id");
+        kill(if kills_program { program } else { shell.0.id() });
+        until(LIMIT, "the command ends", || (!sleeps(&fx)).then_some(()));
+    }
+
+    // After a stop signal, the command can still save its state.
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.script(project.join("saves"), &format!("#!/bin/sh\n{SAVES}\n"));
+    let run = "\"$AB\" run -- ./saves & echo $! > pid; wait";
+    let mut shell = spawn(fx.start(&["sh", "-c", run]).dir(&project).command());
+    wait_for_file(&project.join("up"), &mut shell);
+    let program = fx
+        .read(project.join("pid"))
+        .trim()
+        .parse()
+        .expect("a process id");
+    signal("TERM", program);
+    kill(shell.0.id());
+    until(LIMIT, "the command saves its state", || {
+        project.join("state").exists().then_some(())
+    });
+}
+
+/// VERIFIES jail:configuration-sets-variables
+#[test]
+fn configuration_sets_variables() {
+    let fx = Fixture::new();
+    let foo = fx.repository("~/Projects/foo");
+    let bar = fx.repository("~/Projects/bar");
+    let tool = |name: &str, value: &str| {
+        let text = format!(
+            "description = \"A tool\"\nkind = \"tool\"\nenv = {{ TOOL_MODE = \"{value}\" }}\n"
+        );
+        fx.catalog(&format!("tools/{name}"), &text);
+    };
+    tool("one", "first");
+    tool("two", "second");
+    let project = "[projects.\"~/Projects/foo\".env]\nTEST_SERVER = \"http://127.0.0.1:9000\"\n";
+    let script = "echo \"${TEST_SERVER-unset} ${TOOL_MODE-unset} ${GENERAL-unset}\"";
+    let values = |folder| fx.jail(folder, script).go().exits(0).stdout;
+
+    fx.config(&format!(
+        "tools = [\"one\"]\n[jail.env]\nGENERAL = \"yes\"\n{project}"
+    ));
+    assert_eq!(values(&foo), "http://127.0.0.1:9000 first yes\n");
+    assert_eq!(values(&bar), "unset first yes\n");
+
+    fx.config("tools = [\"one\"]\n[jail.env]\nTOOL_MODE = \"mine\"\n");
+    assert_eq!(values(&bar), "unset mine unset\n");
+
+    fx.config("tools = [\"one\", \"two\"]\n");
+    fx.jail(&bar, RUNS)
+        .go()
+        .exits(78)
+        .stderr_says(&["TOOL_MODE", "one", "two"])
+        .never_says(&[RAN]);
+}
+
+/// VERIFIES jail:gateway-certificate-is-trusted
+#[test]
+fn gateway_certificate_is_trusted() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let trusted: Vec<&str> = TRUST_FILES
+        .into_iter()
+        .filter(|path| Path::new(path).exists())
+        .collect();
+    assert!(
+        !trusted.is_empty(),
+        "the test needs a host with a trust file of {TRUST_FILES:?}"
+    );
+
+    let sums = format!("cat {} | cksum", trusted.join(" "));
+    let on_host = fx.start(&["sh", "-c", &sums]).go().exits(0).stdout;
+    assert_eq!(fx.jail(&project, &sums).go().exits(0).stdout, on_host);
+
+    // The server speaks the simple HTTP protocol of git, which is one list.
+    let commit = "0123456789012345678901234567890123456789";
+    let list = format!("{commit}\trefs/heads/main\n");
+    let server = Server::start(move |seen| match seen.path.as_str() {
+        "/demo.git/info/refs" => Answer::text(200, &list),
+        "/demo.git/HEAD" => Answer::text(200, "ref: refs/heads/main\n"),
+        _ => Answer::text(404, ""),
+    });
+    let demo = service(
+        &fx,
+        "demo",
+        &server.url,
+        "tls = true",
+        "[[rules]]\naction = \"read\"\nmethods = [\"GET\"]\npath = \"/**\"\nreason = \"A read\"\n",
+    );
+    fx.config(&demo.table);
+    let _gateway = fx.gateway(&[demo.port]);
+
+    for name in ["127.0.0.1", "localhost"] {
+        for path in &trusted {
+            let script = format!(
+                "env -i \"$(command -v git)\" -c http.sslCAInfo={path} ls-remote https://{name}:{}/demo.git",
+                demo.port
+            );
+            fx.jail(&project, &script).go().exits(0).says(&[commit]);
+        }
+    }
+    let script = format!(
+        "test \"$SSL_CERT_FILE\" = \"$GIT_SSL_CAINFO\" && git ls-remote https://127.0.0.1:{}/demo.git",
+        demo.port
+    );
+    fx.jail(&project, &script).go().exits(0).says(&[commit]);
+    // The bundle still holds each authority of the host.
+    let search_line = format!("tail -n 2 {} | head -n 1", trusted[0]);
+    let line = fx.start(&["sh", "-c", &search_line]).go().exits(0).stdout;
+    let search = format!("grep -cF -- '{}' \"$SSL_CERT_FILE\"", line.trim());
+    fx.jail(&project, &search).go().exits(0);
+}
+
+/// VERIFIES jail:variables-of-the-caller-pass
+#[test]
+fn variables_of_the_caller_pass() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.config("[jail]\nremove_env = [\"MY_KEY\"]\nenv = { BOTH = \"configured\" }\n");
+
+    let outcome = fx
+        .ab(&["run", "--", "env"])
+        .dir(&project)
+        .env("SESSION_NAME", "blue")
+        .env("MY_KEY", fx.secret("key"))
+        .env("BOTH", "caller")
+        .go()
+        .exits(0);
+
+    let lines: Vec<&str> = outcome.stdout.lines().collect();
+    assert!(lines.contains(&"SESSION_NAME=blue"), "{lines:#?}");
+    assert!(lines.contains(&"BOTH=configured"), "{lines:#?}");
+    assert!(
+        !lines.iter().any(|line| line.starts_with("MY_KEY")),
+        "{lines:#?}"
+    );
+}
