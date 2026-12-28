@@ -41,9 +41,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::projects_are_r
 
 When a session starts strictly inside a projects folder and in a git repository, the write set MUST hold the start folder, the git folder, the main checkout, and each linked worktree.
 
-An agent can change the files that lead from one of these to another. A git folder, a main checkout, or a worktree that is not in the checkout of the start folder counts only when both sides name each other, with all links resolved. The `.git` file of a worktree names its entry in the git folder, and that entry names the `.git` file. For a submodule, `core.worktree` names its folder.
+An agent can change the files that lead from one of these to another. A git folder, a main checkout, or a worktree that is not in the checkout of the start folder counts only when both sides name each other. The `.git` file of a worktree names its entry in the git folder, and that entry names the `.git` file. For a submodule, `core.worktree` names its folder. The program follows no other name, and a name with a symbolic link in its path does not count.
+
+A folder of `jail.projects` itself never counts, and neither does a worktree that holds the main checkout.
 
 Where the `.git` of the start folder leads to a place that does not name it back, the session starts with that place read-only, and stderr names the file.
+
+The user documentation lists two limits. An agent can make a folder above the project a repository, or replace the project with a link to a neighbor. The next session there can then write in that folder.
 
 #### Scenario: A start in a linked worktree
 
@@ -65,9 +69,21 @@ Where the `.git` of the start folder leads to a place that does not name it back
 
 #### Scenario: Other ways to a neighbor
 
-- GIVEN the `.git` of `foo` is a link to the git folder of `~/Projects/bar`, or its `commondir` names that folder, or its `core.worktree` names `bar`
+- GIVEN the `.git` of `foo` is a link to the git folder of `~/Projects/bar`, or a `commondir` in it or in its worktree entry names that folder, or its `core.worktree` names `bar`
 - WHEN the next session starts in `foo`, and a command writes to `bar` and to its git folder
 - THEN both writes fail
+
+#### Scenario: A folder above as a worktree
+
+- GIVEN `~/Projects/g` holds `foo` and `bar`, and an agent made `~/Projects/g` a linked worktree of `foo`, with a name on both sides
+- WHEN the next session starts in `foo`, and a command writes to `bar`
+- THEN the write fails
+
+#### Scenario: A stale worktree entry and a link
+
+- GIVEN `bar` has a worktree entry for the deleted `~/Projects/bar@old`, the `.git` file of `foo` names that entry, and `~/Projects/bar@old` is a link to `foo`
+- WHEN the next session starts in `foo`, and a command writes to `bar`
+- THEN the write fails
 
 Verify: `cargo nextest run --test acceptance -E 'test(=write_set::session_writes_its_repository)'`
 
@@ -101,11 +117,19 @@ Where `jail.write_projects` holds patterns, the write set MUST hold each path th
 
 A later pattern that starts with `!` removes its matches, and everything under them, from the matches of the earlier patterns.
 
+A wildcard follows no symbolic link and matches none.
+
 #### Scenario: Every workspace except one group
 
 - GIVEN `jail.write_projects` is `["~/Projects/**/*.ws", "!~/Projects/work/**"]`
 - WHEN a session starts in `~/Projects/a.ws/a`
 - THEN it writes in `~/Projects/b.ws`, and it cannot write in `~/Projects/work/c.ws`
+
+#### Scenario: A link with a matching name
+
+- GIVEN `jail.write_projects` is `["~/Projects/**/*.ws"]`, and `~/Projects/evil.ws` is a link to `~/Projects/bar`
+- WHEN a session starts in `~/Projects/a.ws/a`, and a command writes to `~/Projects/bar`
+- THEN the session starts, and the write fails
 
 Verify: `cargo nextest run --test acceptance -E 'test(=write_set::patterns_open_more_folders)'`
 
@@ -137,7 +161,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::bad_pattern_st
 
 The jail MUST show `.git/hooks` and `.git/config` of each main checkout in the write set read-only, and create `.git/hooks` when it is missing.
 
-Where such a path is a symbolic link, the jail protects its target.
+Where a part of such a path is a symbolic link, the jail does not protect it, and `jail:read-only-inside-writable` states the rest.
 
 The user documentation says that this protection stops a direct change only, and that a git hook on the host is not safe from an agent. It lists four limits. A command can rename `.git` or a folder above it, and create a new one. A linked worktree has no such protection, because git could then not remove it. When a program of the host replaces `.git/config`, the new file is writable until the session ends. A command can create `.git/commondir`, which sends git to the hooks of another folder.
 
@@ -159,7 +183,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::git_hooks_stay
 
 Where the agent file in use or the configuration lists a file under `protected_project_files`, the jail MUST show each existing file of that name in each main checkout of the write set read-only.
 
-Where such a file is a symbolic link, the jail protects its target.
+Where a part of such a path is a symbolic link, the jail does not protect it, and `jail:read-only-inside-writable` states the rest.
 
 A listed file that is missing when the session starts is not protected, and the program does not create it, so the project gets no new file. A command can also rename the folder of the file and create a new one. The user documentation lists both limits.
 
@@ -174,6 +198,12 @@ A listed file that is missing when the session starts is not protected, and the 
 - GIVEN the list holds `.tool/settings.json`, and the project has no `.tool`
 - WHEN a session starts
 - THEN the project on the host still has no `.tool`
+
+#### Scenario: A listed file that is a link
+
+- GIVEN the list holds `.tool/settings.json`, and an agent replaced that file with a link to `~/private/key`, which no list opens
+- WHEN the next session starts, and a command reads `.tool/settings.json`
+- THEN the session starts, stderr names the file, and the read fails
 
 Verify: `cargo nextest run --test acceptance -E 'test(=write_set::protected_files_join_the_guard)'`
 
