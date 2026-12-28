@@ -192,7 +192,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::variables_can_name_
 
 Where an entry masks a folder, the jail MUST show an empty private folder that holds only the subfolders that the entry keeps.
 
-Where the masked folder does not exist, the jail creates it, so that it stays hidden when the host fills it later.
+Where the masked folder does not exist, the jail creates it, so that it stays hidden when the host fills it later. Both sentences hold inside a read-only folder and inside a writable one.
 
 #### Scenario: A state folder with a login file
 
