@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::support::broken::{Broken, read_until};
 use crate::support::forge::Forge;
-use crate::support::http::{Answer, Server, get, send, send_json, try_send};
+use crate::support::http::{Answer, Server, get, send, send_bytes, send_json, try_send};
 use crate::support::process::{LIMIT, listeners, loopback, signal, throughout};
 use crate::support::service::{DEMO, demo, demo_server, service};
 use crate::support::storage::{Storage, dav, storage_table};
@@ -148,6 +148,162 @@ fn unclear_request_is_refused() {
     send_json("POST", demo.port, "/api/items/7/notes", &json!({})).is(200);
 }
 
+/// A service where each request passes, except a delete of a comment.
+const COMMENTS: &str = r#"[actions.comments]
+default = true
+listed_only = false
+covers = "Write a comment"
+
+[actions.delete]
+default = false
+listed_only = false
+covers = "Each delete"
+
+[[rules]]
+action = "read"
+methods = ["*"]
+path = "/**"
+reason = "This service is open"
+
+[[rules]]
+action = "comments"
+methods = ["POST"]
+path = "/api/comments/**"
+reason = "A comment is daily work"
+
+[[rules]]
+action = "delete"
+methods = ["DELETE"]
+path = "/api/comments/**"
+reason = "A delete is the user's"
+"#;
+
+/// VERIFIES gateway:ambiguous-request-is-refused
+#[test]
+fn ambiguous_request_is_refused() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = service(&fx, "demo", &server.url, "projects = false", COMMENTS);
+    fx.config(&demo.table);
+    let _gateway = fx.gateway(&[demo.port]);
+    let own = format!("127.0.0.1:{}", demo.port);
+    let host = format!("Host: {own}\r\n");
+    let send = |line: &str, headers: &str, body: &str| {
+        let request = format!("{line} HTTP/1.1\r\n{headers}\r\n{body}");
+        send_bytes(demo.port, request.as_bytes())
+    };
+    let get = "GET /api/items";
+    let post = "POST /api/comments/7";
+    let chunks = "1\r\na\r\n0\r\n\r\n";
+
+    // Each request below differs from one of these in one point only.
+    let chunked = format!("{host}Transfer-Encoding: chunked\r\n");
+    for (line, headers, body) in [
+        (get, &host, ""),
+        ("OPTIONS /api/items", &host, ""),
+        ("GET /api/items%20a", &host, ""),
+        (post, &chunked, chunks),
+    ] {
+        assert_eq!(send(line, headers, body), Some(200), "{line} {headers:?}");
+    }
+    assert_eq!(server.lines().len(), 4);
+    server.forget();
+
+    let absolute = format!("GET http://{own}/api/items");
+    let connect = format!("CONNECT {own}");
+    let with = |more: &str| format!("{host}{more}\r\n");
+    for (line, headers, body) in [
+        (get, with("Host: other.example.com"), ""),
+        (get, with(host.trim_end()), ""),
+        (get, String::new(), ""),
+        (&connect, host.clone(), ""),
+        ("OPTIONS *", host.clone(), ""),
+        (&absolute, host.clone(), ""),
+        (get, with("Connection: Upgrade\r\nUpgrade: websocket"), ""),
+        (post, with("Transfer-Encoding: gzip, chunked"), chunks),
+        ("GET /api/items%zz", host.clone(), ""),
+        ("GET /api/items%2", host.clone(), ""),
+        ("GET /api/items%00", host.clone(), ""),
+        ("GET /api/items%c0%ae", host.clone(), ""),
+        ("GET /api/items%ff", host.clone(), ""),
+    ] {
+        // The rule gives no status here, and no answer is a refusal too.
+        let status = send(line, &headers, body);
+        assert!(
+            status.is_none_or(|status| (400..600).contains(&status)),
+            "{line} {headers:?}: {status:?}"
+        );
+        assert_eq!(server.lines(), [""; 0], "{line} {headers:?}");
+    }
+
+    let form = ("content-type", "application/x-www-form-urlencoded");
+    let parts = ("content-type", "multipart/form-data; boundary=cut");
+    let part = |name: &str| {
+        format!(
+            "--cut\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\ndelete\r\n--cut--\r\n"
+        )
+    };
+    let comment = |headers: &[(&str, &str)], body: &str| {
+        let body = body.to_owned();
+        crate::support::http::send("POST", demo.port, "/api/comments/7", headers, body)
+    };
+    comment(&[form], "text=delete").is(200);
+    comment(&[parts], &part("text")).is(200);
+    server.forget();
+    for name in [
+        "X-HTTP-Method-Override",
+        "X-HTTP-Method",
+        "X-Method-Override",
+    ] {
+        comment(&[form, (name, "DELETE")], "text=delete").is(403);
+    }
+    for (kind, body) in [
+        (form, "_method=delete".to_owned()),
+        (form, "text=a&%5Fmethod=delete".to_owned()),
+        (parts, part("_method")),
+    ] {
+        comment(&[kind], &body).is(403);
+    }
+    assert_eq!(server.lines(), [""; 0]);
+}
+
+/// VERIFIES gateway:unknown-host-is-refused
+#[test]
+fn unknown_host_is_refused() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let hosts = "hosts = { \"api.example.com\" = \"/api\" }";
+    let demo = service(&fx, "demo", &server.url, hosts, DEMO);
+    fx.config(&demo.table);
+    let _gateway = fx.gateway(&[demo.port]);
+    let read = |host: &str, path: &str| send("GET", demo.port, path, &[("host", host)], "");
+
+    // The port and the case of a name do not count. The path of the other name
+    // gets the start that the file gives.
+    for (host, path) in [
+        ("127.0.0.1", "/api/items"),
+        ("LocalHost:1", "/api/items"),
+        ("api.example.com", "/items"),
+        ("API.example.com:443", "/items"),
+    ] {
+        server.forget();
+        read(host, path).is(200);
+        assert_eq!(server.lines(), ["GET /api/items"], "{host}");
+    }
+
+    server.forget();
+    for host in [
+        "other.example.com",
+        "127.0.0.1.example.com",
+        "more.api.example.com",
+    ] {
+        for path in ["/api/items", "/items"] {
+            read(host, path).is(403);
+        }
+    }
+    assert_eq!(server.lines(), [""; 0]);
+}
+
 /// VERIFIES gateway:paths-match-after-decoding
 #[test]
 fn paths_match_after_decoding() {
@@ -263,18 +419,12 @@ fn refusal_has_the_form_of_the_client() {
     );
     let listed = format!("{}[services.github.projects.\"acme/foo\"]\n", forge.table);
     fx.config(&listed);
-    let gateway = fx.gateway(&[forge.port]);
+    let _gateway = fx.gateway(&[forge.port]);
     let outcome = fx
         .jail(&clone, "gh release create v1 --notes text --repo acme/foo")
         .go();
     assert_ne!(outcome.code, 0, "the release passed: {outcome:#?}");
     outcome.stderr_says(&["the gateway refused", "services.github.allow.releases"]);
-    drop(gateway);
-
-    forge.adapt(&fx, "github", "github", |file| {
-        file.insert("tls".to_owned(), false.into());
-    });
-    let _gateway = fx.gateway(&[forge.port]);
     let push = "/acme/foo.git/info/refs?service=git-receive-pack";
     let reply = get(forge.port, push)
         .is(403)
@@ -565,40 +715,6 @@ fn gateway_answers_its_own_probe() {
     assert_eq!(server.lines(), [""; 0]);
 }
 
-/// VERIFIES gateway:https-where-the-client-needs-it
-#[test]
-fn https_where_the_client_needs_it() {
-    let fx = Fixture::new();
-    let forge = Forge::github(&fx);
-    let clone = forge.clone(
-        &fx,
-        "acme/foo",
-        "https://github.com/acme/foo.git",
-        "~/Projects/foo",
-    );
-    // The list opens the folder that holds the state of the program.
-    fx.config(&format!(
-        "{}[jail]\nread_only = [\"~/.local\"]\n",
-        forge.table
-    ));
-    let _gateway = fx.gateway(&[forge.port]);
-
-    let outcome = fx.jail(&clone, "gh api user --jq .login").go().exits(0);
-    assert_eq!(
-        (outcome.stdout.as_str(), outcome.stderr.as_str()),
-        ("ada\n", "")
-    );
-
-    let search = "grep -rl 'PRIVATE KEY' ~ /run /tmp \"$XDG_RUNTIME_DIR\" 2>/dev/null";
-    let on_host = "grep -rl 'PRIVATE KEY' ~/.local/state/agents-bunker";
-    fx.start(&["sh", "-c", on_host]).go().exits(0);
-    let outcome = fx
-        .jail(&clone, &format!("{search}; echo end"))
-        .go()
-        .exits(0);
-    assert_eq!(outcome.stdout, "end\n");
-}
-
 /// VERIFIES gateway:one-port-serves-each-part-of-a-service
 #[test]
 fn one_port_serves_each_part_of_a_service() {
@@ -663,6 +779,76 @@ path = "/**"
         "{:?}",
         forge.web.lines()
     );
+}
+
+/// Sends one request to the socket `DEMO_SOCKET`, and prints the status and the
+/// body of the answer.
+const ASK: &str = r#"
+import http.client, os, socket, sys
+
+server = socket.socket(socket.AF_UNIX)
+server.settimeout(20)
+server.connect(os.environ["DEMO_SOCKET"])
+connection = http.client.HTTPConnection(os.environ["DEMO_HOST"])
+connection.sock = server
+connection.request(sys.argv[1], sys.argv[2])
+answer = connection.getresponse()
+print(answer.status, answer.read().decode())
+"#;
+
+/// VERIFIES gateway:service-can-have-a-socket
+#[test]
+fn service_can_have_a_socket() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.write(project.join("ask.py"), ASK);
+    let server = demo_server();
+    let env = "[session.env]\nDEMO_SOCKET = \"{gateway_socket}\"\nDEMO_HOST = \"{gateway_host}\"\n";
+    let demo = service(
+        &fx,
+        "demo",
+        &server.url,
+        "socket = true",
+        &format!("{DEMO}{env}"),
+    );
+    let quiet = service(&fx, "quiet", &server.url, "socket = true", DEMO);
+    fx.config(&format!(
+        "{}client_settings = false\n{}{LISTED}",
+        quiet.table, demo.table
+    ));
+    let ports = [demo.port, quiet.port];
+    let mut gateway = fx.gateway(&ports);
+    let mut session = fx.session(&project);
+
+    let write = "/api/projects/acme/foo/commits";
+    // The gateway first ends by a signal of systemd, and then by a crash.
+    for end in ["TERM", "KILL", ""] {
+        server.forget();
+        let (code, read) = session.run("python3 ask.py GET /api/items");
+        assert_eq!((code, &read[..4]), (0, "200 "), "before {end:?}: {read}");
+        assert!(read.contains("from the service"), "{read}");
+        let (code, refused) = session.run(&format!("python3 ask.py POST {write}"));
+        assert_eq!((code, &refused[..4]), (0, "403 "), "{refused}");
+        assert!(refused.contains("services.demo.allow.push"), "{refused}");
+        assert_eq!(server.lines(), ["GET /api/items"]);
+        assert_eq!(
+            server.seen()[0].header("authorization"),
+            format!("Bearer {}", demo.token)
+        );
+
+        // The socket of the service with no client settings is not there. The
+        // number of a file is the same on each path to it. `test` looks at the
+        // file itself, because `-type` does not see one that hides another.
+        let find = "find -L ~ /tmp /run \"$XDG_RUNTIME_DIR\" \"$(dirname \"$(readlink -f \"$DEMO_SOCKET\")\")\" -exec test -S {} \\; -exec stat -Lc %d:%i {} \\; | sort -u";
+        let own = "stat -Lc %d:%i \"$DEMO_SOCKET\"";
+        assert_eq!(session.run(find), session.run(own));
+
+        if !end.is_empty() {
+            signal(end, gateway.process.0.id());
+            gateway.process.wait(LIMIT);
+            gateway = fx.gateway(&ports);
+        }
+    }
 }
 
 /// VERIFIES gateway:body-can-name-the-project

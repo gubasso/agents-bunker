@@ -9,18 +9,7 @@ use std::time::Instant;
 use crate::support::fixture::{RAN, RUNS, host_with_other_etc, kill, test_tool};
 use crate::support::http::{Answer, Server};
 use crate::support::process::{LIMIT, Running, Session, signal};
-use crate::support::service::service;
 use crate::support::{Fixture, until};
-
-/// The files where a program of the host can look for the authorities.
-const TRUST_FILES: [&str; 6] = [
-    "/etc/ssl/certs/ca-certificates.crt",
-    "/etc/ssl/certs/ca-bundle.crt",
-    "/etc/ssl/ca-bundle.pem",
-    "/etc/ssl/cert.pem",
-    "/etc/pki/tls/certs/ca-bundle.crt",
-    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
-];
 
 /// A script that saves its state on a stop signal.
 const SAVES: &str = "trap 'sleep 1; echo saved > state; exit 0' TERM HUP
@@ -625,6 +614,20 @@ fn variables_can_name_folders() {
     );
     assert_eq!(fx.read(state.join("note")), "kept\n");
     assert_eq!(agent().go().exits(0).stdout, "done\n");
+
+    fx.config("[jail]\nwritable = [\"$TOOL_DIR\"]\n");
+    let with = |value: &str| fx.jail(&project, RUNS).env("TOOL_DIR", value).go();
+    with(state.to_str().unwrap()).exits(0);
+    with("").exits(0);
+    // One folder exists, and the other one does not.
+    fx.mkdir(project.join("docs"));
+    let missing = state.join("../none").display().to_string();
+    for value in ["docs", &missing] {
+        with(value)
+            .exits(78)
+            .stderr_says(&["TOOL_DIR"])
+            .never_says(&[RAN]);
+    }
 }
 
 /// VERIFIES jail:masked-folder-keeps-named-parts
@@ -645,6 +648,26 @@ fn masked_folder_keeps_named_parts() {
         !fx.exists("~/.demo/other"),
         "the masked folder is not private"
     );
+
+    // Two lists can also show a path inside the folder.
+    for (path, text) in [("settings.json", "set\n"), ("log", "old\n")] {
+        fx.write(format!("~/.demo/{path}"), text);
+    }
+    fx.config(
+        "[jail]\nmasked = [{ path = \"~/.demo\", keep = [\"history\"] }]\nread_only = [\"~/.demo/settings.json\"]\n\
+         writable = [{ path = \"~/.demo/log\", kind = \"file\" }]\n",
+    );
+    let commands = [
+        "grep -q set ~/.demo/settings.json",
+        "echo x >> ~/.demo/settings.json",
+        "echo new >> ~/.demo/log",
+        "cat ~/.demo/login.json",
+        "test \"$(ls -A ~/.demo | tr '\\n' ' ')\" = 'history log settings.json '",
+    ];
+    let expected = [true, false, true, false, true];
+    assert_eq!(fx.can(&project, &commands), expected);
+    assert_eq!(fx.read("~/.demo/settings.json"), "set\n");
+    assert_eq!(fx.read("~/.demo/log"), "old\nnew\n");
 
     // The same holds in each kind of parent, also while the host changes the
     // folder during the session.
@@ -850,63 +873,6 @@ fn configuration_sets_variables() {
         .exits(78)
         .stderr_says(&["TOOL_MODE", "one", "two"])
         .never_says(&[RAN]);
-}
-
-/// VERIFIES jail:gateway-certificate-is-trusted
-#[test]
-fn gateway_certificate_is_trusted() {
-    let fx = Fixture::new();
-    let project = fx.repository("~/Projects/foo");
-    let trusted: Vec<&str> = TRUST_FILES
-        .into_iter()
-        .filter(|path| Path::new(path).exists())
-        .collect();
-    assert!(
-        !trusted.is_empty(),
-        "the test needs a host with a trust file of {TRUST_FILES:?}"
-    );
-
-    let sums = format!("cat {} | cksum", trusted.join(" "));
-    let on_host = fx.start(&["sh", "-c", &sums]).go().exits(0).stdout;
-    assert_eq!(fx.jail(&project, &sums).go().exits(0).stdout, on_host);
-
-    // The server speaks the simple HTTP protocol of git, which is one list.
-    let commit = "0123456789012345678901234567890123456789";
-    let list = format!("{commit}\trefs/heads/main\n");
-    let server = Server::start(move |seen| match seen.path.as_str() {
-        "/demo.git/info/refs" => Answer::text(200, &list),
-        "/demo.git/HEAD" => Answer::text(200, "ref: refs/heads/main\n"),
-        _ => Answer::text(404, ""),
-    });
-    let demo = service(
-        &fx,
-        "demo",
-        &server.url,
-        "tls = true",
-        "[[rules]]\naction = \"read\"\nmethods = [\"GET\"]\npath = \"/**\"\nreason = \"A read\"\n",
-    );
-    fx.config(&demo.table);
-    let _gateway = fx.gateway(&[demo.port]);
-
-    for name in ["127.0.0.1", "localhost"] {
-        for path in &trusted {
-            let script = format!(
-                "env -i \"$(command -v git)\" -c http.sslCAInfo={path} ls-remote https://{name}:{}/demo.git",
-                demo.port
-            );
-            fx.jail(&project, &script).go().exits(0).says(&[commit]);
-        }
-    }
-    let script = format!(
-        "test \"$SSL_CERT_FILE\" = \"$GIT_SSL_CAINFO\" && git ls-remote https://127.0.0.1:{}/demo.git",
-        demo.port
-    );
-    fx.jail(&project, &script).go().exits(0).says(&[commit]);
-    // The bundle still holds each authority of the host.
-    let search_line = format!("tail -n 2 {} | head -n 1", trusted[0]);
-    let line = fx.start(&["sh", "-c", &search_line]).go().exits(0).stdout;
-    let search = format!("grep -cF -- '{}' \"$SSL_CERT_FILE\"", line.trim());
-    fx.jail(&project, &search).go().exits(0);
 }
 
 /// VERIFIES jail:variables-of-the-caller-pass

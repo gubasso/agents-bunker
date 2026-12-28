@@ -8,7 +8,7 @@ use std::process::{ChildStdin, Command, Stdio};
 use super::fixture::{Fixture, test_tool};
 use super::process::{LIMIT, Running, until};
 
-/// A command of the program in a terminal.
+/// A command in a terminal.
 pub struct Terminal {
     process: Running,
     input: ChildStdin,
@@ -18,15 +18,19 @@ pub struct Terminal {
 impl Terminal {
     /// Starts the program with arguments that need no quotes.
     pub fn start(fx: &Fixture, args: &[&str]) -> Self {
+        Self::shell(fx, &format!("exec \"$AB\" {}", args.join(" ")))
+    }
+
+    /// Starts a line of a shell.
+    pub fn shell(fx: &Fixture, line: &str) -> Self {
         let output = fx.new_log("terminal");
-        let line = format!("exec \"$AB\" {}", args.join(" "));
         let script = test_tool("script");
         let command = [
             script.to_str().unwrap(),
             "--quiet",
             "--return",
             "--command",
-            &line,
+            line,
             "/dev/null",
         ];
         let mut child = fx
@@ -75,30 +79,41 @@ impl Terminal {
         );
     }
 
+    /// Runs `stty` on the terminal, and returns what it printed.
+    fn stty(&self, args: &[&str]) -> Option<String> {
+        let child = self.process.0.id();
+        let children = fs::read_to_string(format!("/proc/{child}/task/{child}/children")).ok()?;
+        let program = children.split_whitespace().next()?;
+        let output = Command::new("stty")
+            .arg("-F")
+            .arg(format!("/proc/{program}/fd/0"))
+            .args(args)
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        output.status.success().then_some(text)
+    }
+
     /// Waits until the program turned the echo of the terminal off.
     pub fn wait_for_no_echo(&mut self) {
-        let child = self.process.0.id();
         until(LIMIT, "the terminal has no echo", || {
             assert!(
                 self.process.ended().is_none(),
                 "the program ended early: {}",
                 self.text()
             );
-            let children =
-                fs::read_to_string(format!("/proc/{child}/task/{child}/children")).ok()?;
-            let program = children.split_whitespace().next()?;
-            let state = Command::new("stty")
-                .arg("-F")
-                .arg(format!("/proc/{program}/fd/0"))
-                .arg("-a")
-                .output()
-                .ok()?;
-            let state = String::from_utf8_lossy(&state.stdout).into_owned();
-            state
+            self.stty(&["-a"])?
                 .split_whitespace()
                 .any(|word| word == "-echo")
                 .then_some(())
         });
+    }
+
+    /// Changes the size of the window.
+    pub fn resize(&self, rows: u16, columns: u16) {
+        let size = [rows, columns].map(|count| count.to_string());
+        self.stty(&["rows", &size[0], "columns", &size[1]])
+            .expect("the terminal takes a size");
     }
 
     pub fn type_line(&mut self, text: &str) {

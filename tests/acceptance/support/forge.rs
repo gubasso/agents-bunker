@@ -62,20 +62,35 @@ impl Forge {
         Self::start(fx, "github", github_api)
     }
 
+    /// The same GitHub, where `first` answers each API request that it knows.
+    pub fn github_with(
+        fx: &Fixture,
+        first: impl Fn(&Seen) -> Option<Answer> + Clone + Send + Sync + 'static,
+    ) -> Self {
+        Self::start(fx, "github", move |seen| {
+            first(seen).unwrap_or_else(|| github_api(seen))
+        })
+    }
+
     /// A GitLab that the shipped file `gitlab` serves.
     pub fn gitlab(fx: &Fixture) -> Self {
         Self::start(fx, "gitlab", gitlab_api)
     }
 
-    fn start(fx: &Fixture, name: &str, api: fn(&Seen) -> Answer) -> Self {
+    fn start(
+        fx: &Fixture,
+        name: &str,
+        api: impl Fn(&Seen) -> Answer + Clone + Send + Sync + 'static,
+    ) -> Self {
         let (token, source) = token_file(fx, name);
         let tokens: Tokens = Arc::new(Mutex::new(vec![token.clone()]));
         let port = fx.port();
         let repositories = fx.mkdir(format!("{name}-{port}"));
         let git = GitServer::new(fx, &repositories);
+        let of_api = api.clone();
         let answer = move |seen: &Seen| {
             if seen.path.starts_with("/api/") {
-                api(seen)
+                of_api(seen)
             } else {
                 git.answer(seen)
             }

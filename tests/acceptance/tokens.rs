@@ -5,8 +5,8 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::support::Fixture;
 use crate::support::fixture::{Change, Outcome, RAN, RUNS, changes};
 use crate::support::forge::{Forge, carries};
-use crate::support::http::get;
+use crate::support::http::{Answer, Server, get};
 use crate::support::issuer::{APP, Issuer, moment_after};
 use crate::support::process::{LIMIT, throughout, until};
 use crate::support::service::{DEMO, demo_server, service, token_file};
@@ -132,6 +132,25 @@ fn secret_has_a_source() {
         get(demo.port, "/api/a").is(503);
         assert_eq!(server.lines(), [""; 0], "{text}");
     }
+
+    // The command gives a new token, and the service refuses the old one.
+    let next = fx.secret("next");
+    let valid = Arc::new(Mutex::new(demo.token));
+    let current = Arc::clone(&valid);
+    let strict = Server::start(move |seen| {
+        let known = carries(seen, &current.lock().expect("the token"));
+        Answer::text(if known { 200 } else { 401 }, "")
+    });
+    let port = service(&fx, "strict", &strict.url, "", DEMO).port;
+    fx.config(&format!(
+        "[services.strict]\nport = {port}\ntoken = {{ command = \"{show}\" }}\n"
+    ));
+    let _gateway = fx.gateway(&[port]);
+    get(port, "/api/a").is(200);
+    fx.write(&file, &format!("{next}\n"));
+    *valid.lock().expect("the token") = next;
+    get(port, "/api/a").is(401);
+    get(port, "/api/a").is(200);
 }
 
 /// VERIFIES tokens:secret-file-is-hidden-in-the-jail

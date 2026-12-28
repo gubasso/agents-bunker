@@ -552,6 +552,29 @@ fn session_gets_only_enabled_services() {
     let line = format!("http://{host} {host}\n");
     assert_eq!(outcome.stdout, line.repeat(2));
     assert_eq!(fx.read("~/.config/demo/client"), "the login of the user\n");
+
+    // A service file can give the local address another name, which a service with
+    // no client settings does not use.
+    let renamed = service(
+        &fx,
+        "renamed",
+        "http://127.0.0.1:1",
+        "local_host = \"localhost\"",
+        &format!(
+            "{DEMO}\n[git]\naddresses = [\"https://renamed.example/\"]\n[session.env]\nRENAMED = \"{{gateway_url}}\"\n"
+        ),
+    );
+    let script = "echo \"$RENAMED\"; git ls-remote --get-url https://renamed.example/a";
+    for (more, local) in [
+        ("", "localhost"),
+        ("client_settings = false\n", "127.0.0.1"),
+    ] {
+        fx.config(&format!("{}{more}", renamed.table));
+        let url = format!("http://{local}:{}", renamed.port);
+        let variable = if more.is_empty() { url.as_str() } else { "" };
+        let outcome = fx.jail(&project, script).go().exits(0);
+        assert_eq!(outcome.stdout, format!("{variable}\n{url}/a\n"));
+    }
 }
 
 /// VERIFIES services:list-names-each-rule

@@ -11,7 +11,7 @@ use crate::support::Fixture;
 use crate::support::agent::{AGENTS, Agent, BIN};
 use crate::support::fixture::program;
 use crate::support::forge::{APP, Forge, INSTALLATION, shipped_file};
-use crate::support::http::{Seen, send, send_json};
+use crate::support::http::{Seen, send_json};
 use crate::support::issuer::{app_key, moment_after};
 use crate::support::process::{LIMIT, until};
 use crate::support::ssh::SshServer;
@@ -19,15 +19,15 @@ use crate::support::ssh::SshServer;
 /// The address of a clone of `acme/foo` on GitHub.
 const GITHUB: &str = "https://github.com/acme/foo.git";
 
-/// The shipped services: the name, the port, HTTPS, and an address of its own.
-const SERVICES: [(&str, i64, bool, bool); 7] = [
-    ("github", 48101, true, true),
-    ("gitlab", 48102, false, true),
-    ("firecrawl", 48103, false, true),
-    ("jira", 48104, false, false),
-    ("git", 48105, false, false),
-    ("gitolite", 48106, false, false),
-    ("storage", 48107, false, false),
+/// The shipped services: the name, the port, and a default address.
+const SERVICES: [(&str, i64, bool); 7] = [
+    ("github", 48101, true),
+    ("gitlab", 48102, true),
+    ("firecrawl", 48103, true),
+    ("jira", 48104, false),
+    ("git", 48105, false),
+    ("gitolite", 48106, false),
+    ("storage", 48107, false),
 ];
 
 /// The actions of the shipped files: the name, the default, whether the project
@@ -533,18 +533,13 @@ fn pushes(forge: &str) -> Vec<Asked> {
     ]
 }
 
-/// A forge whose service file serves plain HTTP, so that a test can send each
-/// request itself.
-fn plain(fx: &Fixture, name: &str) -> Forge {
-    let forge = if name == "github" {
+/// The forge that a shipped file serves.
+fn forge_of(fx: &Fixture, name: &str) -> Forge {
+    if name == "github" {
         Forge::github(fx)
     } else {
         Forge::gitlab(fx)
-    };
-    forge.adapt(fx, name, name, |file| {
-        file.remove("tls");
-    });
-    forge
+    }
 }
 
 /// The line that lists `acme/foo` under a service.
@@ -619,7 +614,7 @@ fn product_knowledge_is_only_in_files() {
             [gitlab_work(), gitlab_risks(), pushes("gitlab")].concat(),
         ),
     ] {
-        let forge = plain(&fx, name);
+        let forge = forge_of(&fx, name);
         let decide = |service: &str| {
             fx.config(&format!(
                 "{}{}",
@@ -667,7 +662,7 @@ fn forges_and_services_are_shipped() {
     let fx = Fixture::new();
     let list = fx.ab(&["catalog", "list", "services"]).go().exits(0).stdout;
 
-    for (name, port, tls, address) in SERVICES {
+    for (name, port, address) in SERVICES {
         assert!(
             list.lines()
                 .any(|line| line.split_whitespace().any(|word| word == name)),
@@ -675,8 +670,8 @@ fn forges_and_services_are_shipped() {
         );
         let file = shipped_file(&fx, &format!("services/{name}"));
         assert_eq!(file["port"].as_integer(), Some(port), "{name}");
-        let serves_tls = file.get("tls").and_then(toml::Value::as_bool);
-        assert_eq!(serves_tls.unwrap_or_default(), tls, "{name}");
+        let local = file.get("local_host").and_then(toml::Value::as_str);
+        assert_eq!(local == Some("localhost"), name == "github", "{name}");
         assert_eq!(file.contains_key("url"), address, "{name}");
 
         if name == "storage" {
@@ -772,6 +767,60 @@ fn direnv_loads_the_personal_values() {
     assert_eq!(jail.exits(0).stdout, "envrc ; \n");
 }
 
+/// A session of Claude Code reads the settings of the user, writes only its own
+/// history, and sees nothing else of the state folder.
+fn claude_keeps_its_folder_apart(fx: &Fixture, project: &Path, folder: &str, client: &str) {
+    const READ: [&str; 8] = [
+        "settings.json",
+        "CLAUDE.md",
+        "skills/one/SKILL.md",
+        "agents/one.md",
+        "commands/one.md",
+        "rules/one.md",
+        "plugins/one.json",
+        "output-styles/one.md",
+    ];
+    const KEPT: [&str; 4] = [
+        "projects/one.jsonl",
+        "plans/one.md",
+        "tasks/one.json",
+        "history.jsonl",
+    ];
+    for path in READ.iter().chain(&KEPT) {
+        fx.write(format!("{folder}/{path}"), "of the user\n");
+    }
+    fx.write(format!("{folder}/file-history/one"), "a changed file\n");
+    let own = format!("{{ \"key\": \"{}\" }}\n", fx.secret("server"));
+    fx.write(client, &own);
+    fx.setup();
+    let run = |script: &str| {
+        let start = fx.ab(&["run", "--profile", "claude", "--", "sh", "-c", script]);
+        start.dir(project).go().exits(0).stdout
+    };
+
+    for path in READ {
+        let file = format!("{folder}/{path}");
+        let script = format!(
+            "cat {file}; (echo changed >> {file}) 2>/dev/null; rm -f {file} 2>/dev/null; cat {file}"
+        );
+        assert_eq!(run(&script), "of the user\n".repeat(2), "{path}");
+        assert_eq!(fx.read(&file), "of the user\n", "{path}");
+    }
+    for path in KEPT {
+        let file = format!("{folder}/{path}");
+        run(&format!("echo of the agent >> {file}"));
+        let kept = "of the user\nof the agent\n";
+        assert_eq!(run(&format!("cat {file}")), kept, "{path}");
+        assert_eq!(fx.read(&file), kept, "{path}");
+    }
+    // The search prints a secret that it finds, which fails the test.
+    let hidden = format!(
+        "cat {folder}/file-history/one 2>/dev/null; test -s {client} && echo its own; grep -s planted- {client} || true"
+    );
+    assert_eq!(run(&hidden), "its own\n");
+    assert_eq!(fx.read(client), own);
+}
+
 /// VERIFIES shipped-files:four-agents-are-shipped
 #[test]
 fn four_agents_are_shipped() {
@@ -799,6 +848,12 @@ fn four_agents_are_shipped() {
         );
         assert_eq!(run("hello"), "answer 2\n", "{name} lost its state");
     }
+
+    claude_keeps_its_folder_apart(&fx, &project, "~/.claude", "~/.claude.json");
+    // The user can name another folder, which then also holds the client file.
+    let other = "~/kept/claude";
+    fx.set_env("CLAUDE_CONFIG_DIR", fx.path(other));
+    claude_keeps_its_folder_apart(&fx, &project, other, "~/kept/claude/.claude.json");
 
     // OpenCode keeps its sessions in one database, and pi writes a renewed login
     // into the file of the old one.
@@ -894,7 +949,7 @@ fn direnv_trust_stays_in_the_jail() {
 #[test]
 fn daily_work_passes_by_default() {
     let fx = Fixture::new();
-    let gitlab = plain(&fx, "gitlab");
+    let gitlab = Forge::gitlab(&fx);
     let github = Forge::github(&fx);
     fx.config(&format!(
         "{}{}{}{}",
@@ -922,13 +977,7 @@ fn daily_work_passes_by_default() {
         fx.jail(&clone, "gh issue comment 1 --body text")
             .go()
             .exits(0);
-    }
 
-    github.adapt(&fx, "github", "github", |file| {
-        file.remove("tls");
-    });
-    {
-        let _gateway = fx.gateway(&[github.port, gitlab.port]);
         decides(github.port, &github_work(), "allow");
         let (method, path, body, _) = &gitlab_work()[0];
         send_json(method, gitlab.port, path, body).is(201);
@@ -942,7 +991,7 @@ fn daily_work_passes_by_default() {
 #[test]
 fn risky_actions_are_refused_by_default() {
     let fx = Fixture::new();
-    let gitlab = plain(&fx, "gitlab");
+    let gitlab = Forge::gitlab(&fx);
     let github = Forge::github(&fx);
     fx.config(&format!(
         "{}{}{}{}",
@@ -952,8 +1001,8 @@ fn risky_actions_are_refused_by_default() {
         listed("gitlab")
     ));
     let clone = github.clone(&fx, "acme/foo", GITHUB, "~/Projects/foo");
+    let _gateway = fx.gateway(&[github.port, gitlab.port]);
     {
-        let _gateway = fx.gateway(&[github.port, gitlab.port]);
         let review = fx.jail(&clone, "gh pr review 1 --approve").go();
         assert_ne!(review.code, 0, "{review:#?}");
         review.says(&["403", "services.github.allow.approve"]);
@@ -964,10 +1013,6 @@ fn risky_actions_are_refused_by_default() {
         );
     }
 
-    github.adapt(&fx, "github", "github", |file| {
-        file.remove("tls");
-    });
-    let _gateway = fx.gateway(&[github.port, gitlab.port]);
     for (forge, risks) in [(&github, github_risks()), (&gitlab, gitlab_risks())] {
         decides(forge.port, &risks, "refuse");
         forge.forget();
@@ -990,15 +1035,14 @@ fn risky_actions_are_refused_by_default() {
 fn push_covers_every_way_to_change_a_ref() {
     let fx = Fixture::new();
     for name in ["github", "gitlab"] {
-        let forge = plain(&fx, name);
+        let forge = forge_of(&fx, name);
         let table = format!("{}{}", forge.table, listed(name));
         fx.config(&table);
         {
             let _gateway = fx.gateway(&[forge.port]);
             decides(forge.port, &pushes(name), "refuse");
             for (method, path, body, _) in pushes(name) {
-                let json = [("content-type", "application/json")];
-                send(method, forge.port, path, &json, body.to_string())
+                send_json(method, forge.port, path, &body)
                     .is(403)
                     .says(&[&format!("services.{name}.allow.push")]);
             }
@@ -1017,7 +1061,7 @@ fn gh_works_inside_a_clone() {
     let fx = Fixture::new();
     let github = Forge::github(&fx);
     fx.config(&github.table);
-    let _gateway = fx.gateway(&[github.port]);
+    let gateway = fx.gateway(&[github.port]);
 
     github.repository(&fx, "acme/bar");
     let foo = github.clone(&fx, "acme/foo", GITHUB, "~/Projects/foo");
@@ -1044,6 +1088,36 @@ fn gh_works_inside_a_clone() {
             };
             assert!(names(name) && !names(other), "in {name}: {asked:?}");
         }
+    }
+    drop(gateway);
+
+    // Both forges have a project `acme/foo`, and `gh` uses the one of GitHub only
+    // in a clone of GitHub.
+    let gitlab = Forge::gitlab(&fx);
+    fx.config(&format!("{}{}", github.table, gitlab.table));
+    let _gateway = fx.gateway(&[github.port, gitlab.port]);
+    for (number, origin) in [
+        "https://gitlab.com/acme/foo.git",
+        "git@gitlab.com:acme/foo.git",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let path = format!("~/Projects/of-gitlab-{number}");
+        let clone = gitlab.clone(&fx, "acme/foo", origin, &path);
+        let mut session = fx.session(&clone);
+        github.forget();
+        let (code, output) = session.run("gh pr list");
+        assert_ne!(code, 0, "{origin}: {output}");
+        let asked = github.api.seen();
+        let about =
+            |seen: &Seen| format!("{}?{} {}", seen.path, seen.query, seen.text()).contains("acme");
+        assert!(!asked.iter().any(about), "{origin}: {asked:?}");
+        // The failure has no other reason than the clone.
+        let (code, output) = session.run(&format!("cd {} && gh pr list", foo.display()));
+        assert_eq!(code, 0, "{output}");
+        assert!(output.contains("The first change of"), "{output}");
+        assert!(github.api.seen().iter().any(about));
     }
 }
 

@@ -15,6 +15,7 @@
 mod support;
 
 mod agents;
+mod answers;
 mod catalog;
 mod config;
 mod doctor;

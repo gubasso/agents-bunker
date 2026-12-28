@@ -3,7 +3,8 @@
 
 use std::convert::Infallible;
 use std::future::poll_fn;
-use std::net::{Ipv4Addr, TcpListener};
+use std::io::{Read as _, Write as _};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -114,6 +115,9 @@ impl Reply {
     }
 }
 
+/// The error of a request that got no whole answer before the limit.
+pub const LATE: &str = "no answer in time";
+
 /// Sends one request, and returns the whole answer or the error of the
 /// connection. The path goes out as it is.
 pub fn try_send(
@@ -161,8 +165,31 @@ pub fn try_send(
         };
         tokio::time::timeout(LIMIT * 2, work)
             .await
-            .map_err(|_| "no answer in time".to_owned())?
+            .map_err(|_| LATE.to_owned())?
     })
+}
+
+/// Sends the bytes of a request as they are, and returns the status of the
+/// answer, or nothing when the connection ends with no answer.
+#[track_caller]
+pub fn send_bytes(port: u16, request: &[u8]) -> Option<u16> {
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("a connection");
+    stream.set_read_timeout(Some(LIMIT)).expect("a limit");
+    // The server can close the connection before it read the whole request.
+    let _ = stream.write_all(request);
+    let mut answer = Vec::new();
+    let mut piece = [0; 1024];
+    while !answer.windows(4).any(|end| end == b"\r\n\r\n") {
+        match stream.read(&mut piece) {
+            Ok(0) => return None,
+            Ok(count) => answer.extend_from_slice(&piece[..count]),
+            Err(why) if why.kind() == std::io::ErrorKind::ConnectionReset => return None,
+            Err(why) => panic!("{LATE}: {why}: {}", String::from_utf8_lossy(request)),
+        }
+    }
+    let text = String::from_utf8_lossy(&answer);
+    let status = text.split(' ').nth(1).and_then(|code| code.parse().ok());
+    Some(status.unwrap_or_else(|| panic!("no status: {text}")))
 }
 
 /// Sends one request that must get an answer.

@@ -44,6 +44,40 @@ fn any_program_can_start_an_agent() {
     outcome.exits(0);
 }
 
+/// VERIFIES agents:arguments-reach-the-command-unchanged
+#[test]
+fn arguments_reach_the_command_unchanged() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let show = "#!/bin/sh\nprintf '%s\\n' \"$@\"\n";
+    fx.script("bin/show-args", show);
+    fx.script("bin/show-more", show);
+    fx.catalog(
+        "agents/more",
+        "description = \"An agent\"\ncommand = \"show-more\"\nargs = [\"--first\", \"of the file\"]\n",
+    );
+    fx.config(BIN);
+
+    let own = ["--", "--help", "--profile", "x"];
+    let odd = ["", "two words", "$HOME *", "--", "-h", "--"];
+    for (start, args, before) in [
+        (&["show-args"][..], &own[..], &[][..]),
+        (&["--", "show-args"], &own, &[]),
+        (&["show-args"], &odd, &[]),
+        (&["show-more"], &own, &["--first", "of the file"]),
+        (
+            &["--profile", "more", "show-args"],
+            &own,
+            &["--first", "of the file"],
+        ),
+    ] {
+        let line = [&["run"], start, args].concat();
+        let outcome = fx.ab(&line).dir(&project).go().exits(0);
+        let expected = [before, args].concat().join("\n") + "\n";
+        assert_eq!(outcome.stdout, expected, "{line:?}");
+    }
+}
+
 /// VERIFIES agents:profile-is-chosen-by-name-or-command
 #[test]
 fn profile_is_chosen_by_name_or_command() {
@@ -92,6 +126,34 @@ fn profile_is_chosen_by_name_or_command() {
         .dir(&project)
         .go()
         .exits(64);
+
+    // A session file can name the root of the main checkout.
+    fx.catalog(
+        "agents/helper",
+        "description = \"An agent\"\ncommand = \"robot\"\nsession_files = [{ path = \"~/.robot.client\", content = \"in {main_checkout}\\n\" }]\n",
+    );
+    let worktree = fx.path("~/Projects/foo-fix");
+    let path = worktree.to_str().unwrap();
+    fx.git(&project, &["worktree", "add", "-q", path]);
+    let below = fx.mkdir(project.join("docs"));
+    let outside = fx.mkdir("~/Projects/plain");
+    for (folder, root) in [
+        (&project, &project),
+        (&below, &project),
+        (&worktree, &project),
+        (&outside, &outside),
+    ] {
+        let script = [
+            "run",
+            "--profile",
+            "helper",
+            "sh",
+            "-c",
+            "cat ~/.robot.client",
+        ];
+        let outcome = fx.ab(&script).dir(folder).go().exits(0);
+        assert_eq!(outcome.stdout, format!("in {}\n", root.display()));
+    }
 }
 
 /// VERIFIES agents:agent-file-extends-another

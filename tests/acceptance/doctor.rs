@@ -15,7 +15,7 @@ use crate::support::storage::Storage;
 use crate::support::x_server::{another_is_open, x_server};
 
 /// Each check with its category and its kind.
-const CHECKS: [(&str, &str, &str); 31] = [
+const CHECKS: [(&str, &str, &str); 30] = [
     ("system-supported", "host", "hard"),
     ("setup-complete", "host", "hard"),
     ("protocols-file", "host", "soft"),
@@ -32,7 +32,6 @@ const CHECKS: [(&str, &str, &str); 31] = [
     ("desktop-closed", "jail", "hard"),
     ("gateway-running", "network", "hard"),
     ("local-address-only", "network", "hard"),
-    ("certificate-trusted", "network", "hard"),
     ("services-answer", "network", "hard"),
     ("client-settings", "network", "hard"),
     ("permissions-match", "network", "hard"),
