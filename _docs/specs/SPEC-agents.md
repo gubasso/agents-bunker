@@ -11,6 +11,7 @@
   - [`agents:login-is-hidden-where-possible` — The login is hidden where the agent can work without the file](#agentslogin-is-hidden-where-possible--the-login-is-hidden-where-the-agent-can-work-without-the-file)
   - [`agents:token-variable-is-handed-over` — A login token leaves the environment](#agentstoken-variable-is-handed-over--a-login-token-leaves-the-environment)
   - [`agents:needed-login-is-an-accepted-risk` — A login that must be visible is a stated risk](#agentsneeded-login-is-an-accepted-risk--a-login-that-must-be-visible-is-a-stated-risk)
+  - [`agents:agent-uses-no-server-outside` — An agent uses no server outside the jail](#agentsagent-uses-no-server-outside--an-agent-uses-no-server-outside-the-jail)
   - [`agents:agent-project-files-are-protected` — The settings of the agent in a project are protected](#agentsagent-project-files-are-protected--the-settings-of-the-agent-in-a-project-are-protected)
   - [`agents:listed-agents-open-in-each-session` — A listed agent works in each session](#agentslisted-agents-open-in-each-session--a-listed-agent-works-in-each-session)
 
@@ -76,7 +77,9 @@ Verify: `cargo nextest run --test acceptance -E 'test(=agents::agent_file_holds_
 
 ### `agents:login-is-hidden-where-possible` — The login is hidden where the agent can work without the file
 
-Where an agent can start with no login file in the jail, its agent file MUST hide that file.
+Where an agent can use the login of the user with no login file in the jail, its agent file MUST hide that file.
+
+A provider key in a variable is another login and does not count.
 
 A login in the same file as the state of its agent stays visible, and `agents:needed-login-is-an-accepted-risk` covers it.
 
@@ -111,6 +114,20 @@ Where an agent or a tool needs its login file in the jail, its catalog file MUST
 - THEN the output names the file and that reason, and the check passes
 
 Verify: `cargo nextest run --test acceptance -E 'test(=agents::needed_login_is_an_accepted_risk)'`
+
+### `agents:agent-uses-no-server-outside` — An agent uses no server outside the jail
+
+The jail MUST keep each agent away from a server of that agent that runs outside the jail, and show no file that holds the login of such a server.
+
+Such a server runs the tools of the agent, so its commands would run outside the jail. The rule also holds where a command in the jail starts the agent itself.
+
+#### Scenario: A server of OpenCode on the host
+
+- GIVEN a server of OpenCode runs on the host, and its files hold its address and its password
+- WHEN a session starts OpenCode, with `agents-bunker run` or from a command in the jail
+- THEN that server receives no request, and no file in the jail holds the password
+
+Verify: `cargo nextest run --test acceptance -E 'test(=agents::agent_uses_no_server_outside)'`
 
 ### `agents:agent-project-files-are-protected` — The settings of the agent in a project are protected
 

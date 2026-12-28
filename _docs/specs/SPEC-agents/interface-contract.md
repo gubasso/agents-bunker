@@ -34,12 +34,15 @@ These facts serve `agents:token-variable-is-handed-over`. They come from a measu
 
 ## Facts about OpenCode
 
-These facts serve `agents:login-is-hidden-where-possible` and `shipped-files:four-agents-are-shipped`. They come from a measurement with OpenCode 2.6.7.
+These facts serve `agents:login-is-hidden-where-possible`, `agents:agent-uses-no-server-outside`, and `shipped-files:four-agents-are-shipped`. They come from a measurement with OpenCode 2.6.7.
 
 - OpenCode keeps its stored logins and its sessions in one database, `$XDG_DATA_HOME/opencode/opencode.db`, with the files `opencode.db-wal` and `opencode.db-shm` beside it.
 - OpenCode copies the logins of an `auth.json` in the same folder into the database. After that, it works without the file.
 - OpenCode also takes a key from the variable of a provider, such as `ANTHROPIC_API_KEY`, with no stored login.
-- OpenCode starts a server in the background, and that server stays after the command ends.
+- OpenCode starts one server for each user in the background, and that server stays after the command ends. Each later `opencode` of the user connects to it, and the server runs the tools.
+- `$XDG_STATE_HOME/opencode/service.json` holds the address and the password of that server. `$XDG_CONFIG_HOME/opencode/service.json` holds the same password.
+- With `--standalone`, `opencode` starts a private server in place of the shared one.
+- Where `opencode` cannot see the first file, it starts its own server on the fixed port 49374, and stops with an error when that port is in use. The key `port` in the second file sets another port.
 
 ## Facts about pi
 

@@ -102,4 +102,5 @@ These facts serve `shipped-files:starting-set-of-tools` and `tools:large-files-t
 - An address `webdav://<host>:<port>` uses plain HTTP. With an address `http://`, DVC does not send `user` and `password` in a form that a WebDAV server accepts.
 - The folder that the address names must exist, because DVC does not create it. The root of the server works.
 - A remote in the global configuration of DVC works with no change in the project.
+- DVC reads neither the address nor the login of a remote from a variable. They stand in the remote that the user adds.
 - DVC writes to `/var/tmp/dvc` and stops when it cannot. With `DVC_SITE_CACHE_DIR` set to a writable folder, it works.
