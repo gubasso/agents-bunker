@@ -2,7 +2,12 @@
 
 `agents-bunker` runs a coding agent in a jail that shows it only the allowed files, and serves the network services of the user through a gateway that holds every credential. It is a command-line program for Linux, on x86_64 and aarch64.
 
-No release exists yet, and the program has no command yet.
+No release exists yet, and the program has no jail and no gateway yet. These commands work:
+
+- `agents-bunker config options` prints each setting of `~/.config/agents-bunker/config.toml` with its type, its accepted values, its default, and its meaning. A setting has no effect yet.
+- `agents-bunker config migrate` prints the configuration in the current format.
+- `agents-bunker catalog list` shows the service, tool, and agent files, and `agents-bunker catalog view services/github` prints one of them. To change a file, copy it to `~/.config/agents-bunker/services/github.toml` and edit the copy.
+- `agents-bunker doctor config` names each error of the configuration with its file and its line.
 
 ## Development
 

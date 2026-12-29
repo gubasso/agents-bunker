@@ -1,0 +1,45 @@
+version = 1
+description = "Claude Code"
+command = "claude"
+skills = "~/.claude/skills"
+protected_project_files = [".claude/settings.json", ".claude/settings.local.json", ".mcp.json"]
+read_only = [
+  "~/.claude/settings.json",
+  "~/.claude/CLAUDE.md",
+  "~/.claude/skills",
+  "~/.claude/agents",
+  "~/.claude/commands",
+  "~/.claude/rules",
+  "~/.claude/plugins",
+  "~/.claude/output-styles",
+  "$CLAUDE_CONFIG_DIR/settings.json",
+  "$CLAUDE_CONFIG_DIR/CLAUDE.md",
+  "$CLAUDE_CONFIG_DIR/skills",
+  "$CLAUDE_CONFIG_DIR/agents",
+  "$CLAUDE_CONFIG_DIR/commands",
+  "$CLAUDE_CONFIG_DIR/rules",
+  "$CLAUDE_CONFIG_DIR/plugins",
+  "$CLAUDE_CONFIG_DIR/output-styles",
+]
+masked = [
+  { path = "~/.claude", keep = ["projects", "plans", "tasks"] },
+  { path = "$CLAUDE_CONFIG_DIR", keep = ["projects", "plans", "tasks"] },
+]
+writable = [
+  { path = "~/.claude/history.jsonl", kind = "file" },
+  { path = "$CLAUDE_CONFIG_DIR/history.jsonl", kind = "file" },
+]
+
+# Its own file, because the one of the user holds the keys of MCP servers.
+[[session_files]]
+path = "~/.claude.json"
+content = '{ "hasCompletedOnboarding": true, "projects": { "{main_checkout}": { "hasTrustDialogAccepted": true } } }'
+
+[[session_files]]
+path = "$CLAUDE_CONFIG_DIR/.claude.json"
+content = '{ "hasCompletedOnboarding": true, "projects": { "{main_checkout}": { "hasTrustDialogAccepted": true } } }'
+
+[login]
+files = ["~/.claude/.credentials.json", "$CLAUDE_CONFIG_DIR/.credentials.json"]
+token_env = "CLAUDE_CODE_OAUTH_TOKEN"
+pipe_env = "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"

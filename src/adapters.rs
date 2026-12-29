@@ -1,0 +1,4 @@
+//! The programs and systems outside. Each adapter has a trait, so that a unit
+//! test uses a fake.
+
+pub mod files;

@@ -39,6 +39,11 @@ These jobs run only in CI:
 
 The devshell sets `AGENTS_BUNKER_TEST_TOOLS` to a folder with the programs that the tests run as clients and servers. The folder is not on the `PATH` of the devshell. A test that needs it puts it on its own `PATH`.
 
+## Settings and shipped files
+
+- The Rust types in `src/config/types.rs` give the reader of the configuration, its messages, and `config options`. The comment of a field is the meaning that a user reads.
+- The files in `src/catalog/` hold everything that the program knows about a service, a tool, or an agent. The list `SHIPPED` in `src/catalog/entries.rs` names each one.
+
 ## Workflow of a change
 
 `master` is the only permanent branch. Each change has its own branch, in its own linked worktree.

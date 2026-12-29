@@ -1,0 +1,20 @@
+version = 1
+description = "Jira, on the server of a company or in the cloud"
+port = 48104
+test = { method = "GET", path = "/rest/api/2/myself", status = 200 }
+
+[actions]
+read = { default = true, listed_only = false, covers = "Each read, a clone, and a fetch" }
+issues = { default = true, listed_only = true, covers = "Create and change an issue" }
+comments = { default = true, listed_only = true, covers = "Comments, reactions, and discussion notes" }
+labels = { default = true, listed_only = true, covers = "Labels of an issue and a pull request" }
+write = { default = true, listed_only = true, covers = "Each other change of Jira" }
+delete = { default = false, listed_only = true, covers = "Each delete" }
+tokens = { default = false, listed_only = true, covers = "Each request about tokens, a read included" }
+
+[[rules]]
+action = "read"
+methods = ["GET", "HEAD"]
+path = "/rest/api/**"
+reason = "A read changes nothing in Jira"
+source = "https://developer.atlassian.com/server/jira/platform/rest-apis/"

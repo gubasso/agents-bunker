@@ -1,0 +1,108 @@
+//! The file system of the host.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::path::Path;
+
+/// Reads files and folders. No function changes one.
+pub trait Files {
+    /// The content of a file.
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
+    /// The names in a folder.
+    fn names(&self, folder: &Path) -> io::Result<Vec<OsString>>;
+    /// Tells whether nothing stands at a path. A link to nothing is something:
+    /// its user wants the settings that it lost, such as a hidden folder.
+    fn is_missing(&self, path: &Path) -> bool;
+}
+
+/// The files of the host.
+pub struct HostFiles;
+
+impl Files for HostFiles {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        fs::read(path)
+    }
+
+    fn names(&self, folder: &Path) -> io::Result<Vec<OsString>> {
+        fs::read_dir(folder)?
+            .map(|entry| Ok(entry?.file_name()))
+            .collect()
+    }
+
+    fn is_missing(&self, path: &Path) -> bool {
+        let is_nothing = |path: &Path| {
+            let found = fs::symlink_metadata(path);
+            found.is_err_and(|why| why.kind() == io::ErrorKind::NotFound)
+        };
+        // The deepest part that is there can be a link to nothing.
+        let there = path.ancestors().find(|path| !is_nothing(path));
+        is_nothing(path) && there.is_none_or(Path::exists)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    #[test]
+    fn a_link_to_nothing_is_not_missing() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let path = |name: &str| folder.path().join(name);
+        fs::create_dir(path("folder")).expect("a folder");
+        symlink(path("folder"), path("link")).expect("a link");
+        symlink(path("nothing"), path("broken")).expect("a link");
+        for (name, is_missing) in [
+            ("folder", false),
+            ("link", false),
+            ("nothing", true),
+            ("nothing/more", true),
+            ("folder/more", true),
+            ("link/more", true),
+            ("broken", false),
+            ("broken/more", false),
+            ("broken/more/deep", false),
+        ] {
+            assert_eq!(HostFiles.is_missing(&path(name)), is_missing, "{name}");
+        }
+    }
+}
+
+#[cfg(test)]
+pub mod fake {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    use super::*;
+
+    /// Files in memory.
+    #[derive(Default)]
+    pub struct FakeFiles(pub BTreeMap<PathBuf, Vec<u8>>);
+
+    impl FakeFiles {
+        pub fn with(mut self, path: &str, content: impl Into<Vec<u8>>) -> Self {
+            self.0.insert(PathBuf::from(path), content.into());
+            self
+        }
+    }
+
+    impl Files for FakeFiles {
+        fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+            let missing = || io::Error::from(io::ErrorKind::NotFound);
+            self.0.get(path).cloned().ok_or_else(missing)
+        }
+
+        fn names(&self, folder: &Path) -> io::Result<Vec<OsString>> {
+            let inside = self.0.keys().filter(|path| path.parent() == Some(folder));
+            Ok(inside
+                .filter_map(|path| Some(path.file_name()?.to_owned()))
+                .collect())
+        }
+
+        fn is_missing(&self, path: &Path) -> bool {
+            !self.0.keys().any(|file| file.starts_with(path))
+        }
+    }
+}

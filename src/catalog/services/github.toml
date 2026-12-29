@@ -1,0 +1,49 @@
+version = 1
+description = "GitHub, with its API and its git server"
+port = 48101
+url = "https://github.com"
+git.addresses = ["{url}/", "git@{host}:", "ssh://git@{host}/", "https://localhost/"]
+test = { method = "GET", path = "/api/v3/meta", status = 200 }
+
+[[upstreams]]
+path = "/api/v3/**"
+url = "https://api.github.com"
+strip = "/api/v3"
+
+[[upstreams]]
+path = "/api/graphql"
+url = "https://api.github.com"
+replace = { "/api/graphql" = "/graphql" }
+
+[actions]
+read = { default = true, listed_only = false, covers = "Each read, a clone, and a fetch" }
+issues = { default = true, listed_only = true, covers = "Create and change an issue" }
+comments = { default = true, listed_only = true, covers = "Comments, reactions, and discussion notes" }
+labels = { default = true, listed_only = true, covers = "Labels of an issue and a pull request" }
+reviews = { default = true, listed_only = true, covers = "Reviewers, and a review that does not approve" }
+pull_requests = { default = true, listed_only = true, covers = "Create and change a pull request" }
+merge = { default = true, listed_only = true, covers = "Merge a pull request" }
+push = { default = false, listed_only = true, covers = "Each way to write a commit or move a ref" }
+delete = { default = false, listed_only = true, covers = "Each delete" }
+approve = { default = false, listed_only = true, covers = "A review, a merge request, or a deployment" }
+releases = { default = false, listed_only = true, covers = "Create and change a release" }
+tags = { default = false, listed_only = true, covers = "Create and change a tag" }
+webhooks = { default = false, listed_only = true, covers = "Each request about webhooks, a read included" }
+deploy_keys = { default = false, listed_only = true, covers = "Each request about deploy keys, a read included" }
+workflows = { default = false, listed_only = true, covers = "Start a workflow or a pipeline" }
+tokens = { default = false, listed_only = true, covers = "Each request about tokens, a read included" }
+
+[[rules]]
+action = "read"
+methods = ["GET", "HEAD"]
+path = "/api/v3/**"
+reason = "A read changes nothing on GitHub"
+source = "https://docs.github.com/en/rest"
+
+[[rules]]
+action = "read"
+methods = ["POST"]
+path = "/api/graphql"
+graphql.queries = true
+reason = "A GraphQL query changes nothing on GitHub"
+source = "https://docs.github.com/en/graphql"

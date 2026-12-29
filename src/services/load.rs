@@ -1,0 +1,661 @@
+//! Reads the configuration and each catalog file that it uses.
+
+use crate::catalog::check::InUse;
+use crate::catalog::entries::{Catalog, read};
+use crate::config::check::check;
+use crate::config::types::Config;
+use crate::context::Context;
+use crate::domain::document::Document;
+use crate::domain::problem::Problem;
+
+/// The text of a configuration that sets nothing.
+const EMPTY: &str = "version = 1\n";
+
+/// A configuration with no mistake.
+#[derive(Debug)]
+pub struct Loaded {
+    pub document: Document,
+    pub catalog: Catalog,
+    pub used: InUse,
+}
+
+/// Reads the configuration, or returns each mistake in it and in the catalog
+/// files that it uses.
+pub fn load(context: &Context<'_>) -> Result<Loaded, Vec<Problem>> {
+    let document = document(context).map_err(|problem| vec![problem])?;
+    let config: Config = document.read()?;
+    let catalog = catalog(context).map_err(|problem| vec![problem])?;
+    let used = check(&document, &config, &catalog)?;
+    Ok(Loaded {
+        document,
+        catalog,
+        used,
+    })
+}
+
+pub fn catalog(context: &Context<'_>) -> Result<Catalog, Problem> {
+    Catalog::load(context.files, &context.folder)
+}
+
+fn document(context: &Context<'_>) -> Result<Document, Problem> {
+    if !context.file_is_named && context.files.is_missing(&context.file) {
+        let origin = context.file.to_string_lossy().into_owned();
+        return Ok(Document::of_text(origin, EMPTY.to_owned()));
+    }
+    read(context.files, &context.file)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::adapters::files::HostFiles;
+    use crate::adapters::files::fake::FakeFiles;
+    use crate::catalog::entries::Kind;
+    use crate::domain::problem::Fault;
+
+    const FOLDER: &str = "/home/user/.config/agents-bunker";
+    const FILE: &str = "/home/user/.config/agents-bunker/config.toml";
+    /// A service file with no address and no action except `read`.
+    const DEMO: &str = "version = 1\ndescription = \"A service\"\nport = 20001\n\
+        test = { method = \"GET\", path = \"/\", status = 200 }\n\
+        actions.read = { default = true, listed_only = false, covers = \"Each read\" }\n\
+        rules = []\n";
+
+    fn load_files(files: &FakeFiles, is_named: bool) -> Result<Loaded, Vec<Problem>> {
+        load(&Context {
+            files,
+            folder: PathBuf::from(FOLDER),
+            file: PathBuf::from(FILE),
+            file_is_named: is_named,
+        })
+    }
+
+    /// The files of a user with this configuration.
+    fn user(config: &str) -> FakeFiles {
+        FakeFiles::default().with(FILE, format!("version = 1\n{config}"))
+    }
+
+    /// Each mistake as `<file name>:<line> <message>`.
+    fn mistakes(files: &FakeFiles) -> Vec<String> {
+        let problems = load_files(files, false).err().unwrap_or_default();
+        problems
+            .iter()
+            .map(|problem| {
+                let place = problem.place();
+                let place = place.strip_prefix(&format!("{FOLDER}/")).unwrap_or(&place);
+                format!("{place} {}", problem.message())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_missing_file_sets_nothing() {
+        assert!(load_files(&FakeFiles::default(), false).is_ok());
+        assert!(load_files(&FakeFiles::default(), true).is_err());
+    }
+
+    #[test]
+    fn a_link_to_nothing_is_an_error() {
+        for link in ["", "/config.toml", "/services", "/checks"] {
+            let home = tempfile::tempdir().expect("a folder");
+            let folder = home.path().join("agents-bunker");
+            if !link.is_empty() {
+                std::fs::create_dir(&folder).expect("a folder");
+            }
+            let place = format!("{}{link}", folder.display());
+            std::os::unix::fs::symlink(home.path().join("nothing"), place).expect("a link");
+            let context = Context {
+                files: &HostFiles,
+                file: folder.join("config.toml"),
+                folder,
+                file_is_named: false,
+            };
+            let problems = load(&context).expect_err("a mistake");
+            let place = problems.first().map_or_default(Problem::place);
+            assert!(
+                place.starts_with(&*context.folder.to_string_lossy()),
+                "{place}"
+            );
+        }
+    }
+
+    /// VERIFIES config:unknown-key-is-an-error
+    /// VERIFIES config:secret-in-the-configuration-is-an-error
+    #[test]
+    fn each_wrong_key_or_value_is_named() {
+        for (config, expected) in [
+            ("nope = 1", &["config.toml:2 unknown key `nope`"][..]),
+            (
+                "[jail]\nprojects = 1\nnope = 1\n[doctor]\nsecret_name = []",
+                &[
+                    "config.toml:3 the value of `jail.projects` is wrong: it must be a list of paths, folders",
+                    "config.toml:4 unknown key `jail.nope`",
+                    "config.toml:6 unknown key `doctor.secret_name`",
+                ],
+            ),
+            (
+                "[jail]\nhidden = [\n\"~/a\",\n\"docs\",\n]",
+                &[
+                    "config.toml:5 the value of `jail.hidden` is wrong: it must be a path that starts with `~/`, `/`, or a variable such as `$HOME`, and not \"docs\"",
+                ],
+            ),
+            (
+                "[services.github]\ntoken = \"abc\"",
+                &[
+                    "config.toml:3 the value of `services.github.token` is wrong: it must be a secret source, `{ file = \"<path>\" }` or `{ command = \"<command>\" }`",
+                ],
+            ),
+            (
+                "[services.github]\ntoken = { value = \"abc\" }\nkey_created = \"abc\"\nport = 80",
+                &[
+                    "config.toml:3 the value of `services.github.token` is wrong: it must be a secret source, `{ file = \"<path>\" }` or `{ command = \"<command>\" }`",
+                    "config.toml:4 the value of `services.github.key_created` is wrong: it must be a date, such as 2026-01-31",
+                    "config.toml:5 the value of `services.github.port` is wrong: it must be an integer, 1024 to 65535",
+                ],
+            ),
+            (
+                "[services.github.allow]\nmerge = \"abc\"",
+                &[
+                    "config.toml:3 the value of `services.github.allow.merge` is wrong: it must be a boolean",
+                ],
+            ),
+            (
+                "[services.github.allow]\nisues = false",
+                &["config.toml:3 unknown key `services.github.allow.isues`"],
+            ),
+            (
+                "[services.github.projects.\"acme/foo\".allow]\nisues = false",
+                &["config.toml:3 unknown key `services.github.projects.\"acme/foo\".allow.isues`"],
+            ),
+            (
+                "[jail]\nwritable = [{ path = \"~/a\", kind = \"abc\" }]",
+                &[
+                    "config.toml:3 the value of `jail.writable` is wrong: it must be a path that starts with `~/`, `/`, or a variable such as `$HOME`, or `{ path, kind = \"file\" }` for a file",
+                ],
+            ),
+            (
+                "[services]\ngithub = [\"abc\"]",
+                &["config.toml:3 the value of `services.github` is wrong: it must be a table"],
+            ),
+        ] {
+            assert_eq!(mistakes(&user(config)), expected, "{config}");
+        }
+    }
+
+    #[test]
+    fn each_value_that_fits_no_other_key_or_file_is_named() {
+        for (config, expected) in [
+            (
+                "tools = [\"uv\", \"no-such-tool\"]",
+                &[
+                    "config.toml:2 `tools` names the catalog file `tools/no-such-tool`, which does not exist",
+                ][..],
+            ),
+            (
+                "[services.work]\ntemplate = \"jira\"",
+                &["config.toml:2 the key `services.work.url` is missing"],
+            ),
+            (
+                "[services.nope]",
+                &[
+                    "config.toml:2 `services.nope` names the catalog file `services/nope`, which does not exist",
+                ],
+            ),
+            (
+                "[services.a]\ntemplate = \"github\"\n[services.b]\ntemplate = \"github\"\n[services.c]\ntemplate = \"github\"\nport = 48101",
+                &[
+                    "config.toml:4 `services.b` is the port of `services.a` too",
+                    "config.toml:8 `services.c.port` is the port of `services.b` too",
+                ],
+            ),
+            (
+                "[services.github]\ntoken.file = \"~/a\"\nkey = \"~/b\"",
+                &[
+                    "config.toml:4 `services.github.key` is a second credential beside `token`",
+                    "config.toml:4 `services.github.key` has no use: the address of the service is not `ssh://`",
+                ],
+            ),
+            (
+                "[services.github]\nrotate = true",
+                &[
+                    "config.toml:3 `services.github.rotate` has no use: the service file `services/github` has no renewal with the method `rotate`",
+                ],
+            ),
+            (
+                "[services.github.settings]\napp_id = 1",
+                &["config.toml:3 unknown key `services.github.settings.app_id`"],
+            ),
+            (
+                "[jail.env]\n\"A=B\" = \"abc\"\n[projects.foo.env]\n\"\" = \"abc\"",
+                &[
+                    "config.toml:3 the last part of `jail.env.\"A=B\"` must be a variable name with no `=`",
+                    "config.toml:4 the last part of `projects.foo` must be a path that starts with `~/`, `/`, or a variable such as `$HOME`",
+                    "config.toml:5 the last part of `projects.foo.env.\"\"` must be a variable name with no `=`",
+                ],
+            ),
+            (
+                "[projects.\"~/foo\".large_files]\ntool = \"uv\"\nstorage = \"cloud\"",
+                &[
+                    "config.toml:3 `projects.\"~/foo\".large_files.tool` names `tools/uv`, which is not of the kind `large-files`",
+                    "config.toml:4 `projects.\"~/foo\".large_files.storage` names no storage service",
+                ],
+            ),
+        ] {
+            assert_eq!(mistakes(&user(config)), expected, "{config}");
+        }
+    }
+
+    /// VERIFIES config:migrate-prints-the-current-format
+    #[test]
+    fn the_text_of_a_valid_file_stays_as_it_is() {
+        let text = "# A comment\nversion = 1\ntools = [ 'uv' ]\n";
+        let loaded = load_files(&FakeFiles::default().with(FILE, text), false);
+        assert_eq!(loaded.expect("a valid configuration").document.text, text);
+        let empty = load_files(&FakeFiles::default(), false);
+        assert_eq!(empty.expect("a valid configuration").document.text, EMPTY);
+    }
+
+    #[test]
+    fn a_value_of_another_type_names_its_key_and_the_type() {
+        let service = "the value of `services.github.";
+        for (config, expected) in [
+            ("jail.env = 2026-01-31", "the value of `jail.env` is wrong: it must be a table of strings, variable names and values".to_owned()),
+            ("services.github.port = 48101.0", format!("{service}port` is wrong: it must be an integer, 1024 to 65535")),
+            ("services.github.port = 99999999999999999999999", format!("{service}port` is wrong: it must be an integer, 1024 to 65535")),
+            ("services.github.token = 0xdeadbeefdeadbeefdeadbeef", format!("{service}token` is wrong: it must be a secret source, `{{ file = \"<path>\" }}` or `{{ command = \"<command>\" }}`")),
+            ("services.github.key_created = { \"$date\" = \"2026-01-31\" }", format!("{service}key_created` is wrong: it must be a date, such as 2026-01-31")),
+            ("services.github.key_created = 2026-01-31T10:00:00Z", format!("{service}key_created` is wrong: it must be a date, such as 2026-01-31")),
+            ("services.github.allow = 2026-01-31", format!("{service}allow` is wrong: it must be a table of booleans")),
+            ("services.github.settings.a = 1.5", format!("{service}settings.a` is wrong: it must be a string or integer")),
+            ("services.github.url = \"https://user:abc@github.example\"", format!("{service}url` is wrong: it must be an `https://`, `http://`, or `ssh://` address with no login, except the user of `ssh://`, and a secret comes from `{{ file = \"<path>\" }}` or `{{ command = \"<command>\" }}`")),
+            ("services.github.remote = \":webdav,pass=abc:\"", format!("{service}remote` is wrong: it must be a remote name of the rclone configuration, `:`, and an optional path, and a secret comes from `{{ file = \"<path>\" }}` or `{{ command = \"<command>\" }}`")),
+        ] {
+            assert_eq!(mistakes(&user(config)), [format!("config.toml:2 {expected}")]);
+        }
+        assert_eq!(
+            mistakes(&user("services.github.key_created = 2026-01-31")),
+            <[&str; 0]>::default()
+        );
+        let files = FakeFiles::default().with(FILE, "version = 1.0\n");
+        assert_eq!(
+            mistakes(&files),
+            ["config.toml:1 the value of `version` is wrong: it must be an integer, `1`"]
+        );
+        let service = DEMO.replace("status = 200", "status = 200.0");
+        let files = user("[services.demo]\nurl = \"https://demo.example\"")
+            .with(&format!("{FOLDER}/services/demo.toml"), service);
+        assert_eq!(
+            mistakes(&files),
+            ["services/demo.toml:4 the value of `test.status` is wrong: it must be an integer"]
+        );
+    }
+
+    #[test]
+    fn another_format_is_an_error() {
+        let files = FakeFiles::default().with(FILE, "version = 2\n");
+        assert_eq!(
+            mistakes(&files),
+            ["config.toml:1 the value of `version` is wrong: it must be an integer, `1`"]
+        );
+        let files = FakeFiles::default().with(FILE, "tools = []\n");
+        assert_eq!(
+            mistakes(&files),
+            ["config.toml the key `version` is missing"]
+        );
+    }
+
+    #[test]
+    fn a_large_files_tool_is_no_listed_tool() {
+        let files = user("tools = [\"copy\"]").with(
+            &format!("{FOLDER}/tools/copy.toml"),
+            "version = 1\ndescription = \"A copy\"\nkind = \"large-files\"\n",
+        );
+        assert_eq!(
+            mistakes(&files),
+            ["config.toml:2 `tools` names `tools/copy`, which is not of the kind `tool`"]
+        );
+    }
+
+    #[test]
+    fn a_value_of_the_service_file_is_needed_for_a_renewal_only() {
+        let service = format!(
+            "{DEMO}url = \"https://demo.example\"\nsettings = [\"app_id\"]\n\
+             credential.renew = {{ method = \"rotate\", url = \"https://demo.example\", every = \"7d\", token_field = \"token\" }}\n"
+        );
+        let path = format!("{FOLDER}/services/demo.toml");
+        let with = |config: &str| mistakes(&user(config).with(&path, &*service));
+        assert_eq!(
+            with("[services.demo]\ntoken.file = \"~/a\""),
+            <[&str; 0]>::default()
+        );
+        assert_eq!(
+            with("[services.demo]\nrotate = true"),
+            ["config.toml:2 the key `services.demo.settings.app_id` is missing"]
+        );
+        assert_eq!(
+            with("[services.demo]\nrotate = true\nsettings.app_id = 1"),
+            <[&str; 0]>::default()
+        );
+    }
+
+    /// VERIFIES catalog:broken-entry-is-named
+    #[test]
+    fn a_broken_file_of_the_catalog_counts_only_where_it_is_in_use() {
+        let path = format!("{FOLDER}/services/demo.toml");
+        let broken = DEMO.replace(
+            "rules = []\n",
+            "\n[[rules]]\naction = \"read\"\nmethods = [\"GET\"]\npath = \"/**\"\n",
+        );
+        let unused = user("").with(&path, &*broken);
+        assert_eq!(mistakes(&unused), <[&str; 0]>::default());
+
+        let used = user("[services.demo]\nurl = \"https://demo.example\"").with(&path, &*broken);
+        assert_eq!(
+            mistakes(&used),
+            ["services/demo.toml:7 the key `rules.reason` is missing"]
+        );
+    }
+
+    #[test]
+    fn each_mistake_of_a_catalog_file_is_named() {
+        let agent = |more: &str| {
+            format!("version = 1\ndescription = \"An agent\"\ncommand = \"a\"\n{more}\n")
+        };
+        for (kind, text, expected) in [
+            (
+                "agents",
+                agent("extends = \"nope\""),
+                "agents/a.toml:4 `extends` names the catalog file `agents/nope`, which does not exist",
+            ),
+            (
+                "agents",
+                agent("extends = \"a\""),
+                "agents/a.toml:4 `extends` leads back to the same file",
+            ),
+            (
+                "agents",
+                agent("login.token_env = \"A\""),
+                "agents/a.toml:4 the key `login.pipe_env` is missing",
+            ),
+            (
+                "agents",
+                agent("env.\"A=B\" = \"1\""),
+                "agents/a.toml:4 the last part of `env.\"A=B\"` must be a variable name with no `=`",
+            ),
+            (
+                "services",
+                format!("{DEMO}session.env.\"A=B\" = \"1\"\n"),
+                "services/a.toml:7 the last part of `session.env.\"A=B\"` must be a variable name with no `=`",
+            ),
+            (
+                "tools",
+                "version = 1\ndescription = \"A tool\"\nkind = \"tool\"\n[login]\nfiles = [\"~/a\"]\n"
+                    .to_owned(),
+                "tools/a.toml:4 the key `login.visible_reason` is missing",
+            ),
+            (
+                "services",
+                DEMO.replace(
+                    "rules = []\n",
+                    "rules = [{ action = \"write\", methods = [\"*\"], path = \"/**\", reason = \"A change\" }]\n",
+                ),
+                "services/a.toml:6 `rules.action` names no action of the file",
+            ),
+            (
+                "services",
+                format!("{DEMO}commands.create = \"create\"\n"),
+                "services/a.toml:7 `commands.create` names no action of the file",
+            ),
+        ] {
+            let config = match kind {
+                "services" => "[services.a]\nurl = \"https://a.example\"".to_owned(),
+                kind => format!("{kind} = [\"a\"]"),
+            };
+            let files = user(&config).with(&format!("{FOLDER}/{kind}/a.toml"), text);
+            assert_eq!(mistakes(&files), [expected]);
+        }
+    }
+
+    #[test]
+    fn agents_that_extend_each_other_are_an_error() {
+        let agent = |other: &str| {
+            format!(
+                "version = 1\ndescription = \"An agent\"\ncommand = \"a\"\nextends = \"{other}\"\n"
+            )
+        };
+        let files = user("agents = [\"a\"]")
+            .with(&format!("{FOLDER}/agents/a.toml"), agent("b"))
+            .with(&format!("{FOLDER}/agents/b.toml"), agent("a"));
+        assert_eq!(
+            mistakes(&files),
+            [
+                "agents/a.toml:4 `extends` leads back to the same file",
+                "agents/b.toml:4 `extends` leads back to the same file",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_configuration_uses_the_files_that_it_names() {
+        let files = user(
+            "agents = [\"claude\"]\ntools = [\"uv\"]\n[services.github]\n[services.web]\ntemplate = \"firecrawl\"\n\
+             [services.jira]\nurl = \"https://jira.example\"",
+        );
+        let loaded = load_files(&files, false).expect("a valid configuration");
+        // Each shipped file is in use, so each one is valid.
+        for (kind, name, _) in loaded.catalog.iter() {
+            assert!(loaded.used.holds(kind, name), "{kind:?} {name}");
+        }
+        let loaded = load_files(&user(""), false).expect("a valid configuration");
+        assert!(!loaded.used.holds(Kind::Tools, "uv"));
+        assert!(loaded.used.holds(Kind::Checks, "credentials"));
+    }
+
+    /// VERIFIES catalog:every-entry-is-a-readable-file
+    #[test]
+    fn a_copy_of_each_shipped_file_is_a_valid_file_of_the_user() {
+        let mut files = user(
+            "agents = [\"claude\"]\ntools = [\"uv\"]\n[services.github]\n[services.firecrawl]\n\
+             [services.jira]\nurl = \"https://jira.example\"",
+        );
+        let shipped = load_files(&files, false).expect("a valid configuration");
+        for (kind, name, _) in shipped.catalog.iter() {
+            let copy = Catalog::for_a_copy(kind, name).expect("a shipped file");
+            files = files.with(&format!("{FOLDER}/{}/{name}.toml", kind.name()), copy);
+        }
+        let copied = load_files(&files, false).expect("a valid configuration");
+        assert!(copied.catalog.iter().all(|(.., entry)| entry.of_user));
+        assert_eq!(copied.catalog.changed(), []);
+    }
+
+    /// VERIFIES catalog:update-keeps-user-files
+    #[test]
+    fn a_copy_of_another_shipped_file_warns() {
+        let path = format!("{FOLDER}/tools/uv.toml");
+        let current = Catalog::for_a_copy(Kind::Tools, "uv").expect("a shipped file");
+        let old = current.replacen("shipped_checksum = \"", "shipped_checksum = \"0", 1);
+        let own = Catalog::shipped(Kind::Tools, "uv").expect("a shipped file");
+        for (text, expected) in [
+            (old, &[(Kind::Tools, "uv")][..]),
+            // The user changes their copy.
+            (current + "env.A = \"1\"\n", &[]),
+            (own.text, &[]),
+        ] {
+            let loaded = load_files(&user("").with(&path, text), false);
+            assert_eq!(
+                loaded.expect("a valid configuration").catalog.changed(),
+                expected
+            );
+        }
+    }
+
+    /// A value that no message can show.
+    const PLANTED: &str = "planted-walnut";
+
+    /// The mark of each planted number and date.
+    const PLANTED_DIGITS: &str = "7777";
+
+    /// The TOML text of a value of any type, with a planted mark in each part.
+    fn value() -> impl Strategy<Value = String> {
+        let leaf = prop::sample::select(vec![
+            format!("\"{PLANTED}\""),
+            format!("\"https://{PLANTED}@host.example\""),
+            format!("\":webdav,pass={PLANTED}:\""),
+            format!("\"\"\"line\n{PLANTED}\"\"\""),
+            "77777777".to_owned(),
+            "-77777777".to_owned(),
+            "77777777777777777777777777777".to_owned(),
+            "-77777777777777777777777777777".to_owned(),
+            // The same number as above.
+            "0xfb504515e358bd2bd1c71c71".to_owned(),
+            "7777.0".to_owned(),
+            "7777e99".to_owned(),
+            "7777-07-07".to_owned(),
+            "7777-07-07T07:07:07Z".to_owned(),
+            "true".to_owned(),
+        ]);
+        leaf.prop_recursive(2, 6, 3, |inner| {
+            prop_oneof![
+                prop::collection::vec(inner.clone(), 0..3)
+                    .prop_map(|list| format!("[{}]", list.join(", "))),
+                prop::collection::btree_map("file|command|allow|path|[a-c]", inner, 0..3).prop_map(
+                    |table| {
+                        let pairs = table.iter().map(|(key, value)| format!("{key} = {value}"));
+                        format!("{{ {} }}", pairs.collect::<Vec<_>>().join(", "))
+                    }
+                ),
+            ]
+        })
+    }
+
+    fn shows_a_value(text: &str) -> bool {
+        text.contains(PLANTED) || text.contains(PLANTED_DIGITS) || text.contains("fb4f")
+    }
+
+    /// The keys whose wrong value no message can show.
+    fn private_key() -> impl Strategy<Value = &'static str> {
+        prop::sample::select(vec![
+            "services.github.token",
+            "services.github.signing_key",
+            "services.github.key",
+            "services.github.url",
+            "services.github.port",
+            "services.github.push_help",
+            "services.github.remote",
+            "services.github.key_created",
+            "services.github.settings",
+            "services.github.settings.app_id",
+            "services.github.allow",
+            "services.github.allow.merge",
+            "services.github.nope",
+            "services.github",
+            "jail.env",
+            "jail.env.A",
+            "jail.remove_env",
+            "projects.\"~/foo\".env.A",
+            "version",
+            "nope",
+        ])
+    }
+
+    /// The keys of catalog files whose wrong value no message can show.
+    fn catalog_key() -> impl Strategy<Value = (&'static str, &'static str)> {
+        prop::sample::select(vec![
+            ("services", "version"),
+            ("services", "description"),
+            ("services", "shipped_checksum"),
+            ("services", "port"),
+            ("services", "url"),
+            ("services", "local_host"),
+            ("services", "socket"),
+            ("services", "upstreams"),
+            ("services", "credential"),
+            ("services", "credential.form"),
+            ("services", "credential.renew"),
+            ("services", "credential.renew.method"),
+            ("services", "actions"),
+            ("services", "actions.read"),
+            ("services", "rules"),
+            ("services", "session.env.A"),
+            ("services", "test"),
+            ("services", "test.status"),
+            ("services", "nope"),
+            ("tools", "kind"),
+            ("tools", "detect"),
+            ("tools", "env.A"),
+            ("tools", "git_config"),
+            ("tools", "login.visible_reason"),
+            ("agents", "command"),
+            ("agents", "args"),
+            ("agents", "env"),
+            ("agents", "login"),
+            ("agents", "login.token_env"),
+        ])
+    }
+
+    proptest! {
+        #[test]
+        fn a_message_never_shows_a_private_value(key in private_key(), value in value()) {
+            let version = if key == "version" { "" } else { "version = 1\n" };
+            let config = format!("{version}{key} = {value}\n");
+            let files = FakeFiles::default().with(FILE, config);
+            if let Err(problems) = load_files(&files, false) {
+                prop_assert!(!problems.is_empty());
+                for problem in problems {
+                    // The schema names each mistake that `serde` finds.
+                    prop_assert_ne!(&problem.fault, &Fault::Refused);
+                    let text = format!("{} {} {}", problem.place(), problem.message(), problem.next());
+                    prop_assert!(!shows_a_value(&text), "{text}");
+                    prop_assert!(!text.contains(char::is_control), "{text}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_message_about_a_catalog_file_never_shows_a_private_value((kind, key) in catalog_key(), value in value()) {
+            let text = format!("{key} = {value}\n");
+            let config = match kind {
+                "services" => "[services.a]\nurl = \"https://a.example\"".to_owned(),
+                kind => format!("{kind} = [\"a\"]"),
+            };
+            let files = user(&config).with(&format!("{FOLDER}/{kind}/a.toml"), text);
+            // The file lacks its other keys, so it always has a mistake.
+            let problems = load_files(&files, false).expect_err("a mistake");
+            for problem in problems {
+                prop_assert_ne!(&problem.fault, &Fault::Refused);
+                let text = format!("{} {}", problem.message(), problem.next());
+                prop_assert!(!shows_a_value(&text), "{text}");
+            }
+        }
+
+        #[test]
+        fn a_broken_text_never_shows_a_value(at in 0..200_usize, junk in "[\\[\\]\"'={},.\n #a\\\\]{1,3}") {
+            let mut config = format!(
+                "version = 1\n[services.github]\ntoken = \"{PLANTED}\"\nurl = '{PLANTED}'\nsettings = {{ a = \"\"\"{PLANTED}\"\"\" }}\n"
+            );
+            // A cut through the planted text leaves only a part of it.
+            let at = at.min(config.len());
+            config.insert_str(at, &junk);
+            for problem in load_files(&FakeFiles::default().with(FILE, config), false).err().unwrap_or_default() {
+                let text = problem.message() + &problem.next();
+                prop_assert!(!text.contains("planted") && !text.contains("walnut"), "{text}");
+            }
+        }
+
+        #[test]
+        fn a_random_file_never_stops_the_program(
+            bytes in prop::collection::vec(any::<u8>(), 0..60),
+            text in "(version = 1\n)?[a-z.\\[\\]{}=\"', \n0-9-]{0,60}",
+        ) {
+            for content in [bytes, text.into_bytes()] {
+                let _ = load_files(&FakeFiles::default().with(FILE, content.clone()), false);
+                let used = user("tools = [\"a\"]").with(&format!("{FOLDER}/tools/a.toml"), content);
+                let _ = load_files(&used, false);
+            }
+        }
+    }
+}

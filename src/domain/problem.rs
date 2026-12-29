@@ -1,0 +1,189 @@
+//! A mistake in a configuration or catalog file, and the text that tells it.
+//!
+//! A value of a file can be a secret. So a mistake holds a value only as
+//! [`Quoted`], and only a path, a pattern, and the name of a catalog file
+//! become one. SATISFIES config:unknown-key-is-an-error
+
+use std::fmt;
+use std::io;
+
+use super::key::{Key, printable, quoted};
+use super::text::{Form as _, OfPath, OfVariableName};
+
+/// The place of a file: its absolute path, or `<kind>/<name>` for a shipped one.
+pub type Origin = String;
+
+/// One mistake with its place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub origin: Origin,
+    pub line: Option<usize>,
+    /// The key, or nothing where the whole file is wrong.
+    pub key: Key,
+    pub fault: Fault,
+}
+
+/// What is wrong.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// The program cannot read the file.
+    Unreadable(io::ErrorKind),
+    /// The file is no UTF-8.
+    NoText,
+    /// The file is no TOML. The parser says why, with no text of the file.
+    NoToml(String),
+    /// Nothing knows the key. The other key has almost the same name.
+    Unknown { instead: Option<String> },
+    /// The key is needed and not there.
+    Missing,
+    /// The value has another type or another form.
+    Wrong {
+        expected: String,
+        value: Option<Quoted>,
+    },
+    /// A value has another type, and nothing says which one.
+    Refused,
+    /// No file of the catalog has the name.
+    NoEntry { entry: Quoted },
+    /// The file extends itself through other files.
+    ExtendsItself,
+    /// The tool has the other kind.
+    WrongKind {
+        entry: Quoted,
+        expected: &'static str,
+    },
+    /// No storage service has the name.
+    NoStorage,
+    /// Another service has the port.
+    SamePort { other: Key },
+    /// Another key gives the credential too.
+    SecondCredential { first: &'static str },
+    /// The service file has no renewal of this method.
+    NoRenewal { method: &'static str, entry: Quoted },
+    /// The address of the service is no SSH address.
+    NoSsh,
+    /// The file names an action that it does not have.
+    NoAction,
+    /// The name of the key is no path of a folder.
+    NoFolder,
+    /// The name of the key is no name of a variable.
+    NoVariable,
+}
+
+impl Fault {
+    /// An unknown key, with the known name that is closest to it.
+    pub fn unknown<'a>(name: &str, known: impl IntoIterator<Item = &'a str>) -> Self {
+        let instead = known
+            .into_iter()
+            .map(|other| (strsim::damerau_levenshtein(name, other), other))
+            .min()
+            .filter(|(distance, _)| *distance <= (name.chars().count() / 3).max(1))
+            .map(|(_, other)| other.to_owned());
+        Self::Unknown { instead }
+    }
+}
+
+/// A value of a file that a message can show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Quoted(String);
+
+impl Quoted {
+    /// Takes a wrong value of a key whose values are paths or patterns.
+    pub fn path_or_pattern(value: &str) -> Self {
+        Self(quoted(value))
+    }
+
+    /// Takes the name of a catalog file.
+    pub fn entry(kind: &str, name: &str) -> Self {
+        let text = quoted(&format!("{kind}/{name}"));
+        Self(text[1..text.len() - 1].to_owned())
+    }
+}
+
+impl fmt::Display for Quoted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Problem {
+    /// The file and the line, as an editor takes them.
+    pub fn place(&self) -> String {
+        let origin = printable(&self.origin);
+        match self.line {
+            Some(line) => format!("{origin}:{line}"),
+            None => origin,
+        }
+    }
+
+    /// What is wrong.
+    pub fn message(&self) -> String {
+        let key = &self.key;
+        match &self.fault {
+            Fault::Unreadable(why) => format!("the file cannot be read: {why}"),
+            Fault::NoText => "the file is not in UTF-8".to_owned(),
+            Fault::NoToml(why) => format!("the file is no TOML: {why}"),
+            Fault::Unknown { .. } => format!("unknown key `{key}`"),
+            Fault::Missing => format!("the key `{key}` is missing"),
+            Fault::Wrong { expected, value } => {
+                let value = value
+                    .as_ref()
+                    .map_or_else(String::new, |value| format!(", and not {value}"));
+                format!("the value of `{key}` is wrong: it must be {expected}{value}")
+            }
+            Fault::Refused => "a value has a wrong type".to_owned(),
+            Fault::NoEntry { entry } => {
+                format!("`{key}` names the catalog file `{entry}`, which does not exist")
+            }
+            Fault::ExtendsItself => format!("`{key}` leads back to the same file"),
+            Fault::WrongKind { entry, expected } => {
+                format!("`{key}` names `{entry}`, which is not of the kind `{expected}`")
+            }
+            Fault::NoStorage => format!("`{key}` names no storage service"),
+            Fault::SamePort { other } => format!("`{key}` is the port of `{other}` too"),
+            Fault::SecondCredential { first } => {
+                format!("`{key}` is a second credential beside `{first}`")
+            }
+            Fault::NoRenewal { method, entry } => format!(
+                "`{key}` has no use: the service file `{entry}` has no renewal with the method `{method}`"
+            ),
+            Fault::NoSsh => {
+                format!("`{key}` has no use: the address of the service is not `ssh://`")
+            }
+            Fault::NoAction => format!("`{key}` names no action of the file"),
+            Fault::NoFolder => format!("the last part of `{key}` must be {}", OfPath::ACCEPTED),
+            Fault::NoVariable => format!(
+                "the last part of `{key}` must be {}",
+                OfVariableName::ACCEPTED
+            ),
+        }
+    }
+
+    /// The next step of the user.
+    pub fn next(&self) -> String {
+        let key = &self.key;
+        match &self.fault {
+            Fault::Unreadable(_) | Fault::NoText | Fault::NoToml(_) | Fault::Refused => {
+                "correct the file".to_owned()
+            }
+            Fault::Unknown {
+                instead: Some(name),
+            } => format!("write `{name}` in place of the last part of `{key}`"),
+            Fault::Unknown { instead: None } => format!("remove `{key}`"),
+            Fault::Missing => format!("add `{key}`"),
+            Fault::NoEntry { .. } => {
+                "run `agents-bunker catalog list`, and write one of its names".to_owned()
+            }
+            Fault::SamePort { .. } => format!("set `{key}` to a free port"),
+            Fault::SecondCredential { .. } => format!("keep one of the two, or remove `{key}`"),
+            Fault::NoRenewal { .. } => "use the key `token`".to_owned(),
+            Fault::NoSsh => "use the key `token`, or an `ssh://` address".to_owned(),
+            Fault::NoFolder | Fault::NoVariable => format!("correct the name of `{key}`"),
+            Fault::Wrong { .. }
+            | Fault::ExtendsItself
+            | Fault::WrongKind { .. }
+            | Fault::NoStorage
+            | Fault::NoAction => format!("correct the value of `{key}`"),
+        }
+    }
+}

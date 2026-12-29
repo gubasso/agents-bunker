@@ -1,0 +1,6 @@
+version = 1
+description = "uv, the package manager of Python"
+kind = "tool"
+detect.files = ["uv.lock"]
+read_only = ["~/.config/uv"]
+writable = ["~/.cache/uv", "~/.local/share/uv"]
