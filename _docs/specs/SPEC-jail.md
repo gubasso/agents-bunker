@@ -61,7 +61,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::run_returns_the_sta
 
 If the jail cannot start, then `agents-bunker run` MUST exit with 70, name the cause, and leave the command unstarted.
 
-Where a program that the jail needs is missing or too old, stderr names that program and the oldest version that works.
+Where a program that the jail needs is missing or too old, stderr names that program and the oldest version that works. Where a `bwrap` with the setuid bit does not start, stderr names that bit as a possible cause.
 
 #### Scenario: User namespaces are off
 
@@ -251,7 +251,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::masked_folder_keeps
 
 ### `jail:host-sockets-are-closed` — The sockets of the desktop and the key agents are closed
 
-The jail MUST remove each variable that names a socket of ssh-agent, gpg-agent, D-Bus, X11, or Wayland, and show none of those socket files.
+The jail MUST remove each variable that names a socket of ssh-agent, gpg-agent, D-Bus, X11, or Wayland, and show none of those socket files. Where the kernel can scope abstract sockets, which is from Linux 6.12, the jail also closes each abstract socket that a process outside made, such as one of an X server. The user documentation names three limits. An older kernel leaves that way open. A service that is reached only over such a socket does not work in a session. A `bwrap` with the setuid bit is not proven.
 
 #### Scenario: A loaded ssh key
 

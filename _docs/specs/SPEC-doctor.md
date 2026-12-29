@@ -146,11 +146,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=doctor::jail_shows_no_sec
 
 While it checks the jail, the program MUST fail when an X server that the jail can reach accepts a client with no permission.
 
+The correction names `xhost -` and `xhost -si:localuser:<user>`, because the first one does not remove the second rule, and the server option `-nolisten local`, which closes the abstract socket.
+
 #### Scenario: An open X server
 
-- GIVEN the user ran `xhost +` on the host
+- GIVEN the user ran `xhost +` on the host, and the X server also listens on TCP
 - WHEN an agent runs `agents-bunker doctor jail` in the jail
-- THEN the check `desktop-closed` fails and names the correction for the user
+- THEN the check `desktop-closed` fails and names both commands
 
 Verify: `cargo nextest run --test acceptance -E 'test(=doctor::desktop_refuses_the_jail)'`
 
