@@ -36,6 +36,7 @@ These jobs run only in CI:
 - The unit tests are in `src/`, and the commit stage runs them.
 - The acceptance tests are in `tests/acceptance/`. `just acceptance` runs them, and no hook and no CI job does. `AGENTS_BUNKER_BIN` names another program to test than `target/debug/agents-bunker`.
 - Three acceptance tests need the systemd of a user, and they change the host. The profile `vm` in `.config/nextest.toml` names them. They fail unless `AGENTS_BUNKER_TEST_VM=1` is set, so set it only in a virtual machine that you can throw away.
+- The test `jail::command_gains_no_new_privileges` fails where the caller already has `NoNewPrivs` 1, such as in the session of an agent. Run it in a terminal. The profile `vm` names it too.
 
 The devshell sets `AGENTS_BUNKER_TEST_TOOLS` to a folder with the programs that the tests run as clients and servers. The folder is not on the `PATH` of the devshell. A test that needs it puts it on its own `PATH`.
 

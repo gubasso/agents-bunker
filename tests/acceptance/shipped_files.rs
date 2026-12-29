@@ -731,7 +731,7 @@ fn server_tools_are_limited() {
 /// A session of Claude Code reads the settings of the user, writes only its own
 /// history, and sees nothing else of the state folder.
 fn claude_keeps_its_folder_apart(fx: &Fixture, project: &Path, folder: &str, client: &str) {
-    const READ: [&str; 8] = [
+    const READ: [&str; 11] = [
         "settings.json",
         "CLAUDE.md",
         "skills/one/SKILL.md",
@@ -740,6 +740,9 @@ fn claude_keeps_its_folder_apart(fx: &Fixture, project: &Path, folder: &str, cli
         "rules/one.md",
         "plugins/one.json",
         "output-styles/one.md",
+        "hooks/one",
+        "statusline-command.sh",
+        "statusline.sh",
     ];
     const KEPT: [&str; 4] = [
         "projects/one.jsonl",
@@ -818,17 +821,20 @@ fn four_agents_are_shipped() {
 
     // OpenCode keeps its sessions in one database, and pi writes a renewed login
     // into the file of the old one.
-    for (agent, file) in [
-        (&agents[3], "~/.local/share/opencode/opencode.db"),
-        (&agents[2], "~/.pi/agent/auth.json"),
-    ] {
-        fx.write(file, "old\n");
-        let script = format!("!grep -q old {file} && echo new > {file}");
+    for (agent, name) in [(&agents[3], "opencode.db"), (&agents[2], "auth.json")] {
+        let file = |files: Vec<String>| {
+            let found = files.into_iter().find(|file| file.ends_with(name));
+            found.unwrap_or_else(|| panic!("{} names no {name}", agent.command))
+        };
+        let shown = file(agent.login_files_in_the_jail());
+        let file = file(agent.login_files());
+        fx.write(&file, "old\n");
+        let script = format!("!grep -q old {shown} && echo new > {shown}");
         fx.ab(&["run", "--", &agent.command, &script])
             .dir(&project)
             .go()
             .exits(0);
-        assert_eq!(fx.read(file), "new\n", "{}", agent.command);
+        assert_eq!(fx.read(&file), "new\n", "{}", agent.command);
     }
 }
 

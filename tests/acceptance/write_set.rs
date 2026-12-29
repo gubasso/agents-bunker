@@ -3,8 +3,10 @@
 use std::fs;
 use std::path::Path;
 
+use crate::config::changed_link_gives_no_variables;
 use crate::support::Fixture;
 use crate::support::fixture::{RAN, RUNS};
+use crate::support::links::{LINKED_PROJECTS, LinkedProjects};
 
 /// VERIFIES write-set:projects-are-read-only
 #[test]
@@ -229,6 +231,32 @@ fn session_writes_its_folder() {
     ];
     assert_eq!(fx.can(&notes, &commands), [true, false, false, true]);
     assert_eq!(fx.read(notes.join("a")), "a\n");
+}
+
+/// VERIFIES write-set:session-writes-its-repository
+#[test]
+fn repository_behind_a_linked_projects_folder_is_writable() {
+    for projects in LINKED_PROJECTS {
+        let linked = LinkedProjects::new(projects);
+        let (fx, foo) = (&linked.fx, &linked.foo);
+        fx.config(&linked.jail);
+        let commit = |name: &str| {
+            let script = format!("git commit -q --allow-empty -m {name} && touch ../foo/{name}");
+            fx.jail(&linked.fix, &script).go().exits(0);
+            assert!(foo.join(name).exists(), "{projects:?}: {name}");
+            assert_eq!(fx.git(foo, &["log", "-1", "--format=%s", "fix"]), name);
+        };
+        commit("real");
+        linked.name_the_link();
+        commit("link");
+    }
+}
+
+/// VERIFIES write-set:sibling-worktree-can-be-created
+/// VERIFIES jail:links-stay-links
+#[test]
+fn changed_link_beside_the_project_gives_no_variables() {
+    changed_link_gives_no_variables("~/Projects/l", true);
 }
 
 /// VERIFIES write-set:sibling-worktree-can-be-created

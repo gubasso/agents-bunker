@@ -7,6 +7,7 @@ pub mod fixture;
 pub mod forge;
 pub mod http;
 pub mod issuer;
+pub mod links;
 pub mod process;
 pub mod saves;
 pub mod secure;

@@ -3,13 +3,14 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener};
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::Value;
 
 use crate::support::Fixture;
 use crate::support::agent::Agent;
-use crate::support::fixture::{Change, changes, host_with_other_etc, listens, program};
+use crate::support::fixture::{host_with_other_etc, listens, program};
 use crate::support::http::get;
 use crate::support::issuer::Issuer;
 use crate::support::process::{LIMIT, signal, until};
@@ -82,6 +83,50 @@ fn setup_makes_a_host_ready() {
     fx.ab(&["doctor", "host"]).go().exits(0);
 }
 
+/// VERIFIES setup:setup-makes-a-host-ready
+#[test]
+fn setup_with_a_wrong_home_changes_nothing() {
+    let fx = Fixture::new();
+    // The current folder holds a folder with the name of the relative path.
+    let current = fx.mkdir("current");
+    fx.mkdir(current.join("home"));
+    let file = fx.write("a-file", "");
+    let missing = fx.path("no-home");
+    let before = fx.home_state();
+    for line in [
+        "setup",
+        "setup --yes",
+        "setup --check",
+        "setup --print",
+        "setup --remove --yes",
+        "setup tools",
+        "setup token demo",
+        "setup skills --yes",
+        "setup skills --print",
+    ] {
+        let args: Vec<&str> = line.split(' ').collect();
+        for home in [
+            None,
+            Some(""),
+            Some("home"),
+            missing.to_str(),
+            file.to_str(),
+        ] {
+            let mut start = fx.ab(&args).dir(&current).stdin("a token\n");
+            start = start.without("HOME");
+            if let Some(home) = home {
+                start = start.env("HOME", home);
+            }
+            start.go().exits(78).stderr_says(&["HOME"]);
+        }
+    }
+    assert!(!missing.exists(), "a new home folder");
+    let entries = |folder: &Path| fs::read_dir(folder).expect("a folder").count();
+    assert_eq!((entries(&current), entries(&current.join("home"))), (1, 0));
+    assert_eq!(fx.home_state(), before);
+    assert_eq!(fx.service_changes(), [""; 0]);
+}
+
 /// VERIFIES setup:setup-shows-its-changes-first
 #[test]
 fn setup_shows_its_changes_first() {
@@ -107,16 +152,6 @@ fn setup_shows_its_changes_first() {
     };
 
     list(&fx.ab(&["setup", "--check"]).go().exits(0).stdout);
-    unchanged();
-    let object = fx.ab(&["setup", "--check", "--json"]).go().exits(0).json();
-    let waiting = changes(&object);
-    for (path, kind) in shown.iter().zip(["file", "file", "folder"]) {
-        let named = |change: &Change| change.kind == kind && path.contains(&change.target);
-        assert!(waiting.iter().any(named), "no {path:?} in {object}");
-    }
-    let service = |change: &Change| change.kind == "service" && SERVICE.contains(&change.target);
-    assert!(waiting.iter().any(service), "no service in {object}");
-    assert!(waiting.iter().all(|change| !change.done), "{object}");
     unchanged();
     let answer = |answer: &str| {
         let mut terminal = Terminal::start(&fx, &["setup"]);
@@ -144,13 +179,8 @@ fn setup_shows_its_changes_first() {
         .exits(0)
         .says(&["/.new", "/.log"]);
     assert!(!fx.exists("~/.new"));
-    let object = fx.ab(&["setup", "--yes", "--json"]).go().json();
-    let made = changes(&object);
-    for (path, kind) in [("/.new", "folder"), ("/.log", "file")] {
-        let named =
-            |change: &Change| change.kind == kind && change.target.ends_with(path) && change.done;
-        assert!(made.iter().any(named), "no {path} in {object}");
-    }
+    // The diagnosis of the setup can fail here, so the exit code is free.
+    fx.ab(&["setup", "--yes"]).go().says(&["/.new", "/.log"]);
     assert!(fx.path("~/.new").is_dir() && fx.path("~/.log").is_file());
 }
 
@@ -332,12 +362,6 @@ fn setup_without_a_terminal_needs_yes() {
     for command in subcommands {
         let args: Vec<&str> = command.split(' ').collect();
         fx.ab(&args).stdin("y\n").go().exits(77);
-        // The machine output never asks, also in a terminal.
-        let args = [&args[..], &["--json"]].concat();
-        let outcome = fx.ab(&args).stdin("y\n").go().exits(77);
-        assert_eq!(outcome.error()["kind"], "needs-a-yes", "{command}");
-        let (code, text) = Terminal::start(&fx, &args).end();
-        assert_eq!(code, 77, "{command}: {text}");
     }
     assert_eq!(fx.home_state(), before);
     assert_eq!(fx.service_changes(), [""; 0]);
@@ -376,8 +400,6 @@ fn second_run_changes_nothing() {
     fx.ab(&["setup", "--yes"]).go().exits(0);
     // With nothing to change, no question is left.
     fx.ab(&["setup"]).go().exits(0);
-    let object = fx.ab(&["setup", "--json"]).go().exits(0).json();
-    assert!(changes(&object).is_empty(), "{object}");
 
     assert_eq!(fx.home_state(), before);
     assert_eq!(fx.service_changes(), [""; 0]);

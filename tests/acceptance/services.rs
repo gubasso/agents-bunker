@@ -1,6 +1,9 @@
 //! The tests of `SPEC-services.md`.
 
-use serde_json::json;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+
+use serde_json::{Value, json};
 
 use crate::support::Fixture;
 use crate::support::fixture::{Outcome, RAN, RUNS};
@@ -8,6 +11,7 @@ use crate::support::forge::{Forge, shipped_file};
 use crate::support::http::{Answer, Server, get, send_json};
 use crate::support::service::{DEMO, demo, demo_server, service, settings, token_file};
 use crate::support::ssh::{SshServer, make_key};
+use crate::support::storage::storage_table;
 
 /// Requires a failure, and returns the outcome.
 #[track_caller]
@@ -577,6 +581,88 @@ fn session_gets_only_enabled_services() {
     }
 }
 
+/// VERIFIES services:session-gets-only-enabled-services
+/// VERIFIES jail:links-stay-links
+#[test]
+fn client_file_in_a_folder_of_the_sessions_stays_or_comes_new() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let demo = service(
+        &fx,
+        "demo",
+        "http://127.0.0.1:1",
+        "",
+        &format!(
+            "{DEMO}\n[session.folders]\nDEMO_DIR = \"conf\"\n\
+             [[session.files]]\npath = \"$DEMO_DIR/config.yml\"\n\
+             content = \"url: {{gateway_url}}\\nmode: plain\\nhosts:\\n  local:\\n    user: robot\\n\"\n\
+             [[session.files]]\npath = \"$DEMO_DIR/sub/more.yml\"\ncontent = \"kind: more\\n\"\n"
+        ),
+    );
+    fx.config(&demo.table);
+    let content = |port: u16| {
+        format!("url: http://127.0.0.1:{port}\nmode: plain\nhosts:\n  local:\n    user: robot\n")
+    };
+    let folder = fx.path("~/.local/share/agents-bunker/clients/demo/conf");
+    let run = |script: &str| fx.jail(&project, script).go().exits(0).stdout;
+    let show = "cat \"$DEMO_DIR/config.yml\"";
+
+    let first = run(&format!("echo \"$DEMO_DIR\"; {show}"));
+    let own = content(demo.port);
+    assert_eq!(first, format!("{}\n{own}", folder.display()));
+    let mode = folder.metadata().expect("the folder").permissions().mode();
+    assert_eq!(mode & 0o777, 0o700, "the mode of the folder");
+    assert_eq!(fx.read(folder.join("sub/more.yml")), "kind: more\n");
+
+    // The file stays where each key of the program holds its value, also in
+    // another order and beside a setting of the session.
+    let port = demo.port;
+    let kept = format!(
+        "aliases:\n    co: pr checkout\nmode: plain\nhosts:\n    local:\n        user: robot\nurl: http://127.0.0.1:{port}\n"
+    );
+    run(&format!("printf '%s' '{kept}' > \"$DEMO_DIR/config.yml\""));
+    for _ in 0..2 {
+        assert_eq!(run(show), kept, "a setting of the session is gone");
+    }
+
+    // In each other case, the next session finds the whole file new.
+    let target = fx.write(project.join("own.yml"), &kept);
+    let alias = "echo 'extra: 1' >> config.yml;";
+    for (case, change) in [
+        ("another value", "sed -i 's/plain/other/' config.yml"),
+        ("another inner value", "sed -i 's/robot/other/' config.yml"),
+        ("no key", "sed -i '/^mode/d' config.yml"),
+        ("an empty file", ": > config.yml"),
+        ("no file", "rm config.yml"),
+        ("no settings", "echo '{[ no: settings' > config.yml"),
+        ("a large file", "truncate -s 64M config.yml"),
+        ("a closed file", "chmod 000 config.yml"),
+        ("a pipe", "rm config.yml; mkfifo config.yml"),
+        ("a link", "ln -sf ~/Projects/foo/own.yml config.yml"),
+        ("a link to nothing", "ln -sf ~/Projects/foo/gone config.yml"),
+    ] {
+        run(&format!("cd \"$DEMO_DIR\"; {alias} {change}"));
+        assert_eq!(run(show), own, "{case}");
+        let kind = fs::symlink_metadata(folder.join("config.yml")).expect("the file");
+        assert!(kind.is_file(), "{case}: {kind:?}");
+        assert_eq!(fx.read(&target), kept, "{case}: the file of the project");
+        assert!(!fx.exists(project.join("gone")), "{case}: a new file");
+    }
+
+    // The program writes nothing through a link on the way to the file.
+    let inner = fx.mkdir(project.join("inner"));
+    run("cd \"$DEMO_DIR\"; rm sub/more.yml; rmdir sub; ln -s ~/Projects/foo/inner sub");
+    run("true");
+    let count = fs::read_dir(&inner).expect("the folder").count();
+    assert_eq!(count, 0, "a new file in the project");
+
+    // A new value of the program.
+    run(&format!("cd \"$DEMO_DIR\"; {alias}"));
+    let other = fx.port();
+    fx.config(&demo.table.replace(&port.to_string(), &other.to_string()));
+    assert_eq!(run(show), content(other));
+}
+
 /// VERIFIES services:list-names-each-rule
 #[test]
 fn list_names_each_rule() {
@@ -627,6 +713,85 @@ fn list_names_each_rule() {
             "{rule}"
         );
     }
+}
+
+/// VERIFIES services:list-names-each-rule
+#[test]
+fn list_names_each_address_and_source() {
+    let fx = Fixture::new();
+    // With no service, the list says so.
+    let none = fx.ab(&["service", "list"]).go().exits(0).stdout;
+    assert!(none.to_lowercase().contains("no service"), "{none}");
+    let none = fx.ab(&["service", "list", "--json"]).go().exits(0).json();
+    assert_eq!(none["services"], json!([]));
+
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    let (_, token) = token_file(&fx, "github");
+    let (port, storage) = storage_table(&fx, "photos", "vault:some/photos", "encrypted = false\n");
+    fx.config(&format!(
+        "{}[services.github]\ntoken = {token}\n{storage}",
+        demo.table
+    ));
+    // The addresses, the parts, and the sources of the shipped file.
+    let file = shipped_file(&fx, "services/github");
+    let texts = |list: &str, field: &str| -> Vec<String> {
+        let tables = file.get(list).and_then(toml::Value::as_array);
+        let texts = tables.into_iter().flatten().filter_map(|table| {
+            let text = table.get(field)?.as_str()?;
+            Some(text.to_owned())
+        });
+        texts.collect()
+    };
+    let url = file["url"].as_str().expect("an address");
+    let parts = texts("upstreams", "url");
+    assert!(
+        parts.iter().any(|part| part != url),
+        "one address: {file:#?}"
+    );
+    let sources = texts("rules", "source");
+    assert!(!sources.is_empty(), "no source: {file:#?}");
+
+    let list = fx.ab(&["service", "list"]).go().exits(0).stdout;
+    let own = [url, &server.url, "vault:some/photos", &port.to_string()].map(str::to_owned);
+    for text in own.iter().chain(&parts).chain(&sources) {
+        assert!(list.contains(text), "{text} is not in the list: {list}");
+    }
+    let refuses = |line: &str| line.contains("refuse") && line.contains("other request");
+    assert!(
+        list.to_lowercase().lines().any(refuses),
+        "no refusal: {list}"
+    );
+
+    let services = fx.ab(&["service", "list", "--json"]).go().exits(0).json();
+    let services = services["services"].as_array().expect("the services");
+    let named = |name: &str| {
+        let found = services.iter().find(|service| service["name"] == name);
+        found.unwrap_or_else(|| panic!("no {name}: {services:#?}"))
+    };
+    let github = named("github");
+    assert_eq!(github["url"], url);
+    assert_eq!(github["remote"], Value::Null);
+    let of_list = |list: &str, field: &str| -> Vec<&str> {
+        let entries = github[list].as_array().expect("a list");
+        entries
+            .iter()
+            .filter_map(|entry| entry[field].as_str())
+            .collect()
+    };
+    for part in &parts {
+        assert!(
+            of_list("upstreams", "url").contains(&part.as_str()),
+            "{part}"
+        );
+    }
+    assert_eq!(of_list("rules", "source"), sources);
+    let photos = named("photos");
+    assert_eq!(photos["url"], Value::Null);
+    assert_eq!(photos["remote"], "vault:some/photos");
+    assert_eq!(photos["port"], port);
+    assert_eq!(photos["upstreams"], json!([]));
+    assert_eq!(named("demo")["url"], server.url);
 }
 
 /// VERIFIES services:explain-decides-without-sending

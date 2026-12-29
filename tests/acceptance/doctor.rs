@@ -15,12 +15,13 @@ use crate::support::storage::Storage;
 use crate::support::x_server::beside_x_server;
 
 /// Each check with its category and its kind.
-const CHECKS: [(&str, &str, &str); 29] = [
+const CHECKS: [(&str, &str, &str); 30] = [
     ("system-supported", "host", "hard"),
     ("setup-complete", "host", "hard"),
     ("protocols-file", "host", "soft"),
     ("config-valid", "config", "hard"),
     ("permissions-opened", "config", "note"),
+    ("project-tables", "config", "soft"),
     ("shipped-file-changed", "config", "soft"),
     ("jail-starts", "jail", "hard"),
     ("terminal-injection", "jail", "hard"),
@@ -637,6 +638,23 @@ fn config_shows_the_context() {
     // With no open permission, the output names none.
     let general = fx.ab(&["doctor", "config", "--general"]).go().exits(0);
     general.never_says(&["allow.push=true"]);
+
+    // A link keeps a project table from counting. The projects folder itself can
+    // be a link.
+    let real = fx.mkdir("~/data/projects");
+    fx.link(&real, "~/work");
+    fx.mkdir(real.join("foo"));
+    for (projects, status) in [("~/data/projects", "warn"), ("~/work", "pass")] {
+        fx.config(&format!(
+            "[jail]\nprojects = [\"{projects}\"]\n\
+             [projects.\"~/work/foo\".env]\nTEST_SERVER = \"of-foo\"\n"
+        ));
+        let texts = ["~/work/foo", "realpath"];
+        let texts = if status == "warn" { &texts[..] } else { &[] };
+        let outcome = fx.ab(&["doctor", "config"]).go().exits(0);
+        outcome.says(texts);
+        is(&doctor(&fx, &["config"]), "project-tables", status, texts);
+    }
 }
 
 /// VERIFIES doctor:config-check-survives-a-broken-file
@@ -661,32 +679,143 @@ fn config_check_survives_a_broken_file() {
         );
         assert!(outcome.stdout.contains(name), "{outcome:#?}");
     }
-    outcome.says(&[
-        "jail.projects=[\"~/work\"]",
-        "no command",
-        file.to_str().unwrap(),
-    ]);
+    let outcome = outcome.says(&[file.to_str().unwrap()]);
+    no_values(&outcome, &report);
+
+    // A file that does not parse gives its own error and no other one.
+    fx.config("nope = 1\n[jail]\nprojects = [\"~/work\"]\nhidden = [\"~/open\n");
+    let outcome = fx.ab(&["doctor", "config"]).go().exits(78);
+    let outcome = outcome.says(&["config.toml"]).names_line(5);
+    more_follows(&outcome);
+    let report = doctor(&fx, &["config"]);
+    no_values(&outcome, &report);
+    assert_eq!(report["problems_complete"], false);
+    let problems = report["problems"].as_array().expect("the problems");
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert_eq!(problems[0]["line"], 5);
 
     // The other categories run what needs no configuration, and name the rest.
+    fx.config("nope = 1\n");
     let whole = doctor(&fx, &[]);
     for id in ids(&whole) {
         assert!(WITHOUT_CONFIGURATION.contains(&id), "{id} ran");
     }
     let skipped = whole["skipped"].as_array().expect("the list");
     let plain = fx.ab(&["doctor"]).go().exits(78).stdout;
-    for id in ["setup-complete", "jail-starts", "secret-names"] {
+    for id in [
+        "setup-complete",
+        "project-tables",
+        "jail-starts",
+        "secret-names",
+    ] {
         assert!(skipped.contains(&json!(id)), "{skipped:?}");
         assert!(plain.contains(id), "{plain}");
     }
+}
 
-    // The program reads no value from a file that does not parse.
-    fx.config("[jail]\nprojects = [\"~/work\"]\nhidden = [\"~/open\n");
-    fx.ab(&["doctor", "config"])
-        .go()
-        .exits(78)
-        .says(&["config.toml", "jail.projects=[\"~/Projects\"]"])
-        .never_says(&["~/work"])
-        .names_line(4);
+/// Requires the output of a configuration with an error: it holds no value and no
+/// default, and says when the values show.
+#[track_caller]
+fn no_values(outcome: &Outcome, report: &Value) {
+    let text = format!("{}{}", outcome.stdout, outcome.stderr);
+    for value in ["jail.projects=", "~/work", "~/Projects"] {
+        assert!(!text.contains(value), "{value} is in {text}");
+    }
+    let says = |line: &str| line.contains("value") && line.contains("correct");
+    assert!(text.to_lowercase().lines().any(says), "{text}");
+    for list in ["settings", "session_env"] {
+        assert_eq!(report[list], json!([]), "{list}");
+    }
+    assert!(report["problems_complete"].is_boolean(), "{report:#}");
+}
+
+/// Requires the line which says that more checks follow.
+#[track_caller]
+fn more_follows(outcome: &Outcome) {
+    let says = |line: &str| {
+        ["more", "follow", "left out"]
+            .iter()
+            .any(|word| line.contains(word))
+    };
+    assert!(outcome.stdout.lines().any(says), "{outcome:#?}");
+}
+
+/// VERIFIES doctor:config-check-survives-a-broken-file
+#[test]
+fn config_check_names_each_file_and_what_follows() {
+    let fx = Fixture::new();
+    let run = || {
+        let outcome = fx.ab(&["doctor", "config"]).go().exits(78);
+        let report = doctor(&fx, &["config"]);
+        fx.ab(&["doctor", "config", "--json"]).go().exits(78);
+        no_values(&outcome, &report);
+        (outcome, report)
+    };
+    let has = |report: &Value, texts: &[&str]| {
+        let problems = report["problems"].as_array().expect("the problems");
+        problems.iter().any(|problem| {
+            let all = format!("{} {}", problem["origin"], problem["message"]);
+            texts.iter().all(|text| all.contains(text))
+        })
+    };
+
+    // Two services share a port. The check of it concerns more than one key.
+    let port = fx.port().to_string();
+    let names_port = |text: &str| {
+        [port.as_str(), "one.port", "two.port"]
+            .iter()
+            .any(|name| text.contains(name))
+    };
+    let services = ["one", "two"].map(|name| {
+        let (_, token) = token_file(&fx, name);
+        format!("[services.{name}]\ntemplate = \"github\"\nport = {port}\ntoken = {token}\n")
+    });
+    fx.config(&services.concat());
+    let (outcome, report) = run();
+    assert!(names_port(&outcome.stdout), "{outcome:#?}");
+    assert!(names_port(&report["problems"].to_string()), "{report:#}");
+    assert_eq!(report["problems_complete"], true, "{report:#}");
+
+    // Beside an unknown key, the command can leave that check out, and says so.
+    fx.config(&format!("nope = 1\n{}", services.concat()));
+    let (outcome, report) = run();
+    assert!(outcome.stdout.contains("nope"), "{outcome:#?}");
+    assert!(has(&report, &["nope"]), "{report:#}");
+    if !names_port(&outcome.stdout) {
+        more_follows(&outcome);
+    }
+    if !names_port(&report["problems"].to_string()) {
+        assert_eq!(report["problems_complete"], false, "{report:#}");
+    }
+
+    // A tool with no catalog file.
+    fx.config("tools = [\"foo\"]\n");
+    let (outcome, report) = run();
+    assert!(has(&report, &["foo"]), "{report:#}");
+    assert_eq!(report["problems_complete"], false, "{report:#}");
+    more_follows(&outcome);
+
+    // The output names each broken catalog file, also beside an error of the
+    // configuration, which can be in another place.
+    for name in ["mine", "yours"] {
+        fx.catalog(&format!("tools/{name}"), "description = \"open\n");
+    }
+    let other = fx.path("other.toml");
+    fx.set_env("AGENTS_BUNKER_CONFIG_FILE", &other);
+    let other = other.to_str().expect("a path of text");
+    let tools = [("tools/mine.toml", ""), ("tools/yours.toml", "")];
+    for (key, more) in [("", None), ("nope = 1\n", Some((other, "nope")))] {
+        let tables = "tools = [\"mine\", \"yours\"]\n";
+        fx.write("other.toml", &format!("version = 1\n{key}{tables}"));
+        let (outcome, report) = run();
+        assert!(outcome.stdout.contains(other), "{outcome:#?}");
+        for (file, text) in more.into_iter().chain(tools) {
+            assert!(outcome.stdout.contains(file), "{file}: {outcome:#?}");
+            assert!(has(&report, &[file, text]), "{file}: {report:#}");
+        }
+        assert_eq!(report["problems_complete"], false, "{report:#}");
+        more_follows(&outcome);
+    }
 }
 
 /// VERIFIES doctor:secret-names-in-projects-warn

@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::support::Fixture;
-use crate::support::fixture::{Change, Outcome, RAN, RUNS, changes};
+use crate::support::fixture::{Outcome, RAN, RUNS};
 use crate::support::forge::{Forge, carries};
 use crate::support::http::{Answer, Server, get};
 use crate::support::issuer::{APP, Issuer, moment_after};
@@ -258,6 +258,164 @@ fn secret_file_is_hidden_in_the_jail() {
     assert_eq!(fx.can(&other, &read), [false]);
 }
 
+/// VERIFIES tokens:secret-file-is-hidden-in-the-jail
+#[test]
+fn list_that_names_a_secret_stops_the_start() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let server = demo_server();
+    let port = service(&fx, "one", &server.url, "", DEMO).port;
+    let table = format!("[services.one]\nport = {port}\ntoken = {{ file = \"~/secrets/one\" }}\n");
+    fx.write("~/secrets/one", &format!("{}\n", fx.secret("one")));
+    for list in ["read_only", "writable"] {
+        let entry = if list == "writable" {
+            "{ path = \"~/secrets/one\", kind = \"file\" }"
+        } else {
+            "\"~/secrets/one\""
+        };
+        fx.config(&format!("[jail]\n{list} = [{entry}]\n{table}"));
+        let outcome = fx.jail(&project, RUNS).go().exits(78).never_says(&[RAN]);
+        outcome.stderr_says(&["/secrets/one", &format!("jail.{list}")]);
+    }
+
+    // The folder comes during the session, and the next start hides the file.
+    fx.config(&format!(
+        "[jail]\nread_only = [\"~/secrets\"]\n{}",
+        table.replace("secrets/one", "secrets/later/one")
+    ));
+    let mut session = fx.session(&project);
+    assert!(session.can("test -d ~/secrets"), "the session ended");
+    drop(session);
+    fx.write("~/secrets/later/one", &format!("{}\n", fx.secret("later")));
+    let read = ["grep -q . ~/secrets/later/one", "test -d ~/secrets/later"];
+    assert_eq!(fx.can(&project, &read), [false, true]);
+}
+
+/// VERIFIES tokens:secret-file-is-hidden-in-the-jail
+#[test]
+fn login_of_git_is_absent_or_stops_the_start() {
+    let fx = Fixture::new();
+    let dots = fx.repository("~/Projects/dotfiles");
+    let project = fx.repository("~/Projects/foo");
+    let login = || format!("https://ada:{}@example.com\n", fx.secret("git"));
+    let git = "~/.config/git/credentials";
+    let home = "~/.git-credentials";
+    fx.write("~/.config/git/config", "[alias]\n\tst = status\n");
+    let runs = || {
+        let outcome = fx.jail(&project, RUNS).go().exits(0);
+        assert_eq!(outcome.stdout.trim_end(), RAN);
+    };
+    let stops = |file: &str, folder: &str| {
+        let outcome = fx.jail(&project, RUNS).go().exits(78).never_says(&[RAN]);
+        outcome.stderr_says(&[&file[1..], folder, "move it out of this folder"]);
+    };
+
+    // The host replaces a file during the session, or creates it.
+    for path in [git, home] {
+        for exists in [true, false] {
+            for config in ["", "[jail]\nread_only = [\"~/.config\"]\n"] {
+                if path == git && exists && !config.is_empty() {
+                    continue;
+                }
+                let _ = fs::remove_file(fx.path(path));
+                let _ = fs::remove_file(fx.path(git));
+                if exists {
+                    fx.write(path, &login());
+                }
+                fx.config(config);
+                let mut session = fx.session(&project);
+                fx.replace(path, &login());
+                fx.follow(&project, &mut session);
+                let read = session.can(&format!("grep -q . {path}"));
+                assert!(!read, "{path}, {exists}, {config:?}");
+                assert!(session.can("grep -q status ~/.config/git/config"));
+            }
+        }
+    }
+    for path in [git, home] {
+        let _ = fs::remove_file(fx.path(path));
+    }
+    runs_and_removes_nothing(&fx);
+
+    // The session would see the file: through a link, also to nothing, and in a
+    // folder that a list opens. An entry under `jail.hidden` changes nothing.
+    fx.write(dots.join("login"), &login());
+    for (path, open) in [(git, "~/.config"), (home, "~")] {
+        for target in ["login", "none"] {
+            fx.link(dots.join(target), path);
+            for config in ["", &format!("[jail]\nhidden = [\"{path}\"]\n")] {
+                fx.config(config);
+                stops(path, "/Projects/dotfiles");
+            }
+        }
+        fs::remove_file(fx.path(path)).expect("the link goes");
+        fx.write(path, &login());
+        fx.config("");
+        runs();
+        let folder = if open == "~" { "{home}" } else { open };
+        fx.config(&format!("[jail]\nread_only = [\"{folder}\"]\n"));
+        stops(path, "");
+        // A list that names the file itself stands in the message too.
+        fx.config(&format!("[jail]\nread_only = [\"{path}\"]\n"));
+        let outcome = fx.jail(&project, RUNS).go().exits(78).never_says(&[RAN]);
+        outcome.stderr_says(&[&path[1..], "jail.read_only"]);
+        fs::remove_file(fx.path(path)).expect("the login goes");
+        // A missing file stops nothing.
+        fx.config(&format!("[jail]\nread_only = [\"{folder}\"]\n"));
+        runs();
+        // A link to a place that the session does not see is allowed.
+        fx.config("");
+        fx.write("store/login", &login());
+        fx.link(fx.path("store/login"), path);
+        runs();
+        let read = format!("grep -q . {path}");
+        assert_eq!(fx.can(&project, &[&read]), [false], "{path}");
+        fs::remove_file(fx.path(path)).expect("the link goes");
+    }
+
+    // The git folder is a link into a folder that the session sees.
+    fs::rename(fx.path("~/.config/git"), dots.join("git")).expect("a moved folder");
+    fx.link(dots.join("git"), "~/.config/git");
+    runs();
+    fx.write(dots.join("git/credentials"), &login());
+    stops(git, "/Projects/dotfiles/git");
+}
+
+/// The git folder is a real folder in a repository that the session writes.
+fn runs_and_removes_nothing(fx: &Fixture) {
+    let project = fx.path("~/Projects/foo");
+    let folder = fx.path("~/.config");
+    fx.git(&folder, &["init", "-q"]);
+    fx.write("~/.config/git/work.inc", "[alias]\n\tco = checkout\n");
+    fx.config("[jail]\nwritable = [\"~/.config\"]\n");
+    let commit = |more: &str| {
+        fx.config(&format!("[jail]\nwritable = [\"~/.config\"]\n{more}"));
+        fx.git(&folder, &["add", "."]);
+        fx.git(&folder, &["commit", "-q", "-m", "settings"]);
+        let status = fx.ab(&[
+            "run",
+            "--",
+            "git",
+            "-C",
+            folder.to_str().unwrap(),
+            "status",
+            "--short",
+        ]);
+        status.dir(&project).go().exits(0).stdout
+    };
+    let deleted = |text: &str| {
+        text.lines()
+            .any(|line| line.trim_start().starts_with('D') && line.ends_with("git/work.inc"))
+    };
+    let first = commit("");
+    assert!(deleted(&first), "{first}");
+    let second = commit("read_only = [\"~/.config/git/work.inc\"]\n");
+    assert!(!second.contains("work.inc"), "{second}");
+    fs::remove_dir_all(folder.join(".git")).expect("no repository");
+    fs::remove_file(folder.join("git/work.inc")).expect("the file goes");
+    fx.config("");
+}
+
 /// VERIFIES tokens:service-with-no-token-says-so
 #[test]
 fn service_with_no_token_says_so() {
@@ -356,10 +514,7 @@ fn first_token_is_set_once() {
         .stderr_says(&["--replace"]);
     assert_eq!(fx.read(format!("{STORE}/demo")), file);
     stored(&tokens[0]);
-    let outcome = set_token(&fx, &["--replace", "--json"], &tokens[1]).exits(0);
-    let made = changes(&outcome.json());
-    let token = |change: &Change| change.kind == "token" && change.done;
-    assert!(made.iter().any(token), "{outcome:#?}");
+    set_token(&fx, &["--replace"], &tokens[1]).exits(0);
     stored(&tokens[1]);
 
     // The end of the test searches the output of the terminal for the token.

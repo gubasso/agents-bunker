@@ -1,12 +1,12 @@
 //! The tests of `SPEC-program.md`.
 
-use std::fs;
-use std::os::unix::fs::MetadataExt;
+use std::fs::{self, Permissions};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 use serde_json::{Value, json};
 
 use crate::support::Fixture;
-use crate::support::fixture::{Outcome, RAN, RUNS, changes, names_the_start};
+use crate::support::fixture::{Outcome, RAN, RUNS, names_the_start};
 use crate::support::forge::Forge;
 use crate::support::process::own_processes;
 use crate::support::service::{demo, demo_server, token_file};
@@ -255,6 +255,73 @@ fn exit_codes_are_fixed() {
     code("doctor secrets --strict").exits(1);
 }
 
+/// VERIFIES program:exit-codes-are-fixed
+#[test]
+fn output_that_cannot_be_written_has_its_code() {
+    let fx = Fixture::new();
+    // Each write to this device fails, because it is full.
+    let full = |line: &str| {
+        let line = format!("\"$AB\" {line} >/dev/full");
+        fx.start(&["bash", "-c", &line]).go().exits(74)
+    };
+    for line in ["--version", "--help", "config list", "catalog list"] {
+        let outcome = full(line);
+        assert_ne!(outcome.stderr.trim(), "", "{line}: no message");
+    }
+    assert_eq!(full("config list --json").error()["kind"], "output-failed");
+
+    // The reader ends before the program writes.
+    let closed = |line: &str| {
+        let line = format!("exec 3> >(exit 0); wait $!; \"$AB\" {line} >&3 3>&-");
+        fx.start(&["bash", "-c", &line]).go()
+    };
+    closed("config options").exits(0);
+    closed("config list --json").exits(0);
+    fx.config("nope = 1\n");
+    closed("doctor config").exits(78);
+}
+
+/// VERIFIES program:exit-codes-are-fixed
+/// VERIFIES program:json-errors-are-objects
+#[test]
+fn missing_program_has_its_code() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let origin = "https://github.com/acme/foo.git";
+    fx.git(&project, &["remote", "add", "origin", origin]);
+    // The host has no git. The other programs can share a folder with it, so
+    // links keep them on the `PATH`.
+    let shell = |script: &str| fx.start(&["sh", "-c", script]).go().exits(0).stdout;
+    for name in ["bwrap", "cat", "touch"] {
+        let program = shell(&format!("command -v {name}"));
+        fx.link(program.trim_end(), format!("bin/{name}"));
+    }
+    let path = shell("printf %s \"$PATH\"");
+    let folders: Vec<&str> = path
+        .split(':')
+        .filter(|folder| !fx.path(folder).join("git").exists())
+        .collect();
+    fx.set_env("PATH", folders.join(":"));
+    let run = |line: &str| fx.ab(&words(line)).dir(&project).go();
+
+    let error = run("config list --json").exits(69).error();
+    assert_eq!(error["kind"], "missing-program");
+    assert!(error["message"].to_string().contains("git"), "{error}");
+    run("config list").exits(69).stderr_says(&["git"]);
+    run("run -- touch ran").exits(70).stderr_says(&["git"]);
+    assert!(!project.join("ran").exists(), "the command ran");
+}
+
+/// VERIFIES program:exit-codes-are-fixed
+#[test]
+fn setup_that_cannot_write_has_its_code() {
+    let fx = Fixture::new();
+    let folder = fx.mkdir("~/.config/systemd");
+    fs::set_permissions(&folder, Permissions::from_mode(0o500)).expect("a mode");
+    let outcome = fx.ab(&["setup", "--yes"]).go().exits(69);
+    outcome.stderr_says(&["/.config/systemd"]);
+}
+
 /// VERIFIES program:help-on-every-command
 #[test]
 fn help_on_every_command() {
@@ -262,13 +329,21 @@ fn help_on_every_command() {
     fx.config("nope = 1\n");
     fx.write("systemd/answer", "offline\n");
 
-    for command in COMMANDS {
-        let outcome = fx.ab(&words(&format!("{command} --help"))).go().exits(0);
+    let every = COMMANDS.iter().map(|command| format!("{command} --help"));
+    let short = COMMANDS.iter().map(|command| format!("{command} -h"));
+    for line in every.chain(short).chain(["help".to_owned()]) {
+        let command = line.trim_end_matches("--help").trim_end_matches("-h");
+        let command = if line == "help" {
+            ""
+        } else {
+            command.trim_end()
+        };
+        let outcome = fx.ab(&words(&line)).go().exits(0);
         // The command can stand on the line of the word or below it.
         let place = outcome.stdout.to_lowercase().find("usage");
         let usage = place
             .and_then(|place| outcome.stdout.get(place..))
-            .unwrap_or_else(|| panic!("`{command}` prints no usage: {outcome:#?}"));
+            .unwrap_or_else(|| panic!("`{line}` prints no usage: {outcome:#?}"));
         assert!(
             usage.contains(format!("agents-bunker {command}").trim_end()),
             "{usage}"
@@ -308,9 +383,7 @@ fn json_is_versioned() {
         &explain,
         "setup --print",
         "setup tools",
-        "setup --check",
-        "setup --yes",
-        "setup skills --yes",
+        "setup skills --print",
         "doctor",
         "doctor config",
     ] {
@@ -319,11 +392,8 @@ fn json_is_versioned() {
         // The whole output is one object, or this fails.
         let object = outcome.json();
         assert!(object.get("error").is_none(), "{line}: {object}");
-        if line.starts_with("setup ") && !["setup --print", "setup tools"].contains(&line) {
-            changes(&object);
-        }
-        // A diagnosis can fail, and prints its result. Setup runs it too.
-        if !line.starts_with("doctor") && line != "setup --yes" {
+        // A diagnosis can fail, and prints its result.
+        if !line.starts_with("doctor") {
             outcome.exits(0);
         }
     }
@@ -334,13 +404,31 @@ fn json_is_versioned() {
         fx.ab(&args).go().exits(0);
         fx.ab(&[&args[..], &["--json"]].concat()).go().exits(64);
     }
+
+    // The setup has a machine output only for what it prints.
+    let before = fx.home_state();
+    for line in [
+        "setup",
+        "setup --yes",
+        "setup --check",
+        "setup --remove --yes",
+        "setup skills",
+        "setup skills --yes",
+        "setup token demo",
+    ] {
+        let args = [&words(line)[..], &["--json"]].concat();
+        let outcome = fx.ab(&args).stdin("a token\n").go().exits(64);
+        assert_eq!(outcome.stdout, "", "{line}");
+        assert_eq!(outcome.error()["kind"], "usage", "{line}");
+    }
+    assert_eq!(fx.home_state(), before);
+    assert_eq!(fx.service_changes(), [""; 0]);
 }
 
 /// VERIFIES program:json-errors-are-objects
 #[test]
 fn json_errors_are_objects() {
     let fx = Fixture::new();
-    let project = fx.repository("~/Projects/foo");
     let server = demo_server();
     let demo = demo(&fx, &server);
     fx.config(&demo.table);
@@ -375,11 +463,13 @@ fn json_errors_are_objects() {
         assert_eq!(outcome.json()["result"], "fail");
         assert_eq!(outcome.error()["kind"], "service-failed");
     }
-    let jail = fx.jail(&project, "\"$AB\" setup --json").go();
-    fails(jail, 77, "refused-in-jail");
-    fails(run("setup --json"), 77, "needs-a-yes");
     fx.config("nope = 1\n");
     fails(run("config list --json"), 78, "invalid-config");
+    fx.config("");
+    let relative = fx.ab(&["config", "list", "--json"]);
+    let relative = relative.env("XDG_CONFIG_HOME", "config").go();
+    fails(relative, 78, "invalid-config");
+    fx.config("nope = 1\n");
     fx.config("");
     fx.write("systemd/answer", "offline\n");
     fails(run("status --json"), 69, "unsupported-system");

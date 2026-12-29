@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::support::Fixture;
+use crate::support::agent::{Agent, BIN};
+use crate::support::fixture::Outcome;
 use crate::support::saves::{hook, id, input, restore, save, saves, show};
 
 /// Requires a refusal in one line that names the git command.
@@ -382,29 +384,126 @@ fn agent_file_holds_the_hook_entry() {
     outcome.stderr_says(&["opencode"]);
     assert_eq!(fx.home_state(), before);
 
-    // The message about each of the three agents.
-    let notes = || {
-        let report = fx.ab(&["doctor", "agents", "--json"]).go().json();
-        let checks = report["checks"].as_array().expect("the checks");
-        let messages: Vec<String> = checks
-            .iter()
-            .filter(|check| check["id"] == "safeguard-entry")
-            .map(|check| check["message"].to_string().to_lowercase())
-            .collect();
-        assert_eq!(messages.len(), 3, "{messages:?}");
-        ["claude", "codex", "pi"].map(|agent| {
-            let names = |message: &&String| {
-                let mut words = message.split(|letter: char| !letter.is_alphanumeric());
-                words.any(|word| word == agent)
-            };
-            let message = messages.iter().find(names);
-            message.expect("a message about the agent").clone()
-        })
+    // A session reads the entry from its own folder, which the command names too.
+    for (agent, name) in [("codex", "/hooks.json"), ("pi", "/extensions/")] {
+        let start = |more: &[&str]| fx.ab(&[&["safeguard", "entry", agent], more].concat()).go();
+        let object = start(&["--json"]).exits(0).json();
+        let file = object["session_file"].as_str().expect("a second file");
+        let folder = format!("agents-bunker/clients/{agent}/");
+        assert!(file.contains(&folder) && file.contains(name), "{file}");
+        let base = file.rsplit('/').next().expect("a name");
+        start(&[]).exits(0).says(&[&folder, base]);
+        let steps = object["steps"].to_string();
+        assert!(steps.contains(&folder), "no step for {file}: {steps}");
+    }
+    let object = fx
+        .ab(&["safeguard", "entry", "claude", "--json"])
+        .go()
+        .json();
+    assert!(object["session_file"].is_null(), "{object}");
+}
+
+/// The message and the next step of the one check on the entries, in small
+/// letters.
+#[track_caller]
+fn entry_check(outcome: &Outcome) -> String {
+    let report = outcome.json();
+    let checks = report["checks"].as_array().expect("the checks");
+    let mut checks = checks
+        .iter()
+        .filter(|check| check["id"] == "safeguard-entry");
+    let check = checks.next().expect("the check runs");
+    assert!(checks.next().is_none(), "more than one check: {report:#}");
+    assert_eq!(check["status"], "pass", "{check}");
+    format!("{} {}", check["message"], check["remediation"]).to_lowercase()
+}
+
+/// VERIFIES safeguard:agent-file-holds-the-hook-entry
+#[test]
+fn one_check_covers_the_entries_of_the_agents() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    Agent::install(&fx, "claude");
+    let codex = Agent::install(&fx, "codex");
+    fx.config(BIN);
+    fx.setup();
+    // Puts the entry into a file that the command names.
+    let entry = |agent: &str| {
+        let outcome = fx.ab(&["safeguard", "entry", agent, "--json"]).go();
+        outcome.exits(0).json()
     };
-    fx.write(&settings, "{}\n");
-    let without = notes();
-    fx.write(&settings, &claude);
-    let with = notes();
-    assert_ne!(with[0], without[0]);
-    assert_eq!(with[1..], without[1..]);
+    let put = |agent: &str, key: &str| {
+        let object = entry(agent);
+        let file = object[key].as_str().expect("a file");
+        fx.write(file, object["entry"].as_str().expect("a text"))
+    };
+    let host = || entry_check(&fx.ab(&["doctor", "agents", "--json"]).go());
+    let session = || {
+        let check = "\"$AB\" doctor agents --json";
+        let start = fx.ab(&["run", "--profile", "codex", "--", "sh", "-c", check]);
+        entry_check(&start.dir(&project).go())
+    };
+
+    let none = host();
+    for (agent, named) in [("claude", true), ("codex", true), ("pi", false)] {
+        let mut words = none.split(|letter: char| !letter.is_alphanumeric());
+        assert_eq!(words.any(|word| word == agent), named, "{agent}: {none}");
+    }
+    put("claude", "file");
+    let claude = host();
+    assert_ne!(claude, none);
+    assert!(!claude.contains("trust"), "{claude}");
+
+    // The start of Codex names the file of the sessions that has no entry. Its
+    // login is there, so nothing else is to say.
+    for file in codex.login_files() {
+        fx.write(&file, "{ \"kind\": \"login\" }\n");
+    }
+    let lines = || {
+        let start = fx.ab(&["run", "--", &codex.command, "hello"]);
+        let outcome = start.dir(&project).go().exits(0);
+        assert!(outcome.stdout.starts_with("answer "), "{outcome:#?}");
+        outcome
+            .stderr
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lines(), [""; 0], "no file holds the entry");
+    let first = put("codex", "file");
+    let half = host();
+    assert_ne!(half, claude);
+    assert!(half.contains("trust"), "{half}");
+    let without = session();
+    let own = entry("codex")["session_file"]
+        .as_str()
+        .expect("a file")
+        .to_owned();
+    let own = fx.path(own);
+    // A link of a session counts as a missing entry, like a missing file, and so
+    // does a folder.
+    for state in ["missing", "link", "folder"] {
+        match state {
+            "link" => drop(fx.link(&first, &own)),
+            "folder" => {
+                fs::remove_file(&own).expect("the link goes");
+                fx.mkdir(&own);
+            }
+            _ => {}
+        }
+        let lines = lines();
+        assert_eq!(lines.len(), 1, "{state}: {lines:?}");
+        assert!(
+            lines[0].contains("agents-bunker/clients/codex/") && lines[0].contains("hooks.json"),
+            "{state}: {lines:?}"
+        );
+        assert_eq!(host(), half, "{state}");
+    }
+    fs::remove_dir(&own).expect("the folder goes");
+    put("codex", "session_file");
+    assert_eq!(lines(), [""; 0], "both files hold the entry");
+    let both = host();
+    assert_ne!(both, half);
+    assert!(both.contains("trust"), "{both}");
+    assert_ne!(session(), without, "the check in a session");
 }

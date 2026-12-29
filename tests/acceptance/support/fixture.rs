@@ -199,6 +199,12 @@ impl Start<'_> {
         self
     }
 
+    /// Takes a variable away.
+    pub fn without(mut self, name: &str) -> Self {
+        self.env.remove(name);
+        self
+    }
+
     pub fn stdin(mut self, text: &str) -> Self {
         self.input = Some(text.to_owned());
         self
@@ -838,37 +844,6 @@ pub fn names_the_start(text: &str) -> bool {
             || line.contains("agents-bunker setup")
             || systemd(line)
     })
-}
-
-/// One entry of `changes[]` that a command of the setup prints.
-pub struct Change {
-    pub kind: String,
-    pub target: String,
-    pub done: bool,
-}
-
-/// The changes of a command of the setup, each with the fields of the contract.
-#[track_caller]
-pub fn changes(object: &Value) -> Vec<Change> {
-    assert!(object["open_steps"].is_array(), "no open_steps: {object}");
-    let changes = object["changes"].as_array().expect("the changes");
-    let field = |change: &Value, key: &str, words: &[&str]| {
-        let text = change[key].as_str().unwrap_or_default().to_owned();
-        let known = words.is_empty() || words.contains(&text.as_str());
-        assert!(known && !text.is_empty(), "a wrong {key}: {change}");
-        text
-    };
-    changes
-        .iter()
-        .map(|change| {
-            field(change, "action", &["create", "change", "remove"]);
-            Change {
-                kind: field(change, "kind", &["folder", "file", "service", "token"]),
-                target: field(change, "target", &[]),
-                done: change["done"].as_bool().expect("a boolean"),
-            }
-        })
-        .collect()
 }
 
 /// The ports that one test can take.

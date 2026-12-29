@@ -2,6 +2,7 @@
 
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -9,6 +10,7 @@ use toml::Table;
 
 use crate::support::fixture::{Fixture, Outcome, RAN, RUNS};
 use crate::support::http::{get, send_json};
+use crate::support::links::{LINKED_PROJECTS, LinkedProjects};
 use crate::support::process::{throughout, until};
 use crate::support::service::{demo, demo_server, token_file};
 
@@ -112,6 +114,15 @@ fn plain_files_on_standard_paths() {
     let empty = value();
     fs::remove_file(fx.path(FILE)).expect("the file goes");
     assert_eq!(value(), empty);
+
+    // A catalog file that is a link to nothing, also with a start of a session.
+    let project = fx.repository("~/Projects/foo");
+    let work = fx.link("gone.toml", "~/.config/agents-bunker/services/work.toml");
+    for command in [&["run", "--", "true"][..], &["config", "list"]] {
+        let outcome = fx.ab(command).dir(&project).go().exits(78);
+        outcome.stderr_says(&["services/work.toml"]);
+    }
+    fs::remove_file(work).expect("the link goes");
 
     // A link to nothing is no missing file.
     for name in ["/config.toml", "/services", ""] {
@@ -713,7 +724,7 @@ fn context_comes_from_the_folder() {
     let origin = "https://github.com/acme/foo.git";
     fx.git(&clone, &["remote", "add", "origin", origin]);
     let other = fx.repository("~/Projects/other");
-    let get = |folder: &std::path::Path, key: &str, more: &[&str]| {
+    let get = |folder: &Path, key: &str, more: &[&str]| {
         let args = [&["config", "get", key], more].concat();
         let line = fx.ab(&args).dir(folder).go().exits(0).stdout;
         line.trim_end()
@@ -760,10 +771,8 @@ fn context_comes_from_the_folder() {
     let list = list.env("GIT_DIR", other.join(".git")).go().exits(0);
     assert_eq!(list.json()["context"], context(&[]));
 
-    fx.write("~/Projects/broken/.git", "gitdir: ../gone\n");
     for more in [
         &["--project", "~/Projects/none"][..],
-        &["--project", "~/Projects/broken"],
         &["--project", "github.com:acme/foo"],
         &["--project", "acme/foo", "--general"],
     ] {
@@ -774,6 +783,267 @@ fn context_comes_from_the_folder() {
         ] {
             fx.ab(&[command, more].concat()).dir(&clone).go().exits(64);
         }
+    }
+}
+
+/// The `context.project` of a folder, which each command that reads a context
+/// gives, with a start there or with `--project`.
+#[track_caller]
+fn project_of(fx: &Fixture, folder: &Path) -> String {
+    let name = folder.to_str().expect("a path of text");
+    let found = [
+        fx.ab(&["config", "list", "--json"]).dir(folder),
+        fx.ab(&["config", "list", "--json", "--project", name]),
+        fx.ab(&["config", "get", "jail.projects", "--json"])
+            .dir(folder),
+        fx.ab(&["doctor", "config", "--json"]).dir(folder),
+    ]
+    .map(|start| start.go().exits(0).json()["context"]["project"].clone());
+    let first = found[0].as_str().expect("a project").to_owned();
+    assert!(found.iter().all(|other| *other == first), "{found:?}");
+    first
+}
+
+/// VERIFIES config:context-comes-from-the-folder
+#[test]
+fn project_of_a_folder_needs_both_sides() {
+    let fx = Fixture::new();
+    let path = |name: &str| fx.path(format!("~/Projects/{name}"));
+    let is = |folder: &str, project: &str| {
+        let expected = path(project).display().to_string();
+        assert_eq!(project_of(&fx, &path(folder)), expected, "{folder}");
+    };
+    let server = |folder: &str| {
+        let session = fx.jail(path(folder), "echo \"${TEST_SERVER-unset}\"");
+        session.go().exits(0).stdout.trim_end().to_owned()
+    };
+    fx.config(
+        "[projects.\"~/Projects/foo\".env]\nTEST_SERVER = \"of-foo\"\n\
+         [projects.\"~/Projects/bar\".env]\nTEST_SERVER = \"of-bar\"\n",
+    );
+    let foo = fx.repository("~/Projects/foo");
+    let bar = fx.repository("~/Projects/bar");
+
+    // A linked worktree, and a folder in each checkout.
+    fx.git(&foo, &["worktree", "add", "-q", "-b", "fix", "../foo@fix"]);
+    for folder in ["foo", "foo@fix"] {
+        fx.mkdir(path(folder).join("src/deep"));
+        is(folder, "foo");
+        is(&format!("{folder}/src/deep"), "foo");
+        assert_eq!(server(folder), "of-foo", "{folder}");
+    }
+
+    // The `.git` file names a neighbor, or a worktree entry in it. The neighbor
+    // does not name the checkout.
+    fx.git(&bar, &["worktree", "add", "-q", "-b", "side", "../side"]);
+    let link = path("foo@fix").join(".git");
+    let entry = fx.read(&link);
+    for place in [".git", ".git/worktrees/side"] {
+        let place = bar.join(place);
+        assert!(place.is_dir(), "no {}", place.display());
+        fx.write(&link, &format!("gitdir: {}\n", place.display()));
+        is("foo@fix", "foo@fix");
+        assert_eq!(server("foo@fix"), "unset", "{}", place.display());
+    }
+    // The same checkout belongs to its repository again with its own file.
+    fx.write(&link, &entry);
+    is("foo@fix", "foo");
+
+    // A linked worktree of a bare repository, and the bare repository itself.
+    let above = fx.mkdir("~/Projects/h");
+    let source = foo.display().to_string();
+    fx.git(&above, &["clone", "-q", "--bare", &source, ".bare"]);
+    let bare = above.join(".bare");
+    fx.git(&bare, &["worktree", "add", "-q", "-b", "side", "../main"]);
+    is("h/main", "h/.bare");
+    is("h/.bare", "h/.bare");
+
+    // A submodule, and a linked worktree of it.
+    let allow = "protocol.file.allow=always";
+    let outer = fx.repository("~/Projects/outer");
+    let add = ["-c", allow, "submodule", "add", "-q", &source, "lib"];
+    fx.git(&outer, &add);
+    let lib = outer.join("lib");
+    fx.git(
+        &lib,
+        &["worktree", "add", "-q", "-b", "side", "../../lib@fix"],
+    );
+    is("outer", "outer");
+    is("outer/lib", "outer/lib");
+    is("lib@fix", "outer/lib");
+
+    // A separate git folder names no checkout.
+    let apart = fx.mkdir("~/Projects/apart");
+    fx.git(
+        &apart,
+        &["init", "-q", "--separate-git-dir", "../apart-data"],
+    );
+    fx.git(&apart, &["commit", "-q", "--allow-empty", "-m", "start"]);
+    fx.git(&apart, &["worktree", "add", "-q", "../apart@fix"]);
+    is("apart", "apart");
+    is("apart@fix", "apart@fix");
+
+    // Outside a repository, and where git cannot read it, the folder counts.
+    fx.mkdir(path("notes/old"));
+    is("notes/old", "notes/old");
+    fx.write(path("broken/.git"), "gitdir: ../gone\n");
+    is("broken", "broken");
+
+    // No folder, so no project.
+    for (more, repository) in [
+        (&["--general"][..], Value::Null),
+        (&["--project", "acme/foo"], json!("acme/foo")),
+    ] {
+        let list = fx.ab(&[&["config", "list", "--json"], more].concat());
+        let object = list.dir(&foo).go().exits(0).json();
+        let expected = json!({ "project": null, "repository": repository, "service": null });
+        assert_eq!(object["context"], expected, "{more:?}");
+    }
+}
+
+/// The value of `TEST_SERVER` in a session that starts in the folder.
+#[track_caller]
+fn server_in(fx: &Fixture, folder: &Path) -> String {
+    let session = fx.jail(folder, "echo \"${TEST_SERVER-unset}\"");
+    session.go().exits(0).stdout.trim_end().to_owned()
+}
+
+/// A project table that sets `TEST_SERVER`.
+fn server_table(folder: &str, value: &str) -> String {
+    format!("[projects.\"{folder}\".env]\nTEST_SERVER = \"{value}\"\n")
+}
+
+/// VERIFIES config:context-comes-from-the-folder
+/// VERIFIES write-set:session-writes-its-repository
+#[test]
+fn projects_folder_itself_leads_to_no_project() {
+    let fx = Fixture::new();
+    let all = fx.path("~/Projects");
+    let source = fx.repository("~/Projects/foo").display().to_string();
+    let notes = fx.mkdir("~/Projects/notes");
+    for bare in ["n.git", "h/.bare"] {
+        let place = fx.mkdir(all.join(bare));
+        fx.git(&place, &["clone", "-q", "--bare", &source, "."]);
+        fx.config(&server_table(&format!("~/Projects/{bare}"), "of-bare"));
+        assert_eq!(server_in(&fx, &place), "of-bare", "{bare}");
+        let file = fx.write(all.join(".git"), &format!("gitdir: {}\n", place.display()));
+        assert_eq!(server_in(&fx, &notes), "unset", "{bare}");
+        let project = project_of(&fx, &notes);
+        let own = [&notes, &all].map(|place| place.display().to_string());
+        assert!(own.contains(&project), "{bare}: {project}");
+        fs::remove_file(file).expect("the file goes");
+    }
+}
+
+/// VERIFIES config:context-comes-from-the-folder
+/// VERIFIES write-set:session-writes-its-repository
+#[test]
+fn git_folder_of_a_project_is_no_worktree_entry() {
+    let fx = Fixture::new();
+    fx.repository("~/Projects/foo");
+    fx.repository("~/Projects/c/foo");
+    let path = |name: &str| fx.path(format!("~/Projects/{name}"));
+    let bare = "[core]\n\trepositoryformatversion = 0\n\tbare = true\n";
+    // The git folder names itself, and a folder above it or beside it says that
+    // it is a bare repository.
+    for (folder, config, common) in [
+        ("foo", "config", None),
+        ("foo", "c/config", Some("../../c")),
+        ("c/foo", "c/config", None),
+    ] {
+        let git = path(folder).join(".git");
+        let config = fx.write(path(config), bare);
+        let place = config.parent().expect("a folder").display().to_string();
+        fx.write(git.join("gitdir"), &format!("{}\n", git.display()));
+        if let Some(common) = common {
+            fx.write(git.join("commondir"), &format!("{common}\n"));
+        }
+        let case = format!("{folder}, {place}");
+        let own = path(folder).display().to_string();
+        assert_eq!(project_of(&fx, &path(folder)), own, "{case}");
+        fx.config(&server_table(&place, "of-another"));
+        assert_eq!(server_in(&fx, &path(folder)), "unset", "{case}");
+        fx.config(&server_table(&own, "of-the-project"));
+        assert_eq!(server_in(&fx, &path(folder)), "of-the-project", "{case}");
+        for name in ["gitdir", "commondir"] {
+            let _ = fs::remove_file(git.join(name));
+        }
+        fs::remove_file(config).expect("the file goes");
+    }
+}
+
+/// The table of a project names a link to a neighbor. A session or the
+/// host changes the link, and the next session starts in the folder that the link
+/// then names.
+#[track_caller]
+pub fn changed_link_gives_no_variables(name: &str, by_session: bool) {
+    let fx = Fixture::new();
+    let foo = fx.repository("~/Projects/foo");
+    let bar = fx.repository("~/Projects/bar");
+    fx.mkdir("~/w");
+    let table = |folder: &str| {
+        let table = server_table(folder, "of-the-table");
+        fx.config(&format!("[jail]\nwritable = [\"~/w\"]\n{table}"));
+    };
+    table("~/Projects/foo");
+    assert_eq!(server_in(&fx, &foo), "of-the-table");
+
+    let link = fx.link(&bar, name);
+    table(name);
+    assert_eq!(server_in(&fx, &bar), "unset", "{name}, before the change");
+    let change = format!("ln -sfn '{}' '{}'", foo.display(), link.display());
+    let start = if by_session {
+        fx.jail(&foo, &change)
+    } else {
+        fx.start(&["sh", "-c", &change])
+    };
+    start.go().exits(0);
+    let target = fs::read_link(&link).expect("a link");
+    assert_eq!(target, foo, "{name} did not change");
+    for folder in [&foo, &bar] {
+        assert_eq!(
+            server_in(&fx, folder),
+            "unset",
+            "{name}, {}",
+            folder.display()
+        );
+    }
+}
+
+/// VERIFIES jail:links-stay-links
+#[test]
+fn project_table_through_a_link_of_a_session_has_no_effect() {
+    changed_link_gives_no_variables("~/w/l", true);
+    changed_link_gives_no_variables("~/Projects/l", false);
+}
+
+/// VERIFIES config:context-comes-from-the-folder
+#[test]
+fn projects_folder_that_is_a_link_still_works() {
+    for projects in LINKED_PROJECTS {
+        let linked = LinkedProjects::new(projects);
+        let (fx, foo, fix) = (&linked.fx, &linked.foo, &linked.fix);
+        let table = server_table(&format!("{}/foo", projects.0), "of-foo");
+        fx.config(&format!("{}{table}", linked.jail));
+        let works = |folder: &Path| {
+            assert_eq!(server_in(fx, folder), "of-foo", "{}", folder.display());
+            let name = folder.to_str().expect("a path of text");
+            for start in [
+                fx.ab(&["config", "list", "--json"]).dir(folder),
+                fx.ab(&["config", "list", "--json", "--project", name]),
+            ] {
+                let object = start.go().exits(0).json();
+                let project = object["context"]["project"].as_str().expect("a project");
+                // The program can print the path with the link or without it.
+                let same = [project, projects.0].map(|path| fs::canonicalize(fx.path(path)));
+                let [project, all] = same.map(|path| path.expect("a folder"));
+                assert_eq!(project, all.join("foo"), "{name}");
+            }
+        };
+        works(foo);
+        works(fix);
+        linked.name_the_link();
+        works(fix);
     }
 }
 
