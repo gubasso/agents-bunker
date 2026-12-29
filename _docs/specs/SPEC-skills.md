@@ -11,7 +11,7 @@
   - [`skills:setup-skill-fits-each-kind-of-user` — The setup skill fits each kind of user](#skillssetup-skill-fits-each-kind-of-user--the-setup-skill-fits-each-kind-of-user)
   - [`skills:setup-skill-researches-an-unknown-tool` — The setup skill writes a file for an unknown tool](#skillssetup-skill-researches-an-unknown-tool--the-setup-skill-writes-a-file-for-an-unknown-tool)
   - [`skills:setup-skill-checks-the-agents` — The setup skill checks each agent](#skillssetup-skill-checks-the-agents--the-setup-skill-checks-each-agent)
-  - [`skills:setup-skill-proposes-the-personal-values` — The setup skill proposes a place for personal values](#skillssetup-skill-proposes-the-personal-values--the-setup-skill-proposes-a-place-for-personal-values)
+  - [`skills:setup-skill-proposes-the-personal-values` — The setup skill proposes the settings for private values](#skillssetup-skill-proposes-the-personal-values--the-setup-skill-proposes-the-settings-for-private-values)
   - [`skills:setup-skill-names-the-host-conditions` — The setup skill names what a service needs from the host](#skillssetup-skill-names-the-host-conditions--the-setup-skill-names-what-a-service-needs-from-the-host)
   - [`skills:setup-skill-offers-a-git-practice` — The setup skill offers a git practice](#skillssetup-skill-offers-a-git-practice--the-setup-skill-offers-a-git-practice)
   - [`skills:use-skill-explains-a-refusal` — The use skill explains a refusal](#skillsuse-skill-explains-a-refusal--the-use-skill-explains-a-refusal)
@@ -113,17 +113,19 @@ The skill `agents-bunker-setup` MUST check the configuration of each configured 
 
 Verify: reviewer confirms that a run of the skill finds a planted problem in the configuration of each shipped agent
 
-### `skills:setup-skill-proposes-the-personal-values` — The setup skill proposes a place for personal values
+### `skills:setup-skill-proposes-the-personal-values` — The setup skill proposes the settings for private values
 
-When the user has personal values for a project, the skill `agents-bunker-setup` MUST propose the folder of `personal_values.folder` and a way to load it with the tool of the user.
+When the user sets up the program, the skill `agents-bunker-setup` MUST ask where the private values of the user are, and propose `jail.hidden` for their paths and `jail.remove_env` for their variables.
 
-#### Scenario: A user with no direnv
+The place, the form, and the tool that loads them are the choice of the user. For a value that the agent can see, the skill proposes `projects."<folder>".env`.
 
-- GIVEN the user loads variables with another tool
-- WHEN the user asks where to put a key
-- THEN the skill proposes the folder and shows how that tool loads the path of `agents-bunker project secrets-path`
+#### Scenario: A shell that loads a key
 
-Verify: reviewer confirms that the proposal fits a user with direnv, one with another tool, and one with none
+- GIVEN the shell of the user loads `API_KEY` from a file in `~/private`
+- WHEN the user runs the skill and names that file
+- THEN the skill proposes `~/private` for `jail.hidden` and `API_KEY` for `jail.remove_env`
+
+Verify: reviewer confirms that the skill assumes no folder and no tool, and says that a secret that the shell holds, and that the user did not list, reaches the agent
 
 ### `skills:setup-skill-names-the-host-conditions` — The setup skill names what a service needs from the host
 
@@ -205,7 +207,7 @@ Verify: reviewer confirms that a run with a planted host name and path shows a t
 | `skills:setup-skill-fits-each-kind-of-user`       | A run of the skill on a host with plain files and one with generated files changes the right file on each                                                                 |
 | `skills:setup-skill-researches-an-unknown-tool`   | A run of the skill for an unknown tool names its sources and waits for the yes                                                                                            |
 | `skills:setup-skill-checks-the-agents`            | A run of the skill finds a planted problem in the configuration of each shipped agent                                                                                     |
-| `skills:setup-skill-proposes-the-personal-values` | The proposal fits a user with direnv, one with another tool, and one with none                                                                                            |
+| `skills:setup-skill-proposes-the-personal-values` | The skill assumes no folder and no tool, and says that a secret that the shell holds, and that the user did not list, reaches the agent                                   |
 | `skills:setup-skill-names-the-host-conditions`    | The skill and the user documentation hold the three conditions, each with its steps                                                                                       |
 | `skills:setup-skill-offers-a-git-practice`        | A run of the skill adds the practice to each of the three agents after a yes, proves the hook in each one, keeps the rules of the user, and removes exactly what it added |
 | `skills:use-skill-explains-a-refusal`             | A session with the skill stops at a refused push and a missing path, and reports both                                                                                     |

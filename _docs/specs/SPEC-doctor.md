@@ -17,7 +17,6 @@
   - [`doctor:permissions-behave-as-configured` — Each permission behaves as configured](#doctorpermissions-behave-as-configured--each-permission-behaves-as-configured)
   - [`doctor:config-shows-the-context` — Doctor config shows what is in use](#doctorconfig-shows-the-context--doctor-config-shows-what-is-in-use)
   - [`doctor:config-check-survives-a-broken-file` — The configuration check survives a broken file](#doctorconfig-check-survives-a-broken-file--the-configuration-check-survives-a-broken-file)
-  - [`doctor:secrets-folder-is-private` — Doctor secrets proves that the secrets are private](#doctorsecrets-folder-is-private--doctor-secrets-proves-that-the-secrets-are-private)
   - [`doctor:secret-names-in-projects-warn` — A secret file in a project warns](#doctorsecret-names-in-projects-warn--a-secret-file-in-a-project-warns)
   - [`doctor:protocols-file-is-checked` — A missing protocols file is reported](#doctorprotocols-file-is-checked--a-missing-protocols-file-is-reported)
 
@@ -197,20 +196,6 @@ It also prints the values that it can still read, and says that no command uses 
 
 Verify: `cargo nextest run --test acceptance -E 'test(=doctor::config_check_survives_a_broken_file)'`
 
-### `doctor:secrets-folder-is-private` — Doctor secrets proves that the secrets are private
-
-When the user runs `agents-bunker doctor secrets`, the program MUST fail when another user can read the personal secrets, when a git repository holds them, or when the jail shows them.
-
-The program reads the names, the owner, and the modes, and never the content.
-
-#### Scenario: A file with a wrong mode
-
-- GIVEN a secret file has the mode 0644
-- WHEN the user runs `agents-bunker doctor secrets`
-- THEN the output names the file and the command `chmod 600 <file>`, and holds nothing of the content
-
-Verify: `cargo nextest run --test acceptance -E 'test(=doctor::secrets_folder_is_private)'`
-
 ### `doctor:secret-names-in-projects-warn` — A secret file in a project warns
 
 While it checks the secrets on the host, the program MUST warn about each file in a projects folder whose name matches `doctor.secret_names`.
@@ -219,7 +204,7 @@ While it checks the secrets on the host, the program MUST warn about each file i
 
 - GIVEN `~/Projects/foo/.env.local` exists
 - WHEN the user runs `agents-bunker doctor secrets`
-- THEN a warning names the file, says that an agent can read it, and names the personal values folder
+- THEN a warning names the file, says that an agent can read it, and names `jail.hidden`
 
 Verify: `cargo nextest run --test acceptance -E 'test(=doctor::secret_names_in_projects_warn)'`
 

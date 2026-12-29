@@ -7,7 +7,6 @@
   - [`shipped-files:product-knowledge-is-only-in-files` — Product knowledge is only in catalog files](#shipped-filesproduct-knowledge-is-only-in-files--product-knowledge-is-only-in-catalog-files)
   - [`shipped-files:forges-and-services-are-shipped` — The catalog covers a first set of services](#shipped-filesforges-and-services-are-shipped--the-catalog-covers-a-first-set-of-services)
   - [`shipped-files:server-tools-are-limited` — A gitolite server gives its list and no change](#shipped-filesserver-tools-are-limited--a-gitolite-server-gives-its-list-and-no-change)
-  - [`shipped-files:direnv-loads-the-personal-values` — The direnv file can load the personal values on the host](#shipped-filesdirenv-loads-the-personal-values--the-direnv-file-can-load-the-personal-values-on-the-host)
   - [`shipped-files:four-agents-are-shipped` — The catalog covers four agents](#shipped-filesfour-agents-are-shipped--the-catalog-covers-four-agents)
   - [`shipped-files:codex-commands-cannot-read-the-login` — The commands of Codex cannot read its login](#shipped-filescodex-commands-cannot-read-the-login--the-commands-of-codex-cannot-read-its-login)
   - [`shipped-files:safeguard-hook-works-in-each-agent` — The hook of the git safeguard works in each of the three agents](#shipped-filessafeguard-hook-works-in-each-agent--the-hook-of-the-git-safeguard-works-in-each-of-the-three-agents)
@@ -67,20 +66,6 @@ Where no setting allows more, the shipped gitolite file MUST allow the command `
 - THEN the first prints the list of the server, and the second is refused with the name of its setting
 
 Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::server_tools_are_limited)'`
-
-### `shipped-files:direnv-loads-the-personal-values` — The direnv file can load the personal values on the host
-
-Where the user accepted `agents-bunker setup tool direnv`, direnv on the host MUST load the secret file of a project before its `.envrc`, with no line in the project.
-
-With no secret file, outside a repository, or in the jail, it loads nothing and lets the `.envrc` load.
-
-#### Scenario: Enter a project
-
-- GIVEN the setup is in place, and the secret file of `foo` sets `API_KEY`
-- WHEN the user enters `~/Projects/foo`, whose `.envrc` the user allowed, and an agent runs `direnv exec . true` there in the jail
-- THEN `API_KEY` is set on the host only, and the command in the jail exits with 0
-
-Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::direnv_loads_the_personal_values)'`
 
 ### `shipped-files:four-agents-are-shipped` — The catalog covers four agents
 

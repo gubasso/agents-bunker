@@ -52,7 +52,6 @@ The shared interface of every command. Each entry serves the rule of `SPEC-progr
 | `usage`              | stderr | `64`      | A flag or an argument is wrong                                                              | `program:json-errors-are-objects` |
 | `unknown-service`    | stderr | `64`      | No enabled service has the name                                                             | `program:json-errors-are-objects` |
 | `unknown-entry`      | stderr | `64`      | No catalog entry has the name                                                               | `program:json-errors-are-objects` |
-| `not-a-repository`   | stderr | `64`      | The folder is not in a git repository                                                       | `program:json-errors-are-objects` |
 | `unsupported-system` | stderr | `69`      | The system is not Linux with systemd, or a program that it needs, such as `git`, is missing | `program:linux-with-systemd-only` |
 | `gateway-down`       | stderr | `69`      | The gateway does not run                                                                    | `program:json-errors-are-objects` |
 | `service-failed`     | stderr | `69`      | The service did not give the expected answer                                                | `program:json-errors-are-objects` |

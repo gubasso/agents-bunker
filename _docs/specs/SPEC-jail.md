@@ -293,21 +293,23 @@ Where the configuration, a tool file, or a service file in use sets a variable, 
 
 Where two of them set the same variable, the configuration of the user wins. If two catalog files set it to different values, the program rejects the configuration and names both.
 
+A variable of `projects."<folder>".env` reaches each session of that project, its linked worktrees included, and no session of another project.
+
 #### Scenario: A project value
 
-- GIVEN the configuration of the project `~/Projects/foo` sets `TEST_SERVER`
-- WHEN a session starts in that folder, and another in `~/Projects/bar`
-- THEN only the first has the variable
+- GIVEN `projects."~/Projects/foo".env` sets `TEST_SERVER`
+- WHEN a session starts in that folder, one in its linked worktree `~/Projects/foo@fix`, and one in `~/Projects/bar`
+- THEN only the first two have the variable
 
 Verify: `cargo nextest run --test acceptance -E 'test(=jail::configuration_sets_variables)'`
 
 ### `jail:variables-of-the-caller-pass` — The variables of the caller pass
 
-When a session starts, the jail MUST give the command each variable of the caller, except those of `jail:host-sockets-are-closed`, `personal-values:secret-names-are-removed`, `agents:token-variable-is-handed-over`, and `jail.remove_env`.
+When a session starts, the jail MUST give the command each variable of the caller, except those of `jail:host-sockets-are-closed`, `agents:token-variable-is-handed-over`, and `jail.remove_env`.
 
 Where the caller and the configuration or a catalog file set the same variable, the caller loses.
 
-A secret that the user set by hand, and that no list names, reaches the agent. The user documentation lists that risk.
+A secret that the shell of the user holds, and that the user did not list, reaches the agent. The user documentation says so.
 
 #### Scenario: A session manager passes a value
 

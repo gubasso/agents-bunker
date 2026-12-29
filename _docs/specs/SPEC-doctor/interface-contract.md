@@ -41,8 +41,6 @@ A check id is stable. The side says where the check runs.
 | `tokens`  | `token-expiry`         | host | soft | `tokens:token-state-is-visible`               |
 | `storage` | `storage-encrypted`    | host | hard | `storage:remote-is-encrypted`                 |
 | `storage` | `storage-answers`      | both | hard | `storage:storage-is-a-local-webdav-address`   |
-| `secrets` | `secrets-private`      | host | hard | `doctor:secrets-folder-is-private`            |
-| `secrets` | `secrets-hidden`       | jail | hard | `doctor:secrets-folder-is-private`            |
 | `secrets` | `secret-names`         | host | soft | `doctor:secret-names-in-projects-warn`        |
 | `agents`  | `login-visible`        | both | note | `agents:needed-login-is-an-accepted-risk`     |
 | `agents`  | `skills-current`       | both | soft | `skills:skills-match-the-program`             |
