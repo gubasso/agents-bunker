@@ -9,14 +9,16 @@ cd ~/Projects/foo
 agents-bunker run -- bash
 ```
 
+To start a coding agent, read [Agents](./docs/agents.md).
+
 The command can write in that folder and reads the other projects. The rest of the home folder is not there. [The jail](./docs/jail.md) states what a session sees, how to open and close paths, and which risks remain.
 
 These parts of the configuration have no effect on a session yet:
 
 - `protected_project_files` of an agent file, and `jail.protected_project_files`. A session can change these files.
 - `services`, except the variables that a service sets, `jail.write_projects`, and `large_files` of a project.
-- `args`, `env`, `login`, and `session_files` of an agent file.
-- Each part of a tool file except `env`.
+- `checks/credentials` and `doctor.credential_paths`. The check `no-credentials` of `agents-bunker doctor jail`, which finds a login that a session sees at the default place of a common tool, is not there yet.
+- Each part of a tool file except `env`. `setup --yes` creates the paths under `writable`, and `doctor agents` lists the login, but no session opens them.
 
 These commands read the configuration in `~/.config/agents-bunker/config.toml`:
 
@@ -25,6 +27,8 @@ These commands read the configuration in `~/.config/agents-bunker/config.toml`:
 - `agents-bunker config options` prints each setting with its type, its accepted values, its default, and its meaning.
 - `agents-bunker config migrate` prints the configuration in the current format.
 - `agents-bunker catalog list` shows the service, tool, and agent files, and `agents-bunker catalog view services/github` prints one of them. To change a file, copy it to `~/.config/agents-bunker/services/github.toml` and edit the copy.
+- `agents-bunker setup --yes` creates each missing path that a session writes.
+- `agents-bunker doctor agents` names each login file that a session can read, with its reason.
 - `agents-bunker doctor config` names each error of the configuration with its file and its line, says when more checks follow after a correction, and names each permission that is more open than its default.
 
 `config list`, `config get`, and `doctor config` show the values for the project of the current folder. `--project` names another folder or a repository, such as `acme/foo`, and `--general` names no project. These commands need `git` to find the project of a folder.

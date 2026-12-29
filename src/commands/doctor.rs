@@ -5,18 +5,29 @@ use std::fmt::Write as _;
 use serde::Serialize;
 
 use super::config;
-use crate::cli::DoctorArgs;
+use crate::cli::{Category, DoctorArgs};
 use crate::context::Context;
 use crate::domain::key::printable;
 use crate::error::{AppError, Exit};
 use crate::output;
-use crate::services::diagnosis::{self, Check, Report, Status};
+use crate::services::diagnosis::{self, Check, ConfigReport, Report, Status};
 use crate::services::project::Project;
 
 pub fn doctor(context: &Context<'_>, arguments: &DoctorArgs) -> Result<Exit, AppError> {
     let project = &arguments.project;
-    let project = Project::find(context, project.project.as_deref(), project.general)?;
-    let report = diagnosis::config(context, &project)?;
+    let report = match arguments.category {
+        Category::Config => {
+            let project = Project::find(context, project.project.as_deref(), project.general)?;
+            diagnosis::config(context, &project)?
+        }
+        Category::Agents if project.project.is_some() || project.general => {
+            return Err(AppError::Usage {
+                message: "the category `agents` takes no project".to_owned(),
+                next: "agents-bunker doctor agents".to_owned(),
+            });
+        }
+        Category::Agents => diagnosis::agents(context),
+    };
     if arguments.json {
         output::json(Body::from(&report))?;
     } else {
@@ -31,15 +42,18 @@ pub fn doctor(context: &Context<'_>, arguments: &DoctorArgs) -> Result<Exit, App
 fn plain(report: &Report) -> String {
     let mut text = String::new();
     // A write to a string never fails.
-    let names = ["project", "repository", "service"];
-    for (name, fact) in names.iter().zip(report.scope.facts()) {
-        let fact = fact.map(printable);
-        let _ = writeln!(text, "{name}: {}", fact.as_deref().unwrap_or("-"));
-    }
-    text.push_str(&config::plain(&report.values, false));
-    if !report.problems.is_empty() {
-        let file = printable(&report.file.to_string_lossy());
-        let _ = writeln!(text, "{file}: the values show after the correction");
+    if let Some(shown) = &report.config {
+        let ConfigReport { scope, values, .. } = shown;
+        let names = ["project", "repository", "service"];
+        for (name, fact) in names.iter().zip(scope.facts()) {
+            let fact = fact.map(printable);
+            let _ = writeln!(text, "{name}: {}", fact.as_deref().unwrap_or("-"));
+        }
+        text.push_str(&config::plain(values, false));
+        if !shown.problems.is_empty() {
+            let file = printable(&shown.file.to_string_lossy());
+            let _ = writeln!(text, "{file}: the values show after the correction");
+        }
     }
     for check in &report.checks {
         let status = match check.status {
@@ -55,11 +69,15 @@ fn plain(report: &Report) -> String {
     for id in &report.skipped {
         let _ = writeln!(text, "skip  {id}: the configuration holds an error");
     }
-    for problem in &report.problems {
+    for problem in report.config.iter().flat_map(|shown| &shown.problems) {
         let _ = writeln!(text, "\n{}: {}", problem.place(), problem.message());
         let _ = writeln!(text, "  next: {}", problem.next());
     }
-    if !report.is_complete {
+    if report
+        .config
+        .as_ref()
+        .is_some_and(|shown| !shown.is_complete)
+    {
         text.push_str(
             "\nCorrect these first, then run `agents-bunker doctor config` again: more checks follow.\n",
         );
@@ -73,6 +91,12 @@ struct Body<'a> {
     status: Status,
     skipped: &'a [&'static str],
     checks: &'a [Check],
+    #[serde(flatten)]
+    config: Option<ConfigBody<'a>>,
+}
+
+#[derive(Serialize)]
+struct ConfigBody<'a> {
     #[serde(flatten)]
     values: config::Body<'a>,
     problems: Vec<Row<'a>>,
@@ -89,14 +113,23 @@ struct Row<'a> {
 
 impl<'a> From<&'a Report> for Body<'a> {
     fn from(report: &'a Report) -> Self {
-        let problems = report.problems.iter();
         Self {
             scope: if report.in_jail { "jail" } else { "host" },
             status: report.status(),
             skipped: &report.skipped,
             checks: &report.checks,
-            values: config::Body::new(&report.scope, &report.values, false),
-            problems: problems
+            config: report.config.as_ref().map(ConfigBody::from),
+        }
+    }
+}
+
+impl<'a> From<&'a ConfigReport> for ConfigBody<'a> {
+    fn from(shown: &'a ConfigReport) -> Self {
+        Self {
+            values: config::Body::new(&shown.scope, &shown.values, false),
+            problems: shown
+                .problems
+                .iter()
                 .map(|problem| Row {
                     origin: Some(&*problem.origin).filter(|origin| !origin.is_empty()),
                     line: problem.line,
@@ -104,7 +137,7 @@ impl<'a> From<&'a Report> for Body<'a> {
                     next: problem.next(),
                 })
                 .collect(),
-            problems_complete: report.is_complete,
+            problems_complete: shown.is_complete,
         }
     }
 }
@@ -132,9 +165,9 @@ mod tests {
                 assert_eq!(report.status() == Status::Fail, is_wrong, "{text}");
                 assert_eq!(text.contains(wrong), is_wrong, "{text}");
                 assert!(!text.contains("WALNUT"), "{text}");
-                // Each check of the file ran.
-                assert!(report.is_complete, "{text}");
                 let json = serde_json::to_value(Body::from(&report)).expect("an object");
+                // Each check of the file ran.
+                assert_eq!(json["problems_complete"], true, "{json}");
                 let problems = json["problems"].as_array().expect("a list");
                 assert_eq!(problems.len(), usize::from(is_wrong), "{json}");
                 assert!(problems.iter().all(|it| it["origin"].is_null()), "{json}");

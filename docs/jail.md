@@ -39,7 +39,7 @@ These keys of `~/.config/agents-bunker/config.toml` change the view:
 | `jail.protected` | Keeps a folder read-only inside a writable one                                        |
 | `jail.masked`    | Shows a folder empty and private, except for the parts that `keep` names              |
 | `jail.hidden`    | Hides a path, also inside an open folder                                              |
-| `agents`         | Opens the paths of each named agent file                                              |
+| `agents`         | Opens the paths of each named [agent file](./agents.md)                               |
 
 For example:
 
@@ -53,19 +53,22 @@ hidden = ["~/Projects/private"]
 masked = [{ path = "~/.my-tool", keep = ["history"] }]
 ```
 
+A listed link stays a link. If it leads to a place that the session does not see, name that place in the list too. For example, a program in a Nix profile of the home folder needs each link of the profile in `jail.read_only`.
+
 When two lists name the same path, the stricter one wins. A hidden path wins over each other list.
 
-The program creates a missing folder of `jail.protected`, a missing masked folder in a visible place, and each missing part of `keep`. It skips a missing path of `jail.read_only`. A missing path of `jail.writable` stops the start.
+The program creates a missing folder of `jail.protected`, a missing masked folder in a visible place, and each missing part of `keep`. It skips a missing path of `jail.read_only`. If that path starts with a variable, the folder of the variable must exist, or the start stops. A missing path of `jail.writable` stops the start too. `agents-bunker setup --yes` creates each missing writable path. If a session can change a link on the way to such a path, it skips that path and prints a line. Put a folder in the place of the link, or take the path out of its list.
 
-Where a path of `jail.read_only` is a link, the session shows the link and not the file behind it. Name the target too. Where a path of `jail.writable`, a part of `keep`, or a variable alone such as `$MY_TOOL_HOME` names a link, the session also opens the place behind it. If a command in the session can change the link, the start stops with exit code 78.
+Where a path of `jail.read_only` is a link, the session shows the link and not the file behind it. Name the target too. Where a path of `jail.writable`, a part of `keep`, or a variable alone such as `$MY_TOOL_HOME` names a link, the session also opens the place behind it. If a command in the session can change the link, the start stops with exit code 78. The same holds for a folder of `jail.projects`. The message names the link, its real place, and the line to change. First make sure that the link leads to the right place.
 
 A path can start with a variable. One that is not set adds nothing, except `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`, `$XDG_STATE_HOME`, and `$XDG_CACHE_HOME`. These four then have their usual defaults, such as `~/.cache`. A relative path in a variable is an error.
 
 When a path of `jail.hidden` does not exist at the start, the session starts, and nothing is hidden there. The program prints a line that names the path.
 
-A writable folder can hold a closed path, which is a path that is read-only, masked, or hidden. The folders that lead to it stay in place, with these effects:
+A writable folder can hold a closed path, which is a path that is read-only, masked, or hidden. A folder of `jail.projects` in it is closed too. The folders that lead to it stay in place, with these effects:
 
 - A rename out of such a folder or into it fails. `mv` still works for a file, because it copies the file. `git mv` and `git worktree move` fail there.
+- `git worktree remove` fails for a worktree with a folder of `jail.projects` inside. A `git checkout` fails where it removes a folder above one.
 - If a part of the closed path is a symbolic link inside the writable folder, the start stops with exit code 78. Name the real path in the list.
 
 The host and the next session trust some files and folders. If one of these does not exist, and the session could create it on the host, the start stops with exit code 78:
@@ -97,9 +100,11 @@ The command gets the variables of your shell, except the ones that name a closed
 
 A checkout with a separate git folder is its own project, and so is each linked worktree of it. The same holds for a checkout whose git folder does not name it back, for example after you moved a linked worktree. `git worktree repair` corrects that.
 
-The program resolves only the links of a folder of `jail.projects` and of the folders above it. With another link in its name, a table `projects."<folder>"` has no effect, with all its entries, also where no session can change the link. For example, `~/work` is a link to `/data/projects`, and `jail.projects` lists only `/data/projects`. Then `~/work/foo` names no table, and `/data/projects/foo` works. Where `jail.projects` lists `~/work`, both names work.
+In the name of such a table, the program resolves only the links of a folder of `jail.projects` and of the folders above it. With another link in its name, a table `projects."<folder>"` has no effect, with all its entries, also where no session can change the link. For example, `~/work` is a link to `/data/projects`, and `jail.projects` lists only `/data/projects`. Then `~/work/foo` names no table, and `/data/projects/foo` works. Where `jail.projects` lists `~/work`, both names work.
 
-The real path of the project works too. That is the output of `realpath .` in its main checkout. For a project with no main checkout, such as a bare repository with worktrees, `context.project` of `agents-bunker config list --json` names the folder. `agents-bunker doctor config` names each table that a link stops. `agents-bunker config list` in the folder shows the values in use.
+If two tables name the same folder, neither has an effect, with all their entries. Join them into one table.
+
+The real path of the project works too. That is the output of `realpath .` in its main checkout. For a project with no main checkout, such as a bare repository with worktrees, `context.project` of `agents-bunker config list --json` names the folder. `agents-bunker doctor config` names each table with no effect. `agents-bunker config list` in the folder shows the values in use.
 
 A variable of the configuration wins over the same variable of your shell.
 
@@ -189,6 +194,11 @@ Two cases concern your git settings. Where a link in your git folder leads to a 
 ### Links into a project
 
 Where a path of the configuration or of a catalog file leads through a link into a project, a session in that project can lead the path to another folder. A read of the program that gives only a name, or a yes or no, can also follow a link of a session. The reason is that you can keep your configuration in a project, such as a repository of dotfiles. Name the real place in the configuration where this matters.
+
+Where a folder of `jail.projects` is behind a link that a session can change, the start stops. In two cases, a later session can still read private files, or get the variables of another project:
+
+- A session already runs when you add the link.
+- A session changed the link before you added the folder.
 
 ### Sockets
 

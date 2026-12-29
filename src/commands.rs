@@ -6,6 +6,7 @@ mod config;
 mod doctor;
 mod run;
 mod service;
+mod setup;
 
 #[cfg(test)]
 pub use config::plain_and_json;
@@ -42,14 +43,14 @@ pub fn run(arguments: &[OsString]) -> Exit {
 fn dispatch(command: Command) -> Result<Exit, AppError> {
     let variable = |name: &str| std::env::var_os(name);
     let context = || Context::new(&HostFiles, &HostGit, &variable);
+    let at_home = |no_home: fn() -> AppError| {
+        context().map_err(|why| match why {
+            AppError::Usage { .. } => no_home(),
+            why => why,
+        })
+    };
     match command {
-        Command::Run(arguments) => {
-            let context = context().map_err(|why| match why {
-                AppError::Usage { .. } => session::no_home(),
-                why => why,
-            })?;
-            run::run(&context, &arguments.command)
-        }
+        Command::Run(arguments) => run::run(&at_home(session::no_home)?, &arguments),
         Command::Config(ConfigCommand::List(arguments)) => config::list(&context()?, &arguments),
         Command::Config(ConfigCommand::Get(arguments)) => config::get(&context()?, &arguments),
         Command::Config(ConfigCommand::Options(arguments)) => config::options(&arguments),
@@ -57,6 +58,7 @@ fn dispatch(command: Command) -> Result<Exit, AppError> {
         Command::Catalog(CatalogCommand::List(arguments)) => catalog::list(&context()?, &arguments),
         Command::Catalog(CatalogCommand::View(arguments)) => catalog::view(&context()?, &arguments),
         Command::Service(ServiceCommand::List(arguments)) => service::list(&context()?, &arguments),
+        Command::Setup(_) => setup::setup(&at_home(setup::no_home)?),
         Command::Doctor(arguments) => doctor::doctor(&context()?, &arguments),
     }
 }
@@ -102,6 +104,7 @@ mod tests {
                 ("config list", 78),
                 ("doctor config", 78),
                 ("run -- true", 78),
+                ("setup --yes", 78),
             ] {
                 let arguments = std::iter::once("agents-bunker").chain(line.split(' '));
                 let arguments: Vec<OsString> = arguments.map(Into::into).collect();

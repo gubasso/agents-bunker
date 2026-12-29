@@ -114,7 +114,7 @@ impl Found<'_> {
     }
 
     fn variables(&mut self, path: &[&str], variables: &BTreeMap<String, String>) {
-        for (path, fault) in wrong_variables(path, variables) {
+        for (path, fault) in wrong_variables(path, variables.keys()) {
             self.add(&path, fault);
         }
     }

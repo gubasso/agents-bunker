@@ -4,8 +4,10 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
+use super::folders::login_file;
 use super::load::load;
-use super::project::{Project, linked_tables};
+use super::project::{Project, tables_with_no_effect};
+use super::session::shown;
 use crate::catalog::check::InUse;
 use crate::catalog::entries::Kind;
 use crate::config::types::Config;
@@ -13,6 +15,7 @@ use crate::config::values::{Entry, Place, Scope, Values};
 use crate::context::Context;
 use crate::domain::key::{Key, printable};
 use crate::domain::problem::{Fault, Mistakes, Problem};
+use crate::domain::text::PathText;
 use crate::error::AppError;
 
 /// The result of a check, from the best to the worst.
@@ -49,17 +52,23 @@ pub struct Check {
     pub next: Option<String>,
 }
 
-/// The results of the checks of the configuration.
+/// The results of the checks of one category.
 #[derive(Debug)]
 pub struct Report {
     /// The command runs in the jail.
     pub in_jail: bool,
-    pub scope: Scope,
-    /// The values in use, or none while the configuration holds an error.
-    pub values: Values,
     pub checks: Vec<Check>,
     /// Each check that did not run, because the configuration holds an error.
     pub skipped: Vec<&'static str>,
+    /// What only the category `config` shows.
+    pub config: Option<ConfigReport>,
+}
+
+#[derive(Debug)]
+pub struct ConfigReport {
+    pub scope: Scope,
+    /// The values in use, or none while the configuration holds an error.
+    pub values: Values,
     pub problems: Vec<Problem>,
     /// The configuration file.
     pub file: PathBuf,
@@ -76,6 +85,7 @@ impl Report {
 }
 
 const CATEGORY: &str = "config";
+const LOGIN_VISIBLE: &str = "login-visible";
 const PERMISSIONS_OPENED: &str = "permissions-opened";
 const SHIPPED_FILE_CHANGED: &str = "shipped-file-changed";
 /// Runs on the host only.
@@ -106,29 +116,33 @@ pub fn config(context: &Context<'_>, project: &Project) -> Result<Report, AppErr
             Report {
                 in_jail: context.is_in_jail(),
                 checks: vec![
-                    config_valid(&[]),
+                    config_valid(&[], CATEGORY),
                     permissions_opened(&values),
                     shipped_file_changed(&loaded.catalog.changed()),
-                    project_tables(&linked_tables(context, &loaded.config)),
+                    project_tables(&tables_with_no_effect(context, &loaded.config)),
                 ],
-                scope,
-                values,
                 skipped: Vec::new(),
-                problems: Vec::new(),
-                file: context.file.clone(),
-                is_complete: true,
+                config: Some(ConfigReport {
+                    scope,
+                    values,
+                    problems: Vec::new(),
+                    file: context.file.clone(),
+                    is_complete: true,
+                }),
             }
         }
         Err(mistakes) => Report {
             in_jail: context.is_in_jail(),
-            // No service is known, so only the project itself has a name.
-            scope: project.scope(context, &Config::default(), &InUse::default())?,
-            values: Values::default(),
-            checks: vec![config_valid(&mistakes.problems)],
+            checks: vec![config_valid(&mistakes.problems, CATEGORY)],
             skipped: vec![PERMISSIONS_OPENED, SHIPPED_FILE_CHANGED, PROJECT_TABLES],
-            problems: mistakes.problems,
-            file: context.file.clone(),
-            is_complete: mistakes.is_complete,
+            config: Some(ConfigReport {
+                // No service is known, so only the project itself has a name.
+                scope: project.scope(context, &Config::default(), &InUse::default())?,
+                values: Values::default(),
+                problems: mistakes.problems,
+                file: context.file.clone(),
+                is_complete: mistakes.is_complete,
+            }),
         },
     };
     if report.in_jail {
@@ -138,13 +152,92 @@ pub fn config(context: &Context<'_>, project: &Project) -> Result<Report, AppErr
     Ok(report)
 }
 
-fn config_valid(problems: &[Problem]) -> Check {
+/// Checks the agents: the listed ones, and each one whose command is on the host.
+/// SATISFIES doctor:category-runs-alone
+pub fn agents(context: &Context<'_>) -> Report {
+    let loaded = load(context).and_then(|mut loaded| {
+        let mut names = loaded.agents_on_the_host(context);
+        names.retain(|name| !loaded.config.agents.contains(name));
+        for name in &names {
+            loaded.used.add_agent(&loaded.catalog, name)?;
+        }
+        names.extend(loaded.config.agents.iter().cloned());
+        Ok((loaded, names))
+    });
+    let (check, skipped) = match &loaded {
+        Ok((loaded, names)) => (login_visible(context, &loaded.used, names), Vec::new()),
+        Err(mistakes) => {
+            let check = config_valid(&mistakes.problems, "agents");
+            (Some(check), vec![LOGIN_VISIBLE])
+        }
+    };
+    Report {
+        in_jail: context.is_in_jail(),
+        checks: check.into_iter().collect(),
+        skipped,
+        config: None,
+    }
+}
+
+/// Names each login file that a session can read, with its reason.
+/// SATISFIES agents:needed-login-is-an-accepted-risk
+fn login_visible(context: &Context<'_>, used: &InUse, agents: &[String]) -> Option<Check> {
+    // A variable that is not set names no file.
+    let path = |file: &PathText| context.path(file.as_str());
+    let agents = agents.iter().map(|name| {
+        let agent = used.agent(name);
+        let files = agent.login_files();
+        let files = files.filter_map(|it| login_file(context, &agent, it.as_str()));
+        let files: Vec<PathBuf> = files.collect();
+        (Kind::Agents, name, agent.visible_reason(), files)
+    });
+    let tools = used.tools.iter().map(|(name, tool)| {
+        let reason = tool.login.visible_reason.as_deref();
+        let files = tool.login.files.iter().filter_map(path);
+        (Kind::Tools, name, reason, files.collect())
+    });
+    let all: Vec<_> = agents.chain(tools).collect();
+    let visible = all.iter().filter_map(|(kind, name, reason, files)| {
+        let files = files.iter().map(|file| shown(file));
+        let files: Vec<String> = files.collect();
+        let (name, reason) = (printable(name), printable((*reason)?));
+        let kind = kind.name();
+        (!files.is_empty()).then(|| format!("{kind}/{name} shows {} ({reason})", files.join(", ")))
+    });
+    let visible: Vec<String> = visible.collect();
+    (!all.is_empty()).then(|| Check {
+        id: LOGIN_VISIBLE,
+        category: "agents",
+        weight: Weight::Note,
+        status: Status::Pass,
+        message: if visible.is_empty() {
+            "no session can read a login file".to_owned()
+        } else {
+            format!(
+                "a session can read these login files: {}",
+                visible.join("; ")
+            )
+        },
+        next: None,
+    })
+}
+
+/// Checks the configuration for a category. Only the category `config` has its own
+/// list of the errors, so the message of another one names them.
+/// SATISFIES catalog:broken-entry-is-named
+fn config_valid(problems: &[Problem], category: &str) -> Check {
     let (status, message, next) = match problems.len() {
         0 => (Status::Pass, "the configuration is valid".to_owned(), None),
         count => (
             Status::Fail,
-            format!("the configuration is not valid, errors: {count}"),
-            Some("correct each error, and run `agents-bunker doctor config` again".to_owned()),
+            if category == CATEGORY {
+                format!("the configuration is not valid, errors: {count}")
+            } else {
+                AppError::InvalidConfig(problems.to_vec()).to_string()
+            },
+            Some(format!(
+                "correct each error, and run `agents-bunker doctor {category}` again"
+            )),
         ),
     };
     Check {
@@ -201,8 +294,11 @@ fn shipped_file_changed(changed: &[(Kind, &str)]) -> Check {
 /// Names each project table that does not count because of a link in its name.
 /// SATISFIES jail:links-stay-links
 fn project_tables(names: &[String]) -> Check {
-    let texts = ["no link stops a table", "a link stops these tables"];
-    let next = "write the real path of the project in place of the name, for example the output of `realpath .` in its main checkout, and make sure that it is the right project";
+    let texts = [
+        "each table can have an effect",
+        "some tables have no effect",
+    ];
+    let next = "join the tables that name the same folder into one. In place of a name with a link, write the real path of the project, for example the output of `realpath .` in its main checkout, and make sure that it is the right project";
     soft(PROJECT_TABLES, texts, names, next.to_owned())
 }
 
@@ -273,7 +369,122 @@ mod tests {
                 .find(|check| check.id == PERMISSIONS_OPENED);
             assert_eq!(check.map(|check| check.message.clone()), expected);
             assert_eq!(report.skipped.len(), skipped);
-            assert_eq!(report.values.settings.is_empty(), skipped > 0);
+            let shown = report.config.expect("the values");
+            assert_eq!(shown.values.settings.is_empty(), skipped > 0);
+        }
+    }
+
+    /// VERIFIES catalog:broken-entry-is-named
+    #[test]
+    fn a_broken_agent_file_that_no_list_names_is_named() {
+        let folder = "/h/.config/agents-bunker";
+        let agent = "version = 1\ndescription = \"made up\"\ncommand = \"one\"\nnope = 1\n";
+        let files = FakeFiles::default()
+            .with(&format!("{folder}/agents/one.toml"), agent)
+            .with("/bin/one", "");
+        let git = FakeGit::default();
+        let variable = |name: &str| match name {
+            "HOME" => Some("/h".into()),
+            "PATH" => Some("/bin".into()),
+            _ => None,
+        };
+        let context = Context::new(&files, &git, &variable).expect("a context");
+        let report = super::agents(&context);
+        let place = "agents/one.toml:4: ";
+        assert_eq!(report.status(), Status::Fail);
+        assert!(report.checks[0].message.contains(place), "{report:?}");
+        let next = report.checks[0].next.as_deref().expect("a next step");
+        assert!(next.contains("doctor agents"), "{next}");
+
+        let why = super::super::setup::missing_paths(&context).expect_err("an error");
+        assert_eq!((why.exit().code(), why.kind()), (78, "invalid-config"));
+        assert!(why.to_string().contains(place), "{why}");
+        assert!(why.next().contains("doctor config"), "{}", why.next());
+    }
+
+    /// VERIFIES agents:needed-login-is-an-accepted-risk
+    #[test]
+    fn each_visible_login_has_its_reason() {
+        let folder = "/h/.config/agents-bunker";
+        let agent = "version = 1\ndescription = \"made up\"\ncommand = \"one\"\n\
+            session.folders = { ONE_HOME = \"own\" }\n\
+            [login]\nfiles = [\"~/.one/login\", \"$ONE_HOME/login\", \"$NOT_SET/login\"]\n";
+        let reason = "visible_reason = \"needed\"\n";
+        let shown = "a session can read these login files: agents/one shows /h/.one/login, /h/.local/share/agents-bunker/clients/one/own/login (needed)";
+        let hidden = "no session can read a login file";
+        for (config, agent, on_host, expected) in [
+            (
+                "agents = [\"one\"]\n",
+                format!("{agent}{reason}"),
+                false,
+                vec![shown],
+            ),
+            ("", format!("{agent}{reason}"), true, vec![shown]),
+            ("", agent.to_owned(), true, vec![hidden]),
+            ("", format!("{agent}{reason}"), false, vec![]),
+        ] {
+            let mut files = FakeFiles::default()
+                .with(
+                    &format!("{folder}/config.toml"),
+                    format!("version = 1\n{config}"),
+                )
+                .with(&format!("{folder}/agents/one.toml"), agent);
+            if on_host {
+                files = files.with("/bin/one", "");
+            }
+            let git = FakeGit::default();
+            let variable = |name: &str| match name {
+                "HOME" => Some("/h".into()),
+                "PATH" => Some("/bin".into()),
+                _ => None,
+            };
+            let context = Context::new(&files, &git, &variable).expect("a context");
+            let report = super::agents(&context);
+            let messages: Vec<&str> = report.checks.iter().map(|it| it.message.as_str()).collect();
+            assert_eq!(messages, expected);
+            assert_eq!(report.status(), Status::Pass);
+        }
+    }
+
+    /// VERIFIES agents:needed-login-is-an-accepted-risk
+    /// VERIFIES agents:sessions-have-a-folder-of-their-own
+    #[test]
+    fn a_login_is_the_one_in_the_folder_of_the_sessions() {
+        let clients = "/h/.local/share/agents-bunker/clients";
+        let mine = "version = 1\nextends = \"codex\"\n";
+        let placed = "version = 1\ndescription = \"made up\"\ncommand = \"placed\"\n\
+            session.folders = { \"$XDG_DATA_HOME/placed\" = \"data\" }\n\
+            login = { files = [\"~/.local/share/placed/login\"], visible_reason = \"needed\" }\n";
+        for (agent, caller, expected) in [
+            ("codex", None, format!("{clients}/codex/data/auth.json")),
+            // The folder belongs to the file that sets the field.
+            ("mine", None, format!("{clients}/codex/data/auth.json")),
+            ("placed", None, format!("{clients}/placed/data/login")),
+            (
+                "codex",
+                Some("/srv/codex"),
+                "/srv/codex/auth.json".to_owned(),
+            ),
+        ] {
+            let folder = "/h/.config/agents-bunker";
+            let files = FakeFiles::default()
+                .with(
+                    &format!("{folder}/config.toml"),
+                    format!("version = 1\nagents = [\"{agent}\"]\n"),
+                )
+                .with(&format!("{folder}/agents/mine.toml"), mine)
+                .with(&format!("{folder}/agents/placed.toml"), placed);
+            let git = FakeGit::default();
+            let variable = |name: &str| match name {
+                "HOME" => Some("/h".into()),
+                "CODEX_HOME" => caller.map(Into::into),
+                _ => None,
+            };
+            let context = Context::new(&files, &git, &variable).expect("a context");
+            let report = super::agents(&context);
+            let message = &report.checks.first().expect("a check").message;
+            let named = format!("agents/{agent} shows {expected}");
+            assert!(message.contains(&named), "{message}");
         }
     }
 
@@ -346,6 +557,46 @@ mod tests {
         }
     }
 
+    /// VERIFIES doctor:config-shows-the-context
+    /// VERIFIES config:context-comes-from-the-folder
+    #[test]
+    fn the_check_names_each_table_with_no_effect() {
+        let tables = |names: &[&str]| {
+            let table = |name: &&str| format!("[projects.{name:?}.env]\nA = \"1\"\n");
+            let tables: Vec<String> = names.iter().map(table).collect();
+            format!(
+                "version = 1\n[jail]\nprojects = [\"~/work\"]\n{}",
+                tables.concat()
+            )
+        };
+        let same = ["\"~/data/foo\" and \"~/work/foo\" name the same folder"];
+        for (names, expected) in [
+            (&["~/work/foo"][..], &[][..]),
+            (&["~/work/foo", "~/data/foo"], &same),
+            // The link in its name keeps a table out of the comparison.
+            (
+                &["~/work/foo", "~/other/foo"],
+                &["\"~/other/foo\" has a link in its name"],
+            ),
+        ] {
+            let files = FakeFiles::default()
+                .with("/h/.config/agents-bunker/config.toml", tables(names))
+                .with("/h/data/foo/file", "")
+                .with_link("/h/work", "/h/data")
+                .with_link("/h/other", "/h/data");
+            let variable = |name: &str| (name == "HOME").then(|| "/h".into());
+            let git = FakeGit::default();
+            let context = Context::new(&files, &git, &variable).expect("a context");
+            let loaded = load(&context).expect("a configuration");
+            let found = tables_with_no_effect(&context, &loaded.config);
+            assert_eq!(found, expected, "{names:?}");
+            let folder = Project::Folder("/h/data/foo".into());
+            let scope = folder.scope(&context, &loaded.config, &loaded.used);
+            let values = loaded.values(&scope.expect("a project"));
+            assert_eq!(values.variables.len(), usize::from(expected != same));
+        }
+    }
+
     /// VERIFIES doctor:config-check-survives-a-broken-file
     #[test]
     fn a_run_that_leaves_out_a_check_says_so() {
@@ -374,6 +625,7 @@ mod tests {
             let context = Context::new(&files, &git, &variable).expect("a context");
             let project = Project::find(&context, None, true).expect("a project");
             let report = super::config(&context, &project).expect("a report");
+            let report = report.config.expect("a report");
             assert_eq!(
                 report.is_complete, is_complete,
                 "{config}: {:?}",

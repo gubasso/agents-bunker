@@ -1,19 +1,25 @@
 //! The start of a session in the jail.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
-use crate::adapters::bubblewrap::{Bubblewrap, Cause, End, Failure, Start, Variables};
-use crate::catalog::entries::Kind;
+use crate::adapters::bubblewrap::{Bubblewrap, Cause, End, Failure, Start, Token, Variables};
+use crate::catalog::check::Agent;
+use crate::catalog::entries::{Catalog, Kind};
+use crate::catalog::types::AgentFile;
 use crate::config::types::{MaskedPath, WritablePath};
-use crate::config::values::Values;
+use crate::config::values::{Scope, Values};
 use crate::context::{Context, JAIL, set};
 use crate::domain::key::printable;
-use crate::domain::layout::{Entry, Node, Refusal, Role, behind_links, layout};
+use crate::domain::layout::{
+    Argument, Entry, Node, Open, Refusal, Role, behind_links, layout, places,
+};
 use crate::domain::socket;
 use crate::domain::text::{PathText, VariableName};
 use crate::error::AppError;
 use crate::output;
+use crate::services::folders::{DATA, Folders};
 use crate::services::load::{Loaded, load};
 use crate::services::project::Project;
 
@@ -49,28 +55,79 @@ pub fn start(
     bubblewrap: &dyn Bubblewrap,
     program: Option<PathBuf>,
     variables: Variables,
+    profile: Option<&str>,
     command: &[OsString],
 ) -> Result<u8, AppError> {
-    let node = |path: &Path| context.files.node(path);
-    let home = context.path("~").filter(|home| home.is_absolute());
-    if home.is_none_or(|home| behind_links(&home, &node) != Node::Folder) {
+    if !has_home(context) {
         return Err(no_home());
     }
-    let loaded = load(context)?;
+    let (loaded, started) = load_with_agent(context, profile, command)?;
+    let agents = Agents::new(&loaded, started.as_deref());
     works(bubblewrap.version().as_deref())?;
     let folder = context.files.real_folder(Path::new("."));
     let folder =
         folder.map_err(|why| cannot_start(format!("the current folder is gone: {why}")))?;
 
     let forwards_size = needs_new_session(context);
-    let paths = Paths::new(context, &loaded, program)?;
-    let layout = layout(&paths.entries, &folder, forwards_size, &node).map_err(refused)?;
-    let values = values(context, &loaded, &folder)?;
+    let project = project(context, &loaded, &folder)?;
+    let main = match &project {
+        Scope::Folder(found) => Path::new(&found.path),
+        Scope::General | Scope::Name(_) => &folder,
+    };
+    let hidden = hidden_folders(context, loaded.used.every_agent.values())?;
+    let folders = Folders::new(context, &loaded, agents.all(), &hidden)?;
+    // In each path of an agent file, the variable stands for the folder of the sessions.
+    let own = |name: &str| folders.variables.get(&OsString::from(name)).cloned();
+    let variable = |name: &str| own(name).or_else(|| (context.variable)(name));
+    let mut own = context.clone();
+    own.variable = &variable;
+    let mut paths = Paths::new(context, &own, &loaded, &agents, &folders, main, program)?;
+    // SATISFIES agents:sessions-have-a-folder-of-their-own
+    if let Some(data) = place(context, DATA)?.map(|path| end_of(context, &path)) {
+        paths.entries.retain(|entry| {
+            let end = end_of(context, &entry.path);
+            !end.starts_with(&data) || end == data || folders.around(&end).is_some()
+        });
+    }
+    // SATISFIES agents:agent-uses-no-server-outside
+    let of_used = hidden_folders(context, loaded.used.agents.values())?;
+    for path in hidden {
+        // A folder of the sessions can stand at this place.
+        let place = end_of(context, &path);
+        if !folders.places.contains_key(&place) {
+            let in_use = of_used.iter().any(|it| end_of(context, it) == place);
+            paths.add(path, Role::Closed { in_use });
+        }
+    }
+    let node = |path: &Path| context.files.node(&folders.real(path));
+    let layout = layout(&paths.entries, &folder, forwards_size, &node);
+    let mut layout = layout.map_err(|why| paths.refused(why))?;
+    for argument in &mut layout.arguments {
+        if let Argument::Open(path) = argument {
+            *path = folders.real(path);
+        }
+    }
+    for path in &mut layout.create {
+        // The last name stays: a folder of the sessions needs an entry to mount on.
+        if let (Some(above), Some(name)) = (path.parent(), path.file_name()) {
+            *path = folders.real(above).join(name);
+        }
+    }
+    let values = loaded.values(&project);
     paths.notes.iter().for_each(|note| output::note(note));
+    let mut variables = variables_of(&loaded, &values, variables);
+    variables.extend(agents.variables(&values));
+    variables.extend(folders.variables.clone());
+    let token = agents.take_token(&mut variables);
+    // The mark comes last, so no file changes it.
+    // SATISFIES jail:two-marks-prove-the-jail
+    variables.insert(JAIL.into(), "1".into());
+    let command = &agents.command(&own, command)?;
     let start = Start {
         layout: &layout,
-        variables: &variables_of(&loaded, &values, variables),
+        variables: &variables,
         command,
+        token: token.as_ref(),
         forwards_size,
     };
     if let End::Status(status) = bubblewrap.run(&start).map_err(failed)? {
@@ -90,12 +147,23 @@ pub fn start(
     })
 }
 
+/// The message for a wrong home folder, and its next step.
+pub const NO_HOME: &str = "the variable HOME names no folder";
+pub const SET_HOME: &str = "set HOME to your home folder";
+
+/// Tells whether `HOME` names a folder. A relative path names none.
+pub fn has_home(context: &Context<'_>) -> bool {
+    let home = context.path("~").filter(|home| home.is_absolute());
+    let node = |home: &Path| behind_links(home, &|it| context.files.node(it));
+    home.is_some_and(|home| node(&home) == Node::Folder)
+}
+
 /// The error for a caller with no home folder.
 /// SATISFIES jail:failed-start-runs-nothing
 pub fn no_home() -> AppError {
     AppError::Jail {
-        message: "the variable HOME names no folder".to_owned(),
-        next: "set HOME to your home folder".to_owned(),
+        message: NO_HOME.to_owned(),
+        next: SET_HOME.to_owned(),
     }
 }
 
@@ -117,19 +185,7 @@ fn cannot_start(message: String) -> AppError {
     }
 }
 
-fn refused(why: Refusal) -> AppError {
-    match why {
-        Refusal::ChangeableLink { path, link } => AppError::ChangeableLink { path, link },
-        Refusal::Login { path, folder } => AppError::Login { path, folder },
-        Refusal::Creatable(kind, path) => AppError::Creatable(kind, path),
-        Refusal::Missing(path) => AppError::Jail {
-            message: format!("the writable path {} does not exist", shown(&path)),
-            next: "create it, or remove it from the list".to_owned(),
-        },
-    }
-}
-
-fn failed(why: Failure) -> AppError {
+pub fn failed(why: Failure) -> AppError {
     match why {
         Failure::Link(path) => AppError::ChangeableLink {
             link: path.clone(),
@@ -140,7 +196,7 @@ fn failed(why: Failure) -> AppError {
     }
 }
 
-fn shown(path: &Path) -> String {
+pub fn shown(path: &Path) -> String {
     printable(&path.to_string_lossy())
 }
 
@@ -176,16 +232,210 @@ fn needs_new_session(context: &Context<'_>) -> bool {
     setting.map_or(true, |setting| setting.trim_ascii() != b"0")
 }
 
-/// The values for the project of a folder.
+/// The command and the variables of its agent file, for a start inside the jail.
+/// SATISFIES jail:run-inside-the-jail-runs-as-is
+pub fn inside(
+    context: &Context<'_>,
+    profile: Option<&str>,
+    command: &[OsString],
+) -> Result<(Vec<OsString>, Variables), AppError> {
+    let (loaded, started) = load_with_agent(context, profile, command)?;
+    let agents = Agents::new(&loaded, started.as_deref());
+    let folder = context.files.real_folder(Path::new("."));
+    let folder =
+        folder.map_err(|why| cannot_start(format!("the current folder is gone: {why}")))?;
+    let project = project(context, &loaded, &folder)?;
+    let values = loaded.values(&project);
+    Ok((agents.command(context, command)?, agents.variables(&values)))
+}
+
+/// Reads the configuration, and puts the agent file of the command in use.
+fn load_with_agent(
+    context: &Context<'_>,
+    profile: Option<&str>,
+    command: &[OsString],
+) -> Result<(Loaded, Option<String>), AppError> {
+    let mut loaded = load(context)?;
+    let started = agent_of(&loaded.catalog, profile, command)?;
+    if let Some(name) = &started {
+        add_agent(&mut loaded, name)?;
+    }
+    Ok((loaded, started))
+}
+
+/// Puts the file of an agent in use. No list needs to name it, so the check of
+/// the configuration can pass and is not the next step.
+/// SATISFIES catalog:broken-entry-is-named
+pub fn add_agent(loaded: &mut Loaded, name: &str) -> Result<(), AppError> {
+    let added = loaded.used.add_agent(&loaded.catalog, name);
+    added.map_err(|problems| AppError::Refused {
+        message: AppError::InvalidConfig(problems).to_string(),
+        next: "correct each error, and run the command again".to_owned(),
+    })
+}
+
+/// The name of the agent file for a command. Among several files for it, the one
+/// with the name of the command counts.
+/// SATISFIES agents:profile-is-chosen-by-name-or-command
+fn agent_of(
+    catalog: &Catalog,
+    profile: Option<&str>,
+    command: &[OsString],
+) -> Result<Option<String>, AppError> {
+    if let Some(name) = profile {
+        return match catalog.get(Kind::Agents, name) {
+            Some(_) => Ok(Some(name.to_owned())),
+            None => Err(AppError::UnknownEntry(printable(&format!("agents/{name}")))),
+        };
+    }
+    let name = command.first().and_then(|name| Path::new(name).file_name());
+    let Some(command) = name.and_then(|name| name.to_str()) else {
+        return Ok(None);
+    };
+    let files = catalog.iter().filter(|(kind, name, _)| {
+        // A file that names no command is broken. Its own name then counts, so
+        // that the start tells the mistake.
+        *kind == Kind::Agents && catalog.command_of(name).unwrap_or(name) == command
+    });
+    let names: Vec<&str> = files.map(|(_, name, _)| name).collect();
+    match &names[..] {
+        [] => Ok(None),
+        [name] => Ok(Some((*name).to_owned())),
+        _ if names.contains(&command) => Ok(Some(command.to_owned())),
+        _ => {
+            let files = names
+                .iter()
+                .map(|name| printable(&format!("agents/{name}")));
+            let files: Vec<String> = files.collect();
+            Err(AppError::Refused {
+                message: format!("the files {} name the same command", files.join(" and ")),
+                next: "name one of them with `--profile`".to_owned(),
+            })
+        }
+    }
+}
+
+/// The agents whose files are in use.
+struct Agents<'a> {
+    /// The agent of the command.
+    started: Option<Agent<'a>>,
+    /// Each agent of the configuration.
+    listed: Vec<Agent<'a>>,
+}
+
+impl<'a> Agents<'a> {
+    fn new(loaded: &'a Loaded, started: Option<&'a str>) -> Self {
+        let listed = loaded.config.agents.iter();
+        Self {
+            started: started.map(|name| loaded.used.agent(name)),
+            listed: listed.map(|name| loaded.used.agent(name)).collect(),
+        }
+    }
+
+    /// Each agent, the one of the command first.
+    fn all(&self) -> impl Iterator<Item = &Agent<'a>> {
+        self.started.iter().chain(&self.listed)
+    }
+
+    /// The command with the arguments of its agent file.
+    /// SATISFIES agents:arguments-reach-the-command-unchanged
+    fn command(
+        &self,
+        context: &Context<'_>,
+        command: &[OsString],
+    ) -> Result<Vec<OsString>, AppError> {
+        let (name, arguments) = command.split_at(command.len().min(1));
+        let mut own: Vec<String> = self.started.iter().flat_map(Agent::args).cloned().collect();
+        let files = self.started.iter().flat_map(Agent::files);
+        let mut wrong = String::new();
+        // Another program can read these characters in another way.
+        let is_wrong = |it: char| it.is_control() || "\"'\\*?[]{}".contains(it);
+        for name in files.flat_map(|(_, file)| file.session.folders.keys()) {
+            let folder = context.path(&format!("${name}")).unwrap_or_default();
+            let folder = end_of(context, &folder);
+            match folder.to_str() {
+                Some(path) if path.starts_with('/') && !path.contains(is_wrong) => own
+                    .iter_mut()
+                    .for_each(|it| *it = it.replace(&format!("{{${name}}}"), path)),
+                _ => wrong = format!(" {}", shown(&folder)),
+            }
+        }
+        let mut files = self.started.iter().flat_map(Agent::files);
+        if let (true, Some((file, _))) = (own.iter().any(|it| it.contains("{$")), files.next()) {
+            return Err(AppError::Refused {
+                message: format!(
+                    "`args` of agents/{}.toml names no folder of the sessions, or one whose \
+                     path{wrong} holds a quote, a control character, or one of `\\*?[]{{}}`",
+                    printable(file)
+                ),
+                next: "correct the name, or set XDG_DATA_HOME to another path".to_owned(),
+            });
+        }
+        let mut all = name.to_vec();
+        all.extend(own.into_iter().map(OsString::from));
+        all.extend_from_slice(arguments);
+        Ok(all)
+    }
+
+    /// The variables of the agent file. The configuration, a tool file, and a
+    /// service file win over it, and no file changes the mark of the jail.
+    /// SATISFIES jail:two-marks-prove-the-jail
+    fn variables(&self, values: &Values) -> Variables {
+        let is_set = |name: &str| {
+            let mut names = values
+                .variables
+                .iter()
+                .filter_map(|entry| entry.key.0.last());
+            name == JAIL || names.any(|other| other == name)
+        };
+        let own = self.started.iter().flat_map(Agent::env);
+        own.filter(|(name, _)| !is_set(name))
+            .map(|(name, value)| (name.into(), value.into()))
+            .collect()
+    }
+
+    /// Takes the login token of each agent out of the variables, and returns the
+    /// one of the command.
+    /// SATISFIES agents:token-variable-is-handed-over
+    fn take_token(&self, variables: &mut Variables) -> Option<Token> {
+        let started = self.started.as_ref();
+        let own = started.and_then(Agent::token_env);
+        let value = own.and_then(|name| variables.get(&OsString::from(name)).cloned());
+        for name in self.all().filter_map(Agent::token_env) {
+            variables.remove(&OsString::from(name));
+        }
+        Some(Token {
+            variable: started?.pipe_env().filter(|name| *name != JAIL)?.to_owned(),
+            value: value.filter(|value| !value.is_empty())?,
+        })
+    }
+}
+
+/// The folders of the host that these agent files hide.
+fn hidden_folders<'a>(
+    context: &Context<'_>,
+    files: impl IntoIterator<Item = &'a AgentFile>,
+) -> Result<Vec<PathBuf>, AppError> {
+    let texts = files.into_iter().flat_map(|file| &file.hidden_folders);
+    let paths = texts.map(|text| place(context, text.as_str()));
+    paths.filter_map(Result::transpose).collect()
+}
+
+/// The real place of a path, behind each link.
+pub fn end_of(context: &Context<'_>, path: &Path) -> PathBuf {
+    let mut places = places(path, &|it| context.files.node(it));
+    places.pop().unwrap_or_default()
+}
+
+/// The project of a folder, as the configuration knows it.
 /// SATISFIES program:exit-codes-are-fixed
-fn values(context: &Context<'_>, loaded: &Loaded, folder: &Path) -> Result<Values, AppError> {
+fn project(context: &Context<'_>, loaded: &Loaded, folder: &Path) -> Result<Scope, AppError> {
     let project = Project::Folder(folder.to_owned());
     let scope = project.scope(context, &loaded.config, &loaded.used);
-    let scope = scope.map_err(|_| AppError::Jail {
+    scope.map_err(|_| AppError::Jail {
         message: "it needs `git`, and the host has none".to_owned(),
         next: "install git, and put it on the PATH".to_owned(),
-    })?;
-    Ok(loaded.values(&scope))
+    })
 }
 
 /// The variables of the command.
@@ -209,15 +459,65 @@ fn variables_of(loaded: &Loaded, values: &Values, mut variables: Variables) -> V
             variables.insert(name.into(), value.into());
         }
     }
-    variables.insert(JAIL.into(), "1".into());
     variables
 }
 
-/// Each path that the default layout, the configuration, and the listed agents
-/// name.
+/// The path that a text of a list means, or nothing for a variable that is not
+/// set. The start of the path comes from the variable, except where the text itself
+/// holds the `..`.
+/// SATISFIES jail:variables-can-name-folders
+pub fn place(context: &Context<'_>, text: &str) -> Result<Option<PathBuf>, AppError> {
+    let climbs = |path: &Path| path.components().any(|part| part == Component::ParentDir);
+    match context.path(text) {
+        Some(path) if !path.is_absolute() || climbs(&path) && !climbs(Path::new(text)) => {
+            Err(AppError::WrongVariable(text.to_owned()))
+        }
+        path => Ok(path),
+    }
+}
+
+/// The places in which some session can write: the projects, each writable path,
+/// and each part that a masked folder keeps.
+pub fn open_places(context: &Context<'_>, loaded: &Loaded) -> Result<Open, AppError> {
+    let jail = &loaded.config.jail;
+    let mut places = Vec::new();
+    let writable = loaded.writable().map(WritablePath::text);
+    for text in jail.projects.iter().chain(writable) {
+        places.extend(place(context, text.as_str())?);
+    }
+    let agents = loaded.used.agents.values().flat_map(|file| &file.masked);
+    for masked in jail.masked.iter().chain(agents) {
+        if let Some(folder) = place(context, masked.path.as_str())? {
+            places.extend(masked.keep.iter().map(|part| folder.join(part.as_str())));
+        }
+    }
+    Ok(Open::new(&places, &|it| context.files.node(it)))
+}
+
+/// The variable that a text of a list starts with, and its value, where it is set.
+fn variable_of<'t>(context: &Context<'_>, text: &'t str) -> Option<(&'t str, PathBuf)> {
+    let first = text.split('/').next().filter(|it| it.starts_with('$'))?;
+    let name = first.trim_start_matches('$');
+    Some((name, set(context.variable, name)?.into()))
+}
+
+/// A path that a list names.
+struct Named {
+    /// The list, as a message names it.
+    list: String,
+    /// The path as the list writes it.
+    text: String,
+    path: PathBuf,
+}
+
+/// Each path that the default layout, the configuration, and the agents name.
 struct Paths<'a> {
     context: &'a Context<'a>,
     entries: Vec<Entry>,
+    named: Vec<Named>,
+    folders: &'a Folders,
+    /// Each login that an agent file hides, with this file.
+    hiding: Vec<Named>,
     /// What the user must know about these paths.
     notes: Vec<String>,
 }
@@ -225,19 +525,37 @@ struct Paths<'a> {
 impl<'a> Paths<'a> {
     fn new(
         context: &'a Context<'a>,
+        own: &'a Context<'a>,
         loaded: &Loaded,
+        agents: &Agents<'_>,
+        folders: &'a Folders,
+        main: &Path,
         program: Option<PathBuf>,
     ) -> Result<Self, AppError> {
         let mut paths = Self {
             context,
             entries: Vec::new(),
+            named: Vec::new(),
+            hiding: Vec::new(),
+            folders,
             notes: Vec::new(),
         };
         paths.defaults(program);
         paths.configuration(loaded);
         paths.sockets();
         paths.lists(loaded)?;
+        paths.context = own;
+        paths.agents(agents, main)?;
         Ok(paths)
+    }
+
+    /// What the jail shows at a path of the host.
+    fn node(&self, path: &Path) -> Node {
+        self.context.files.node(&self.folders.real(path))
+    }
+
+    fn behind_links(&self, path: &Path) -> Node {
+        behind_links(path, &|it| self.node(it))
     }
 
     fn add(&mut self, path: impl Into<PathBuf>, role: Role) {
@@ -272,24 +590,248 @@ impl<'a> Paths<'a> {
             self.add(file, Role::Login);
         }
         let git = self.context.folder.with_file_name("git");
-        self.parts(&git, &GIT, "credentials");
+        let parts = self.inside(GIT.iter().map(|name| git.join(name)).collect());
+        self.hide(&git, parts, git.join("credentials"), Role::Login);
     }
 
-    /// Shows only these parts of a folder that can hold a login file. A program of
-    /// the host can create a file there during the session, so the folder is a
-    /// private one.
+    /// Keeps a file of the host out of the session. A private folder with only the
+    /// visible entries stands in the place of the folder, because a mask over the
+    /// one file ends when the host replaces the file. The git folder is always
+    /// such a folder. Each other one is, where the session reads it.
     /// SATISFIES jail:layout-has-safe-defaults
-    fn parts(&mut self, folder: &Path, shown: &[&str], login: &str) {
+    /// SATISFIES tokens:secret-file-is-hidden-in-the-jail
+    fn hide(&mut self, folder: &Path, visible: Vec<PathBuf>, file: PathBuf, role: Role) {
         // A refusal names the folder before its parts.
-        self.add(folder, Role::Sealed);
-        self.add(folder.join(login), Role::Login);
-        let mut paths: Vec<PathBuf> = shown.iter().map(|name| folder.join(name)).collect();
-        while let Some(path) = paths.pop() {
-            if self.context.files.node(&path) == Node::Folder {
-                let names = self.context.files.names(&path).unwrap_or_default();
-                paths.extend(names.into_iter().map(|name| path.join(name)));
+        if role == Role::Login {
+            self.add(folder, Role::Sealed);
+            self.add(file, role);
+            for path in visible {
+                self.add(path, Role::Git);
             }
-            self.add(path, Role::Git);
+        } else {
+            let names = visible.iter().filter_map(|path| path.file_name());
+            self.add(folder, Role::Covered(names.map(PathBuf::from).collect()));
+            self.add(file, role);
+        }
+    }
+
+    /// These paths, and each path in the folders of them.
+    fn inside(&self, mut open: Vec<PathBuf>) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        while let Some(path) = open.pop() {
+            if self.context.files.node(&path) == Node::Folder {
+                open.extend(self.beside(&path));
+            }
+            paths.push(path);
+        }
+        paths
+    }
+
+    /// Each path in a folder.
+    fn beside(&self, folder: &Path) -> Vec<PathBuf> {
+        let names = self.context.files.names(folder).unwrap_or_default();
+        names.into_iter().map(|name| folder.join(name)).collect()
+    }
+
+    /// The git folder that the `.git` file of a worktree names, and the common one
+    /// of all worktrees. A session that can write one of them can record a change.
+    /// SATISFIES tokens:secret-file-is-hidden-in-the-jail
+    fn git_folders(&self, folder: &Path) -> Vec<PathBuf> {
+        let files = self.context.files;
+        let named = |file: PathBuf| {
+            // A link on the way to the git folder can be one of the user.
+            let file = places(&file, &|it| files.node(it)).pop()?;
+            let text = files.line(&file)?;
+            let name = text.strip_prefix("gitdir:").map_or(&*text, str::trim_start);
+            Some(file.parent()?.join(name))
+        };
+        let mut above = folder.ancestors().map(|folder| folder.join(".git"));
+        let own = above.find(|git| files.node(git) != Node::Missing);
+        let own = own.and_then(named);
+        let common = own.as_ref().map(|own| own.join("commondir"));
+        let common = common.and_then(named);
+        common.into_iter().chain(own).collect()
+    }
+
+    /// Hides a file at each of its places, or puts a client file at its first one.
+    fn cover(&mut self, path: &Path, role: &Role) {
+        let mut places = places(path, &|it| self.node(it));
+        if *role != Role::Secret {
+            places.truncate(1);
+        }
+        for place in places {
+            let folder = place.parent().unwrap_or(&place).to_owned();
+            let visible = self.beside(&folder);
+            if *role == Role::Secret {
+                for git in self.git_folders(&folder) {
+                    self.add(git, Role::GitOf(place.clone()));
+                }
+            }
+            self.hide(&folder, visible, place, role.clone());
+        }
+    }
+
+    /// Opens the paths of each agent file in use, and hides or shows its login.
+    /// SATISFIES agents:listed-agents-open-in-each-session
+    fn agents(&mut self, agents: &Agents<'_>, main: &Path) -> Result<(), AppError> {
+        let moved = self.folders.places.keys();
+        moved.for_each(|place| self.add(place, Role::Moved));
+        let mut clients = BTreeSet::new();
+        for (index, agent) in agents.all().enumerate() {
+            let is_started = index == 0 && agents.started.is_some();
+            let (mut found, mut missing) = (false, None);
+            let name = agent.files().next().map_or("", |(name, _)| name);
+            let owner = format!("`agents/{}`", printable(name));
+            for (name, file) in agent.files() {
+                let list = |key: &str| format!("`{key}` of `agents/{}`", printable(name));
+                self.listed(&list("read_only"), &file.read_only, &Role::ReadOnly)?;
+                self.writable(&list("writable"), &file.writable)?;
+                self.masked(&list("masked"), &file.masked)?;
+                for client in &file.session_files {
+                    let Some(path) = place(self.context, client.path.as_str())? else {
+                        continue;
+                    };
+                    // The file of the agent that starts comes first, and wins.
+                    if clients.insert(path.clone()) {
+                        // The text stands inside a string of the client file.
+                        let main = main.to_string_lossy().replace('\\', r"\\");
+                        let main = main.replace('"', "\\\"");
+                        let text = client.content.replace("{main_checkout}", &main);
+                        self.cover(&path, &Role::Client(text));
+                    }
+                }
+                for login in &file.login.files {
+                    let Some(path) = place(self.context, login.as_str())? else {
+                        continue;
+                    };
+                    // SATISFIES agents:login-is-hidden-where-possible
+                    if agent.visible_reason().is_none() {
+                        self.cover(&path, &Role::Secret);
+                        self.hiding.push(Named {
+                            list: owner.clone(),
+                            text: String::new(),
+                            path,
+                        });
+                    // SATISFIES agents:needed-login-is-an-accepted-risk
+                    } else if self.behind_links(&path) != Node::Missing {
+                        let list = format!("`login.files` of {owner}");
+                        self.text(&list, login.as_str(), Role::Writable)?;
+                        found = true;
+                    } else {
+                        let end = places(&path, &|it| self.node(it)).pop().unwrap_or(path);
+                        missing = self.folders.around(&end).map(|(folder, _)| shown(folder));
+                    }
+                }
+            }
+            // SATISFIES agents:sessions-have-a-folder-of-their-own
+            if let (true, false, Some(folder), Some(reason)) =
+                (is_started, found, missing, agent.visible_reason())
+            {
+                self.notes
+                    .push(format!("{reason}. The folder of the sessions is {folder}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The first of these lists that names a file, or a link to it.
+    fn named<'n>(&self, path: &PathBuf, lists: &'n [Named]) -> Option<&'n Named> {
+        let host = |it: &Path| self.context.files.node(it);
+        let mut lists = lists.iter();
+        lists.find(|named| places(&named.path, &host).contains(path))
+    }
+
+    fn refused(&self, why: Refusal) -> AppError {
+        const LOGIN: &str = "or use an agent file that shows the login with its reason in \
+            `login.visible_reason`";
+        match why {
+            // SATISFIES jail:read-only-inside-writable
+            Refusal::ChangeableLink { path, link } => {
+                let Some(named) = self.named.iter().find(|named| named.path == path) else {
+                    return AppError::ChangeableLink { path, link };
+                };
+                let real = |path| shown(&end_of(self.context, path));
+                AppError::Refused {
+                    message: format!(
+                        "the path {} leads through the link {} to {}, and a command in the \
+                         jail can change the link",
+                        shown(&path),
+                        shown(&link),
+                        real(&link)
+                    ),
+                    next: format!(
+                        "make sure that the link leads to the right place, and write {} in \
+                         place of `{}` in {}",
+                        real(&path),
+                        printable(&named.text),
+                        named.list
+                    ),
+                }
+            }
+            Refusal::Login { path, folder } => {
+                let list = self.named(&path, &self.named);
+                let list = list.map(|named| format!(", and take it out of {}", named.list));
+                AppError::Refused {
+                    message: format!(
+                        "{} is a login file, and a session would see it in the folder {}",
+                        shown(&path),
+                        shown(&folder)
+                    ),
+                    next: format!("move it out of this folder{}", list.unwrap_or_default()),
+                }
+            }
+            Refusal::Creatable(kind, path) => AppError::Creatable(kind, path),
+            Refusal::ListedSecret(path) => {
+                let list = self.named(&path, &self.named);
+                let list = list.map_or("a list", |named| &named.list);
+                let hides = self.named(&path, &self.hiding);
+                let hides = hides.map(|file| format!(" that {} hides", file.list));
+                AppError::Refused {
+                    message: format!(
+                        "{} is a login file{}, and {list} opens it",
+                        shown(&path),
+                        hides.unwrap_or_default()
+                    ),
+                    next: format!("take it out of {list}"),
+                }
+            }
+            Refusal::Secret { path, place, what } => AppError::Refused {
+                message: format!(
+                    "{} is the place of a login file, and a session can write in its {what} {}",
+                    shown(&path),
+                    shown(&place)
+                ),
+                next: format!("move the file out of this {what}, {LOGIN}"),
+            },
+            Refusal::Client { path, folder } => AppError::Refused {
+                message: format!(
+                    "the jail has its own file at {}, and a session can write in the folder {}",
+                    shown(&path),
+                    shown(&folder)
+                ),
+                next: "take the folder out of the list that makes it writable".to_owned(),
+            },
+            Refusal::NoFolder(folder) => AppError::Jail {
+                message: format!(
+                    "the jail has its own file in the folder {}, which does not exist",
+                    shown(&folder)
+                ),
+                next: "create the folder".to_owned(),
+            },
+            Refusal::Missing(path) => {
+                let named = self.named.iter().find(|named| named.path == path);
+                let variable = named.and_then(|named| variable_of(self.context, &named.text));
+                let of_variable = variable
+                    .map(|(name, value)| format!(" (the variable {name} holds {})", shown(&value)));
+                AppError::Jail {
+                    message: format!(
+                        "the writable path {} does not exist{}",
+                        shown(&path),
+                        of_variable.unwrap_or_default()
+                    ),
+                    next: "run `agents-bunker setup --yes`, or take it out of its list".to_owned(),
+                }
+            }
         }
     }
 
@@ -322,49 +864,50 @@ impl<'a> Paths<'a> {
     /// SATISFIES tokens:secret-file-is-hidden-in-the-jail
     fn lists(&mut self, loaded: &Loaded) -> Result<(), AppError> {
         let state = "$XDG_STATE_HOME/agents-bunker";
-        self.text(state, Role::Masked(vec!["saves".into()]))?;
+        self.text("the program", state, Role::Masked(vec!["saves".into()]))?;
+        // SATISFIES agents:sessions-have-a-folder-of-their-own
+        self.text("the program", DATA, Role::Masked(Vec::new()))?;
         let jail = &loaded.config.jail;
         self.folders("jail.projects", &jail.projects, &Role::Projects)?;
-        self.listed(&jail.read_only, &Role::ReadOnly)?;
-        self.writable(&jail.writable)?;
+        self.listed("`jail.read_only`", &jail.read_only, &Role::ReadOnly)?;
+        self.writable("`jail.writable`", &jail.writable)?;
         self.folders("jail.protected", &jail.protected, &Role::Protected)?;
-        self.masked(&jail.masked)?;
-        self.hidden(&jail.hidden)?;
-        for agent in loaded.used.agents.values() {
-            self.listed(&agent.read_only, &Role::ReadOnly)?;
-            self.writable(&agent.writable)?;
-            self.masked(&agent.masked)?;
-        }
-        Ok(())
+        self.masked("`jail.masked`", &jail.masked)?;
+        self.hidden(&jail.hidden)
     }
 
     /// Adds a path of a list. A variable that is not set adds nothing, and one that
     /// names no folder stops the start.
     /// SATISFIES jail:missing-path-is-handled-by-its-kind
-    fn text(&mut self, text: &str, mut role: Role) -> Result<Option<PathBuf>, AppError> {
-        let Some(path) = self.context.path(text) else {
+    fn text(
+        &mut self,
+        list: &str,
+        text: &str,
+        mut role: Role,
+    ) -> Result<Option<PathBuf>, AppError> {
+        let Some(path) = place(self.context, text)? else {
             return Ok(None);
         };
-        // The start of the path comes from a variable, except where the text
-        // itself holds the `..`.
-        let climbs = |path: &Path| path.components().any(|part| part == Component::ParentDir);
-        if !path.is_absolute() || climbs(&path) && !climbs(Path::new(text)) {
-            return Err(AppError::WrongVariable(text.to_owned()));
-        }
-        let name = text.split('/').next().filter(|name| name.starts_with('$'));
-        if let Some(name) = name.filter(|_| role == Role::ReadOnly) {
-            let is_set = set(self.context.variable, &name[1..]).is_some();
-            let folder = self.context.path(name).unwrap_or_default();
-            let node = behind_links(&folder, &|it| self.context.files.node(it));
-            if is_set && node != Node::Folder {
+        if let Some((name, folder)) =
+            variable_of(self.context, text).filter(|_| role == Role::ReadOnly)
+        {
+            if self.behind_links(&folder) != Node::Folder {
                 return Err(AppError::Jail {
-                    message: format!("`{name}` names {}, which is no folder", shown(&folder)),
-                    next: format!("create the folder, or change the variable `{name}`"),
+                    message: format!("`${name}` names {}, which is no folder", shown(&folder)),
+                    next: format!("create the folder, or change the variable `${name}`"),
                 });
             }
             if folder == path {
                 role = Role::OfVariable;
             }
+        }
+        // A hidden path is in no list that opens it.
+        if role != Role::Hidden {
+            self.named.push(Named {
+                list: list.to_owned(),
+                text: text.to_owned(),
+                path: path.clone(),
+            });
         }
         self.add(path.clone(), role);
         Ok(Some(path))
@@ -372,11 +915,12 @@ impl<'a> Paths<'a> {
 
     fn listed<'t>(
         &mut self,
-        list: impl IntoIterator<Item = &'t PathText>,
+        list: &str,
+        texts: impl IntoIterator<Item = &'t PathText>,
         role: &Role,
     ) -> Result<(), AppError> {
-        for text in list {
-            self.text(text.as_str(), role.clone())?;
+        for text in texts {
+            self.text(list, text.as_str(), role.clone())?;
         }
         Ok(())
     }
@@ -387,10 +931,10 @@ impl<'a> Paths<'a> {
     /// SATISFIES jail:read-only-inside-writable
     fn folders(&mut self, key: &str, list: &[PathText], role: &Role) -> Result<(), AppError> {
         for text in list {
-            let Some(path) = self.text(text.as_str(), role.clone())? else {
+            let Some(path) = self.text(key, text.as_str(), role.clone())? else {
                 continue;
             };
-            let node = |path: &Path| behind_links(path, &|it| self.context.files.node(it));
+            let node = |path: &Path| self.behind_links(path);
             let is_blocked = || path.ancestors().any(|it| node(it) == Node::File);
             if node(&path) != Node::Folder && (*role == Role::Projects || is_blocked()) {
                 return Err(AppError::Jail {
@@ -402,18 +946,23 @@ impl<'a> Paths<'a> {
         Ok(())
     }
 
-    fn writable(&mut self, list: &[WritablePath]) -> Result<(), AppError> {
-        let texts = list.iter().map(|path| match path {
-            WritablePath::Folder(path) => path,
-            WritablePath::File(file) => &file.path,
-        });
-        self.listed(texts, &Role::Writable)
+    fn writable(&mut self, list: &str, paths: &[WritablePath]) -> Result<(), AppError> {
+        self.listed(list, paths.iter().map(WritablePath::text), &Role::Writable)
     }
 
-    fn masked(&mut self, list: &[MaskedPath]) -> Result<(), AppError> {
-        for masked in list {
+    fn masked(&mut self, list: &str, folders: &[MaskedPath]) -> Result<(), AppError> {
+        for masked in folders {
             let parts = masked.keep.iter().map(|part| PathBuf::from(part.as_str()));
-            self.text(masked.path.as_str(), Role::Masked(parts.collect()))?;
+            let parts: Vec<PathBuf> = parts.collect();
+            let role = Role::Masked(parts.clone());
+            let Some(folder) = self.text(list, masked.path.as_str(), role)? else {
+                continue;
+            };
+            self.named.extend(parts.iter().map(|part| Named {
+                list: list.to_owned(),
+                text: format!("{}/{}", masked.path.as_str(), part.display()),
+                path: folder.join(part),
+            }));
         }
         Ok(())
     }
@@ -421,10 +970,8 @@ impl<'a> Paths<'a> {
     /// SATISFIES jail:missing-path-is-handled-by-its-kind
     fn hidden(&mut self, list: &[PathText]) -> Result<(), AppError> {
         for text in list {
-            let path = self.text(text.as_str(), Role::Hidden)?;
-            if path.is_some_and(|path| {
-                behind_links(&path, &|it| self.context.files.node(it)) == Node::Missing
-            }) {
+            let path = self.text("`jail.hidden`", text.as_str(), Role::Hidden)?;
+            if path.is_some_and(|path| self.behind_links(&path) == Node::Missing) {
                 self.notes.push(format!(
                     "`jail.hidden` names {}, which does not exist, so nothing is hidden there",
                     printable(text.as_str())
@@ -438,20 +985,24 @@ impl<'a> Paths<'a> {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
 
     use super::*;
-    use crate::adapters::files::HostFiles;
     use crate::adapters::files::fake::FakeFiles;
+    use crate::adapters::files::{Files, HostFiles};
     use crate::adapters::git::fake::FakeGit;
     use crate::adapters::git::{Git, NoGit, Repository};
     use crate::domain::layout::{Argument, Layout};
+    use crate::services::folders::login_file;
 
     /// What a start gave to `bwrap`.
     #[derive(Default)]
     struct Given {
+        create: Vec<PathBuf>,
         arguments: Vec<String>,
         variables: Variables,
+        command: Vec<OsString>,
+        token: Option<(String, OsString)>,
         forwards_size: bool,
     }
 
@@ -485,10 +1036,16 @@ mod tests {
                 .map(|argument| match argument {
                     Argument::Text(text) => text.to_string_lossy().into_owned(),
                     Argument::Open(path) => format!("fd:{}", path.display()),
+                    Argument::Data(text) => format!("data:{text}"),
                 });
             self.given.replace(Given {
+                create: start.layout.create.clone(),
                 arguments: arguments.collect(),
                 variables: start.variables.clone(),
+                command: start.command.to_vec(),
+                token: start
+                    .token
+                    .map(|token| (token.variable.clone(), token.value.clone())),
                 forwards_size: start.forwards_size,
             });
             Ok(self.end)
@@ -510,20 +1067,38 @@ mod tests {
 
     /// Starts a command for a caller with these variables, in the repository
     /// whose main checkout is `main`.
-    fn start_in(files: &FakeFiles, main: &str, caller: &[(&str, &str)]) -> Result<Given, AppError> {
+    fn start_in(files: &dyn Files, main: &str, caller: &[(&str, &str)]) -> Result<Given, AppError> {
+        start_command(files, main, caller, None, &["true"])
+    }
+
+    /// Starts this command, with the agent file that `profile` names.
+    fn start_command(
+        files: &dyn Files,
+        main: &str,
+        caller: &[(&str, &str)],
+        profile: Option<&str>,
+        command: &[&str],
+    ) -> Result<Given, AppError> {
         let git = FakeGit(Some(Repository {
             main: main.into(),
             origin: None,
         }));
-        let caller = caller.iter().chain(&[("HOME", "/h")]);
+        let caller = std::iter::once(&("HOME", "/h")).chain(caller);
         let caller: Variables = caller
             .map(|&(name, value)| (name.into(), value.into()))
             .collect();
         let variable = |name: &str| caller.get(&OsString::from(name)).cloned();
         let context = Context::new(files, &git, &variable)?;
         let bubblewrap = FakeBubblewrap::new(End::Status(0), Cause::NoCommand);
-        let command = ["true".into()];
-        start(&context, &bubblewrap, None, caller.clone(), &command)?;
+        let command: Vec<OsString> = command.iter().map(Into::into).collect();
+        start(
+            &context,
+            &bubblewrap,
+            None,
+            caller.clone(),
+            profile,
+            &command,
+        )?;
         Ok(bubblewrap.given.into_inner())
     }
 
@@ -573,6 +1148,896 @@ mod tests {
                 .map(|&(name, value)| (Some(name), Some(value)));
             assert_eq!(found.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
         }
+    }
+
+    /// Adds an agent file of the user.
+    fn with_agent(files: FakeFiles, name: &str, text: &str) -> FakeFiles {
+        let text = format!("version = 1\ndescription = \"made up\"\n{text}");
+        files.with(&format!("{FOLDER}/agents/{name}.toml"), text)
+    }
+
+    /// VERIFIES agents:profile-is-chosen-by-name-or-command
+    /// VERIFIES agents:arguments-reach-the-command-unchanged
+    #[test]
+    fn a_file_is_chosen_by_its_name_or_by_its_command() {
+        let file = |command: &str, argument: &str| {
+            format!("command = {command:?}\nargs = [{argument:?}]\n")
+        };
+        let files = with_agent(user(""), "a", &file("one", "-a"));
+        let files = with_agent(files, "b", &file("two", "-b"));
+        let files = with_agent(files, "c", &file("two", "-c"));
+        // The file with the name of the command wins, whoever wrote it.
+        let files = with_agent(files, "d", &file("claude", "-d"));
+        let files = files.with("/h/.claude/history.jsonl", "");
+        let files = with_agent(files, "three", &file("three", "-3"));
+        let files = with_agent(files, "e", &file("three", "-e"));
+        // This file has the name of a command and names another one.
+        let files = with_agent(files, "four", &file("five", "-4"));
+        let files = with_agent(files, "f", &file("four", "-f"));
+        // This file has the command of the one that it extends.
+        let more = "version = 1\nextends = \"a\"\nargs = [\"-m\"]\n".to_owned();
+        let files = files.with(&format!("{FOLDER}/agents/more.toml"), more);
+        let files = with_agent(files, "one", &file("one", "-1"));
+        for (profile, command, expected) in [
+            (None, vec!["more"], Ok(vec!["more"])),
+            (Some("more"), vec!["one"], Ok(vec!["one", "-a", "-m"])),
+            (
+                None,
+                vec!["one", "--", "-x"],
+                Ok(vec!["one", "-1", "--", "-x"]),
+            ),
+            (None, vec!["/bin/one"], Ok(vec!["/bin/one", "-1"])),
+            (None, vec!["other", "one"], Ok(vec!["other", "one"])),
+            (None, vec!["claude"], Ok(vec!["claude"])),
+            (Some("d"), vec!["claude"], Ok(vec!["claude", "-d"])),
+            (None, vec!["three"], Ok(vec!["three", "-3"])),
+            (None, vec!["four"], Ok(vec!["four", "-f"])),
+            (Some("c"), vec!["two"], Ok(vec!["two", "-c"])),
+            (Some("a"), vec!["other"], Ok(vec!["other", "-a"])),
+            (None, vec!["two"], Err((78, "--profile"))),
+            (Some("none"), vec!["one"], Err((64, "catalog list"))),
+        ] {
+            match (start_command(&files, FOO, &[], profile, &command), expected) {
+                (Ok(given), Ok(expected)) => assert_eq!(given.command, expected),
+                (Err(why), Err((code, next))) => {
+                    assert_eq!(why.exit().code(), code, "{why}");
+                    let names = why.to_string();
+                    assert!(code == 64 || names.contains("agents/b and agents/c"));
+                    assert!(why.next().contains(next), "{why}");
+                }
+                (result, _) => panic!("{command:?}: {:?}", result.map(|given| given.command)),
+            }
+        }
+    }
+
+    /// VERIFIES agents:agent-file-extends-another
+    #[test]
+    fn a_file_adds_to_the_one_that_it_extends() {
+        let base = "command = \"base\"\nargs = [\"-1\"]\nenv = { A = \"base\", B = \"base\" }\n";
+        let files = with_agent(user("[jail.env]\nC = \"configured\"\n"), "base", base);
+        let child = "extends = \"base\"\ncommand = \"child\"\nargs = [\"-2\"]\n\
+            env = { B = \"child\", C = \"child\" }\n";
+        let files = with_agent(files, "child", child);
+        let given = start_command(&files, FOO, &[("A", "caller")], None, &["child", "x"]);
+        let given = given.expect("a start");
+        assert_eq!(given.command, ["child", "-1", "-2", "x"]);
+        for (name, value) in [("A", "base"), ("B", "child"), ("C", "configured")] {
+            assert_eq!(given.variables[&OsString::from(name)], value, "{name}");
+        }
+    }
+
+    /// VERIFIES jail:two-marks-prove-the-jail
+    #[test]
+    fn no_agent_file_changes_the_mark_of_the_jail() {
+        let file = "command = \"one\"\nenv = { AGENTS_BUNKER_JAIL = \"0\", A = \"1\" }\n";
+        let files = with_agent(user(""), "one", file);
+        let given = start_command(&files, FOO, &[], None, &["one"]).expect("a start");
+        assert_eq!(given.variables[&OsString::from(JAIL)], "1");
+
+        let file = "command = \"tool\"\nsession.folders = { AGENTS_BUNKER_JAIL = \"own\" }\n";
+        let given = Home::new("", &[("tool", file)]).start(&[], "tool");
+        let given = given.expect("a start");
+        assert_eq!(given.variables[&OsString::from(JAIL)], "1");
+
+        for (token, pipe) in [(JAIL, "PIPE"), ("TOKEN", JAIL)] {
+            let login = format!("token_env = {token:?}, pipe_env = {pipe:?}");
+            let file = format!("command = \"one\"\nlogin = {{ {login} }}\n");
+            let files = with_agent(user(""), "one", &file);
+            let given = start_command(&files, FOO, &[("TOKEN", "planted")], None, &["one"]);
+            let given = given.expect("a start");
+            assert_eq!(given.variables[&OsString::from(JAIL)], "1");
+            assert!(given.token.is_none_or(|(name, _)| name != JAIL));
+        }
+
+        // The command of a start inside the jail keeps the mark too.
+        let variable = |name: &str| (name == "HOME").then(|| "/h".into());
+        let git = FakeGit::default();
+        let context = Context::new(&files, &git, &variable).expect("a context");
+        let (_, variables) = inside(&context, None, &["one".into()]).expect("a command");
+        assert_eq!(variables, Variables::from([("A".into(), "1".into())]));
+    }
+
+    /// VERIFIES agents:listed-agents-open-in-each-session
+    #[test]
+    fn a_listed_agent_adds_no_argument_and_no_variable() {
+        let listed = "command = \"listed\"\nargs = [\"-l\"]\nenv = { L = \"1\" }\n";
+        let files = with_agent(user("agents = [\"listed\"]\n"), "listed", listed);
+        let started = "command = \"one\"\nargs = [\"-1\"]\nenv = { ONE = \"1\" }\n";
+        let files = with_agent(files, "one", started);
+        for (command, expected) in [("one", &["one", "-1"][..]), ("other", &["other"])] {
+            let given = start_command(&files, FOO, &[], None, &[command]).expect("a start");
+            assert_eq!(given.command, expected);
+            assert!(!given.variables.contains_key(&OsString::from("L")));
+        }
+    }
+
+    /// VERIFIES agents:token-variable-is-handed-over
+    #[test]
+    fn a_token_leaves_the_variables() {
+        let login =
+            "command = \"one\"\n[login]\ntoken_env = \"ONE_TOKEN\"\npipe_env = \"ONE_PIPE\"\n";
+        let files = with_agent(user("agents = [\"one\"]\n"), "one", login);
+        let two = "extends = \"one\"\ncommand = \"two\"\n[login]\ntoken_env = \"TWO_TOKEN\"\n";
+        let files = with_agent(files, "two", two);
+        let pipe = |value: &str| Some(("ONE_PIPE".to_owned(), OsString::from(value)));
+        for (command, value, token) in [
+            ("one", "planted", pipe("planted")),
+            ("one", "", None),
+            // A listed agent gets no token, and its variable leaves too.
+            ("other", "planted", None),
+            // The file takes the name of the pipe from the one that it extends.
+            ("two", "planted", pipe("planted")),
+        ] {
+            let token_env = if command == "two" {
+                "TWO_TOKEN"
+            } else {
+                "ONE_TOKEN"
+            };
+            let caller = [(token_env, value)];
+            let given = start_command(&files, FOO, &caller, None, &[command]);
+            let given = given.expect("a start");
+            assert_eq!(given.token, token, "{command} {value:?}");
+            let name = OsString::from(token_env);
+            assert!(!given.variables.contains_key(&name), "{command} {value:?}");
+        }
+    }
+
+    /// VERIFIES agents:login-is-hidden-where-possible
+    /// VERIFIES agents:needed-login-is-an-accepted-risk
+    #[test]
+    fn a_login_is_hidden_or_has_a_reason() {
+        let file = |reason: &str| {
+            format!(
+                "command = \"one\"\nread_only = [\"~/.one\"]\n\
+                 [login]\nfiles = [\"~/.one/login\"]\n{reason}"
+            )
+        };
+        let files = user("")
+            .with("/h/.one/login", "planted")
+            .with("/h/.one/theme", "");
+        for (reason, is_hidden) in [("", true), ("visible_reason = \"needed\"\n", false)] {
+            let files = with_agent(files.clone(), "one", &file(reason));
+            let given = start_command(&files, FOO, &[], None, &["one"]).expect("a start");
+            let path = "/h/.one/login";
+            let bind = ["--bind-fd", &format!("fd:{path}"), path];
+            assert_eq!(holds(&given, &["--tmpfs", "/h/.one"]), is_hidden);
+            assert_eq!(holds(&given, &bind), !is_hidden, "{:?}", given.arguments);
+            if is_hidden {
+                assert!(!given.arguments.iter().any(|it| it.contains(path)));
+                let theme = "/h/.one/theme";
+                assert!(holds(
+                    &given,
+                    &["--ro-bind-fd", &format!("fd:{theme}"), theme]
+                ));
+            }
+        }
+        // A session could create or replace the file in a writable folder.
+        let writable = file("").replace("read_only", "writable");
+        let files = with_agent(files, "one", &writable);
+        let why = start_command(&files, FOO, &[], None, &["one"]);
+        let why = why.err().expect("an error");
+        assert_eq!(why.exit().code(), 78);
+        let text = format!("{why} {}", why.next());
+        for part in ["/h/.one/login", "login.visible_reason"] {
+            assert!(text.contains(part), "{text}");
+        }
+        assert!(!text.contains("token"), "{text}");
+    }
+
+    /// VERIFIES agents:login-is-hidden-where-possible
+    #[test]
+    fn a_login_behind_a_link_is_hidden_at_both_places() {
+        let file = "command = \"one\"\nread_only = [\"~/.one\", \"~/dots\"]\n\
+            [login]\nfiles = [\"~/.one/login\"]\n";
+        let files = with_agent(user(""), "one", file)
+            .with("/h/.one/theme", "")
+            .with_link("/h/.one/login", "/h/dots/login")
+            .with("/h/dots/login", "planted")
+            .with("/h/dots/other", "");
+        let given = start_command(&files, FOO, &[], None, &["one"]).expect("a start");
+        for (folder, visible) in [("/h/.one", "/h/.one/theme"), ("/h/dots", "/h/dots/other")] {
+            assert!(holds(&given, &["--tmpfs", folder]), "{folder}");
+            let bind = ["--ro-bind-fd", &format!("fd:{visible}"), visible];
+            assert!(holds(&given, &bind), "{visible}");
+        }
+        assert!(!given.arguments.iter().any(|it| it.contains("login")));
+    }
+
+    /// VERIFIES agents:needed-login-is-an-accepted-risk
+    #[test]
+    fn a_visible_login_that_is_missing_stops_no_start() {
+        let file = "command = \"one\"\n[login]\nfiles = [\"~/.one/login\"]\n\
+            visible_reason = \"needed\"\n";
+        let files = with_agent(user(""), "one", file);
+        let given = start_command(&files, FOO, &[], None, &["one"]).expect("a start");
+        assert!(!given.arguments.iter().any(|it| it.contains(".one")));
+    }
+
+    /// VERIFIES agents:login-is-hidden-where-possible
+    /// VERIFIES tokens:secret-file-is-hidden-in-the-jail
+    #[test]
+    fn the_message_names_the_list_that_opens_a_login() {
+        let hides = "command = \"one\"\n[login]\nfiles = [\"~/.one/login\"]\n";
+        let shows = "command = \"two\"\n[login]\nfiles = [\"~/.one/login\"]\n\
+            visible_reason = \"needed\"\n";
+        let opens = "command = \"two\"\nmasked = [{ path = \"~/.one\", keep = [\"login\"] }]\n";
+        let masked = "[jail]\nmasked = [{ path = \"~/.one\", keep = [\"login\"] }]\n";
+        for (config, other, list) in [
+            ("", shows, "`login.files` of `agents/two`"),
+            ("", opens, "`masked` of `agents/two`"),
+            (masked, "command = \"two\"\n", "`jail.masked`"),
+        ] {
+            let config = format!("agents = [\"two\"]\n{config}");
+            let files = user(&config).with("/h/.one/login", "planted");
+            let files = with_agent(with_agent(files, "one", hides), "two", other);
+            let why = start_command(&files, FOO, &[], None, &["one"]);
+            let why = why.err().expect("an error");
+            assert_eq!(why.exit().code(), 78);
+            for part in ["/h/.one/login", "`agents/one` hides", list] {
+                assert!(why.to_string().contains(part), "{why}");
+            }
+            assert!(why.next().contains(list), "{}", why.next());
+        }
+
+        // The file with the reason extends the one that hides the login.
+        let shows = "extends = \"one\"\ncommand = \"two\"\nlogin.visible_reason = \"needed\"\n";
+        let files = user("agents = [\"one\"]\n").with("/h/.one/login", "planted");
+        let files = with_agent(with_agent(files, "one", hides), "two", shows);
+        let why = start_command(&files, FOO, &[], None, &["two"]);
+        let why = why.err().expect("an error");
+        assert!(why.to_string().contains("of `agents/two`"), "{why}");
+        assert!(why.to_string().contains("`agents/one` hides"), "{why}");
+
+        // The login of git has a message of its own.
+        for (list, names) in [("read_only", true), ("hidden", false)] {
+            let config = format!("[jail]\n{list} = [\"~/.git-credentials\"]\n");
+            let files = user(&config)
+                .with("/h/dots/login", "planted")
+                .with_link("/h/.git-credentials", "/h/dots/login");
+            let files = with_agent(
+                files,
+                "two",
+                "command = \"two\"\nread_only = [\"~/dots\"]\n",
+            );
+            let why = start_command(&files, FOO, &[], None, &["two"]);
+            let why = why.err().expect("an error");
+            assert!(why.next().starts_with("move it out of this folder"));
+            assert_eq!(why.next().contains(&format!("`jail.{list}`")), names);
+        }
+    }
+
+    /// VERIFIES tokens:secret-file-is-hidden-in-the-jail
+    #[test]
+    fn a_login_counts_for_the_repository_of_its_worktree() {
+        // Two linked worktrees and one submodule of the repository `r`.
+        let mut files = user("").with("/h/r/.git/config", "");
+        for name in ["w1", "w2"] {
+            let own = format!("/h/r/.git/worktrees/{name}");
+            files = files
+                .with(&format!("/h/{name}/.git"), format!("gitdir: {own}\n"))
+                .with(&format!("/h/{name}/closed/file"), "")
+                .with(&format!("{own}/commondir"), "../..\n");
+        }
+        let files = files
+            .with("/h/r/sub/.git", "gitdir: ../.git/modules/sub\n")
+            .with("/h/r/.git/modules/sub/config", "");
+        for (login, writable, repository) in [
+            ("w1/login", "\"~/r\"", Some("/h/r/.git")),
+            ("r/login", "\"~/w2\", \"~/r/.git\"", Some("/h/r")),
+            ("w1/login", "\"~/w2\", \"~/r/.git\"", Some("/h/r/.git")),
+            ("r/sub/login", "\"~/r/.git\"", Some("/h/r/.git/modules/sub")),
+            // The session can create the file itself.
+            ("w2/login", "\"~/w2\"", Some("/h/w2")),
+            // No commit of a session reaches the repository.
+            ("w2/closed/login", "\"~/w2\"", None),
+            ("w1/login", "\"~/w2\"", None),
+            ("r/login", "\"~/w2\"", None),
+        ] {
+            let file = format!(
+                "command = \"one\"\nread_only = [\"~/w2/closed\"]\nwritable = [{writable}]\n\
+                 [login]\nfiles = [\"~/{login}\"]\n"
+            );
+            let files = with_agent(files.clone(), "one", &file);
+            let result = start_command(&files, FOO, &[], None, &["one"]);
+            let case = format!("{login} with {writable}");
+            let Some(repository) = repository else {
+                assert!(result.is_ok(), "{case}: {:?}", result.err());
+                continue;
+            };
+            let why = result.err().unwrap_or_else(|| panic!("{case}"));
+            assert_eq!(why.exit().code(), 78, "{case}");
+            let end = format!("in its repository {repository}");
+            assert!(why.to_string().ends_with(&end), "{case}: {why}");
+        }
+    }
+
+    /// A session can put a pipe there, and a read of it waits for ever.
+    /// VERIFIES tokens:secret-file-is-hidden-in-the-jail
+    #[test]
+    fn a_pipe_in_the_place_of_a_git_file_does_not_stop_the_start() {
+        let file = "command = \"one\"\n[login]\nfiles = [\"~/w/login\"]\n";
+        for (pipe, text) in [(".git", None), ("entry/commondir", Some("gitdir: entry\n"))] {
+            let home = Home::new("", &[("one", file)]);
+            for inside in ["w/login", "w/entry/HEAD"] {
+                home.write(inside, "");
+            }
+            if let Some(text) = text {
+                home.write("w/.git", text);
+            }
+            let pipe = home.path("w").join(pipe);
+            rustix::fs::mkfifoat(rustix::fs::CWD, &pipe, rustix::fs::Mode::RUSR).expect("a pipe");
+            home.start(&[], "one").expect("a start");
+        }
+    }
+
+    /// VERIFIES tokens:secret-file-is-hidden-in-the-jail
+    /// VERIFIES jail:links-stay-links
+    #[test]
+    fn a_link_of_a_session_hides_no_repository() {
+        // The link stands in the git folder that a session can write.
+        let files = user("")
+            .with("/h/w/.git", "gitdir: /h/r/.git/worktrees/w\n")
+            .with("/h/r/.git/config", "")
+            .with_link("/h/r/.git/worktrees", "/h/other");
+        let file = "command = \"one\"\nwritable = [\"~/r/.git\"]\n\
+            [login]\nfiles = [\"~/w/login\"]\n";
+        let files = with_agent(files, "one", file);
+        let why = start_command(&files, FOO, &[], None, &["one"]);
+        let why = why.err().expect("an error");
+        assert_eq!(why.exit().code(), 78);
+        assert!(why.to_string().contains("/h/r/.git/worktrees"), "{why}");
+    }
+
+    const TOOL: &str = "command = \"tool\"\nread_only = [\"$TOOL_HOME/closed\"]\n\
+        session.folders = { TOOL_HOME = \"own\" }\n";
+
+    /// A made-up home folder on the host, with these agent files of the user.
+    struct Home(tempfile::TempDir);
+
+    impl Home {
+        fn new(config: &str, agents: &[(&str, &str)]) -> Self {
+            let home = Self(tempfile::tempdir().expect("a folder"));
+            let settings = ".config/agents-bunker";
+            home.write(
+                &format!("{settings}/config.toml"),
+                &format!("version = 1\n{config}"),
+            );
+            home.write("Projects/file", "");
+            for (name, text) in agents {
+                let text = format!("version = 1\ndescription = \"made up\"\n{text}");
+                home.write(&format!("{settings}/agents/{name}.toml"), &text);
+            }
+            home
+        }
+
+        fn path(&self, inside: &str) -> PathBuf {
+            let root = self.0.path().canonicalize().expect("a real folder");
+            root.join(inside)
+        }
+
+        fn text(&self, inside: &str) -> String {
+            self.path(inside).to_str().expect("a text").to_owned()
+        }
+
+        fn write(&self, inside: &str, text: &str) {
+            let path = self.path(inside);
+            std::fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
+            std::fs::write(path, text).expect("a file");
+        }
+
+        fn start(&self, caller: &[(&str, &str)], command: &str) -> Result<Given, AppError> {
+            let home = self.text("");
+            let mut all = vec![("HOME", home.trim_end_matches('/'))];
+            all.extend(caller);
+            start_command(&HostFiles, FOO, &all, None, &[command])
+        }
+    }
+
+    const CLIENTS: &str = ".local/share/agents-bunker/clients";
+
+    /// VERIFIES agents:sessions-have-a-folder-of-their-own
+    #[test]
+    fn a_variable_names_the_folder_of_the_sessions() {
+        let wrapper = "extends = \"tool\"\ncommand = \"wrapper\"\n";
+        for (config, command) in [
+            ("", "tool"),
+            ("", "wrapper"),
+            ("agents = [\"tool\"]\n", "other"),
+        ] {
+            let home = Home::new(config, &[("tool", TOOL), ("wrapper", wrapper)]);
+            let inside = format!("{CLIENTS}/tool/own");
+            let own = home.text(&inside);
+            // The second start finds the folder with a file.
+            for closes in [false, true] {
+                let given = home.start(&[], command).expect("a start");
+                assert_eq!(given.variables[&OsString::from("TOOL_HOME")], *own);
+                assert!(holds(&given, &["--bind-fd", &format!("fd:{own}"), &own]));
+                let closed = format!("{own}/closed");
+                let bind = ["--ro-bind-fd", &format!("fd:{closed}"), &closed];
+                assert_eq!(holds(&given, &bind), closes, "{command}");
+                let found = home.path(&inside).metadata().expect("a folder");
+                assert_eq!(found.permissions().mode() & 0o777, 0o700);
+                home.write(&format!("{inside}/closed"), "");
+            }
+        }
+    }
+
+    /// VERIFIES agents:arguments-reach-the-command-unchanged
+    #[test]
+    fn an_argument_names_the_real_folder_of_the_sessions() {
+        let start = |args: &str, disk: &str| {
+            let home = Home::new("", &[("tool", &format!("args = [{args}]\n{TOOL}"))]);
+            home.write(&format!("{disk}/file"), "");
+            std::fs::create_dir(home.path(".local")).expect("a folder");
+            symlink(home.path(disk), home.path(".local/share")).expect("a link");
+            (home.start(&[], "tool"), home)
+        };
+        let (given, home) = start("'--deny=\"{$TOOL_HOME}\"', '$TOOL_HOME'", "a, disk");
+        let real = home.text("a, disk/agents-bunker/clients/tool/own");
+        let expected = [&*format!("--deny=\"{real}\""), "$TOOL_HOME"];
+        assert_eq!(given.expect("a start").command[1..], expected);
+        for (args, disk) in [
+            ("'{$TOOL_HOME}'", "a\"b"),
+            ("'{$TOOL_HOME}'", "a*b"),
+            ("'{$OTHER}'", "disk"),
+            ("'{$TOOL_HOME'", "disk"),
+        ] {
+            let refused = start(args, disk).0.map(|_| ()).expect_err("no start");
+            assert_eq!(refused.exit().code(), 78, "{args} {disk}");
+            assert!(refused.to_string().contains("agents/tool.toml"));
+        }
+        // An argument that names no folder does not care about its path.
+        assert!(start("'--quiet'", "a*b").0.is_ok());
+    }
+
+    /// VERIFIES agents:agent-uses-no-server-outside
+    #[test]
+    fn a_hidden_folder_opens_only_for_its_agent() {
+        let file = "command = \"tool\"\nread_only = [\"~/.tool/open\"]\n\
+            hidden_folders = [\"~/.tool\", \"~/w/new/deep\", \"$UNSET/a\"]\n";
+        let config = "[jail]\nread_only = [\"~/.tool\"]\nwritable = [\"~/w\"]\n";
+        let home = Home::new(config, &[("tool", file)]);
+        home.write(".tool/open/file", "");
+        home.write("w/file", "");
+        let (tool, new) = (home.text(".tool"), home.text("w/new/deep"));
+        for (command, opens) in [("tool", true), ("other", false)] {
+            let given = home.start(&[], command).expect("a start");
+            let open = format!("{tool}/open");
+            let bind = ["--ro-bind-fd", &format!("fd:{open}"), &open];
+            assert_eq!(holds(&given, &bind), opens, "{command}");
+            assert!(!given.arguments.contains(&format!("fd:{tool}")));
+            assert!(holds(&given, &["--tmpfs", &new]), "{command}");
+            assert!(given.create.contains(&home.path("w/new/deep")));
+        }
+        // A file with no command serves only others, and its folders count too.
+        let base = "version = 1\nhidden_folders = [\"~/w/base\"]\n";
+        home.write(".config/agents-bunker/agents/base.toml", base);
+        home.write("w/base/login", "");
+        let given = home.start(&[], "other").expect("a start");
+        assert!(holds(&given, &["--tmpfs", &home.text("w/base")]));
+        // With no list for a folder above, nothing stands there.
+        let home = Home::new("", &[("tool", file)]);
+        home.write(".tool/file", "");
+        let given = home.start(&[], "other").expect("a start");
+        assert!(!given.arguments.contains(&home.text(".tool")));
+        assert_eq!(given.create, [""; 0].map(PathBuf::from));
+    }
+
+    /// VERIFIES agents:agent-uses-no-server-outside
+    #[test]
+    fn no_variable_names_a_hidden_folder() {
+        let file = format!("hidden_folders = [\"~/.tool\"]\n{TOOL}");
+        let config = "[jail]\nwritable = [\"$TOOL_HOME\"]\n";
+        let home = Home::new(config, &[("tool", &file)]);
+        home.write(".tool/inside/closed", "");
+        home.write("free/closed", "");
+        symlink(home.path(".tool/inside"), home.path("link")).expect("a link");
+        for (folder, starts) in [
+            (".tool", false),
+            (".tool/inside", false),
+            ("link", false),
+            ("free", true),
+        ] {
+            let given = home.start(&[("TOOL_HOME", &home.text(folder))], "tool");
+            let code = given.map_or_else(|why| why.exit().code(), |_| 0);
+            assert_eq!(code, if starts { 0 } else { 78 }, "{folder}");
+        }
+    }
+
+    /// VERIFIES catalog:broken-entry-is-named
+    #[test]
+    fn a_broken_agent_file_stops_each_start() {
+        let home = Home::new("", &[("tool", "command = \"tool\"\nwrong = 1\n")]);
+        let refused = home.start(&[], "other").map(|_| ()).expect_err("no start");
+        assert_eq!(refused.exit().code(), 78);
+        assert!(refused.to_string().contains("agents/tool.toml:4: "));
+    }
+
+    /// VERIFIES agents:sessions-have-a-folder-of-their-own
+    #[test]
+    fn no_list_opens_the_data_folder() {
+        let config = format!("[jail]\nread_only = [\"~/.local/share\", \"~/{CLIENTS}/tool\"]\n");
+        let home = Home::new(&config, &[("tool", TOOL)]);
+        home.write(&format!("{CLIENTS}/tool/own/login"), "");
+        let given = home.start(&[], "other").expect("a start");
+        let data = home.text(".local/share/agents-bunker");
+        assert!(holds(&given, &["--tmpfs", &data]));
+        let inside = format!("fd:{data}");
+        assert!(!given.arguments.iter().any(|it| it.starts_with(&inside)));
+    }
+
+    /// VERIFIES agents:sessions-have-a-folder-of-their-own
+    #[test]
+    fn a_path_shows_the_folder_of_the_sessions() {
+        let file = "command = \"placed\"\nsession.folders = { \"$XDG_DATA_HOME/placed\" = \"data\" }\n\
+            login = { files = [\"$XDG_DATA_HOME/placed/login\"], visible_reason = \"needed\" }\n";
+        let config = "[jail]\nhidden = [\"~/.local/share/placed/secret\"]\n\
+            protected = [\"~/.local/share/placed/closed\"]\n";
+        let home = Home::new(config, &[("placed", file)]);
+        let own = format!("{CLIENTS}/placed/data");
+        for file in ["secret", "closed/file", "login"] {
+            home.write(&format!("{own}/{file}"), "");
+            home.write(&format!(".local/share/placed/{file}"), "of the host");
+        }
+        let given = home.start(&[], "placed").expect("a start");
+        let (own, place) = (home.text(&own), home.text(".local/share/placed"));
+        assert!(holds(&given, &["--bind-fd", &format!("fd:{own}"), &place]));
+        let closed = [
+            "--ro-bind-fd",
+            &format!("fd:{own}/closed"),
+            &format!("{place}/closed"),
+        ];
+        assert!(holds(&given, &closed), "{:?}", given.arguments);
+        let hidden = ["--ro-bind", "/dev/null", &format!("{place}/secret")];
+        assert!(holds(&given, &hidden));
+        let of_host = format!("fd:{place}");
+        assert!(!given.arguments.iter().any(|it| it.starts_with(&of_host)));
+        assert!(!given.variables.values().any(|it| it == own.as_str()));
+    }
+
+    /// VERIFIES agents:sessions-have-a-folder-of-their-own
+    /// VERIFIES jail:missing-path-is-handled-by-its-kind
+    #[test]
+    fn a_missing_folder_comes_into_the_folder_of_the_sessions() {
+        let own = |inside: &str| format!("{CLIENTS}/tool/own{inside}");
+        for (key, place, list, created) in [
+            // The jail shows no other part of the folder of the host.
+            (
+                "~/w/tool",
+                "~/w/tool",
+                "",
+                vec![own("/closed"), own("/run")],
+            ),
+            (
+                "TOOL_HOME",
+                "$TOOL_HOME",
+                "",
+                vec![own("/closed"), own("/run")],
+            ),
+            // A folder of the host around the place needs an entry to mount on.
+            (
+                "~/w/tool",
+                "~/w/tool",
+                "read_only = [\"~/w\"]\n",
+                vec!["w/tool".to_owned(), own("/closed"), own("/run")],
+            ),
+        ] {
+            let file = format!(
+                "command = \"tool\"\nsession.folders = {{ {key:?} = \"own\" }}\n\
+                 masked = [{{ path = \"{place}/run\", keep = [] }}]\n"
+            );
+            let protected = if key == place {
+                place.to_owned()
+            } else {
+                format!("~/{}", own(""))
+            };
+            let config = format!("[jail]\n{list}protected = [\"{protected}/closed\"]\n");
+            let home = Home::new(&config, &[("tool", &file)]);
+            home.write("w/file", "");
+            let given = home.start(&[], "tool").expect("a start");
+            let mut found = given.create;
+            found.sort();
+            let mut expected: Vec<_> = created.iter().map(|it| home.path(it)).collect();
+            expected.sort();
+            assert_eq!(found, expected, "{key} {list}");
+        }
+    }
+
+    /// VERIFIES jail:read-only-inside-writable
+    #[test]
+    fn the_message_names_the_line_of_a_link() {
+        for (config, list) in [
+            (
+                "projects = [\"~/x/ext/deep\"]\nwritable = [\"~/x\"]\n",
+                "jail.projects",
+            ),
+            (
+                "writable = [\"~/x\", \"~/x/ext/deep\"]\n",
+                "`jail.writable`",
+            ),
+        ] {
+            let home = Home::new(&format!("[jail]\n{config}"), &[]);
+            home.write("private/deep/file", "");
+            home.write("x/file", "");
+            symlink(home.path("private"), home.path("x/ext")).expect("a link");
+            let why = home.start(&[], "true").err().expect("an error");
+            assert_eq!(why.exit().code(), 78);
+            let link = format!(
+                "the link {} to {},",
+                home.text("x/ext"),
+                home.text("private")
+            );
+            assert!(why.to_string().contains(&link), "{why}");
+            let write = format!(
+                "write {} in place of `~/x/ext/deep` in {list}",
+                home.text("private/deep")
+            );
+            assert!(why.next().contains(&write), "{}", why.next());
+        }
+    }
+
+    /// VERIFIES agents:sessions-have-a-folder-of-their-own
+    #[test]
+    fn a_folder_inside_another_one_is_shown() {
+        let file = "command = \"tool\"\n\
+            session.folders = { \"~/tool\" = \"outer\", \"~/tool/deep/cache\" = \"inner\" }\n\
+            login = { files = [\"~/tool/deep/cache/auth\"], visible_reason = \"needed\" }\n";
+        let home = Home::new("", &[("tool", file)]);
+        let inner = format!("{CLIENTS}/tool/inner");
+        home.write(&format!("{inner}/auth"), "");
+        let given = home.start(&[], "tool").expect("a start");
+        for (name, place) in [("outer", "tool"), ("inner", "tool/deep/cache")] {
+            let own = format!("fd:{}", home.text(&format!("{CLIENTS}/tool/{name}")));
+            assert!(holds(&given, &["--bind-fd", &own, &home.text(place)]));
+        }
+        // The jail mounts the inner folder on an entry in the outer one.
+        let entry = home.path(&format!("{CLIENTS}/tool/outer/deep/cache"));
+        assert_eq!(given.create, [entry]);
+
+        let variable = |name: &str| (name == "HOME").then(|| home.path("").into());
+        let context = Context::new(&HostFiles, &FakeGit(None), &variable).expect("a context");
+        let (loaded, _) = load_with_agent(&context, None, &["tool".into()]).expect("a file");
+        let agent = loaded.used.agent("tool");
+        let login = login_file(&context, &agent, "~/tool/deep/cache/auth");
+        assert_eq!(login, Some(home.path(&format!("{inner}/auth"))));
+    }
+
+    /// The first writable place around it does not take the folder in.
+    /// VERIFIES agents:sessions-have-a-folder-of-their-own
+    #[test]
+    fn a_folder_wins_over_an_open_folder_around_it() {
+        let file =
+            "command = \"placed\"\nsession.folders = { \"$XDG_DATA_HOME/placed\" = \"data\" }\n";
+        for list in ["writable", "read_only"] {
+            let config = format!("[jail]\n{list} = [\"~/.local/share\"]\n");
+            let home = Home::new(&config, &[("placed", file)]);
+            home.write(".local/share/placed/login", "of the host");
+            let given = home.start(&[], "placed").expect("a start");
+            let own = format!("fd:{}", home.text(&format!("{CLIENTS}/placed/data")));
+            let place = home.text(".local/share/placed");
+            assert!(holds(&given, &["--bind-fd", &own, &place]), "{list}");
+        }
+    }
+
+    /// VERIFIES agents:sessions-have-a-folder-of-their-own
+    /// VERIFIES jail:user-extends-the-layout
+    #[test]
+    fn the_variable_changes_no_path_of_the_configuration() {
+        // The caller did not set the variable, so its path adds nothing.
+        let config = "[jail]\nread_only = [\"$TOOL_HOME/x\"]\n";
+        let home = Home::new(config, &[("tool", TOOL)]);
+        home.write(&format!("{CLIENTS}/tool/own/x"), "");
+        let given = home.start(&[], "tool").expect("a start");
+        assert!(!given.arguments.iter().any(|it| it.ends_with("/own/x")));
+
+        // The agent file sets a variable that the configuration uses too.
+        let config =
+            "[jail]\nhidden = [\"$XDG_DATA_HOME/private\"]\nread_only = [\"~/.local/share\"]\n";
+        let file = "command = \"tool\"\nsession.folders = { XDG_DATA_HOME = \"own\" }\n";
+        let home = Home::new(config, &[("tool", file)]);
+        home.write(".local/share/private", "planted");
+        let given = home.start(&[], "tool").expect("a start");
+        let private = home.text(".local/share/private");
+        assert!(holds(&given, &["--ro-bind", "/dev/null", &private]));
+    }
+
+    /// VERIFIES agents:sessions-have-a-folder-of-their-own
+    /// VERIFIES jail:links-stay-links
+    /// VERIFIES jail:variables-can-name-folders
+    #[test]
+    fn the_place_of_a_folder_is_judged_as_each_path() {
+        let file = |place: &str| {
+            format!("command = \"tool\"\nsession.folders = {{ {place:?} = \"own\" }}\n")
+        };
+        for (place, value, code) in [
+            ("~/w/tool", None, Some(78)),
+            ("~/w/other", None, None),
+            ("$SOME/tool", Some("relative"), Some(78)),
+            ("$SOME/tool", None, None),
+        ] {
+            let config = "[jail]\nwritable = [\"~/w\"]\n";
+            let home = Home::new(config, &[("tool", &file(place))]);
+            home.write("w/file", "");
+            home.write("near/file", "");
+            symlink(home.path("near"), home.path("w/tool")).expect("a link");
+            let caller: Vec<_> = value.map(|value| ("SOME", value)).into_iter().collect();
+            let result = home.start(&caller, "tool");
+            let found = result.err().map(|why| why.exit().code());
+            assert_eq!(found, code, "{place} {value:?}");
+        }
+    }
+
+    /// VERIFIES agents:sessions-have-a-folder-of-their-own
+    #[test]
+    fn a_folder_of_the_caller_needs_a_list() {
+        let line = "writable = [\"$TOOL_HOME\"]\n";
+        let of_file = format!("{line}{TOOL}");
+        let of_config = format!("[jail]\n{line}");
+        for (config, file) in [("", TOOL), ("", &of_file), (&of_config, TOOL)] {
+            let home = Home::new(config, &[("tool", file)]);
+            home.write("foo/file", "");
+            let is_listed = config.contains(line) || file.contains(line);
+            for (value, is_folder) in [
+                (home.text("foo"), true),
+                (String::new(), false),
+                ("foo".to_owned(), false),
+                (home.text(""), false),
+                (home.text("foo/.."), false),
+            ] {
+                let result = home.start(&[("TOOL_HOME", &value)], "tool");
+                if is_listed && is_folder {
+                    let given = result.expect("a start");
+                    assert_eq!(given.variables[&OsString::from("TOOL_HOME")], *value);
+                    assert!(holds(
+                        &given,
+                        &["--bind-fd", &format!("fd:{value}"), &value]
+                    ));
+                } else {
+                    let why = result.err().unwrap_or_else(|| panic!("{value:?}"));
+                    assert_eq!(why.exit().code(), 78);
+                    let text = why.to_string();
+                    assert!(text.contains("TOOL_HOME"), "{why}");
+                    // The check of a list in the configuration can stop the start first.
+                    for part in ["is empty", "is relative", "home folder", "no list opens"] {
+                        assert!(is_listed || text.contains(part), "{why}");
+                    }
+                    if is_folder {
+                        assert!(why.next().contains(line.trim_end()), "{}", why.next());
+                        assert!(why.next().contains("unset"), "{}", why.next());
+                        assert!(!format!("{why} {}", why.next()).contains(&value));
+                    }
+                }
+            }
+            assert!(!home.path(CLIENTS).exists());
+        }
+    }
+
+    /// VERIFIES agents:sessions-have-a-folder-of-their-own
+    /// VERIFIES jail:links-stay-links
+    #[test]
+    fn a_link_of_a_session_leads_to_no_new_folder() {
+        for (link, stops) in [("w/data", true), ("own/data", false)] {
+            let home = Home::new("[jail]\nwritable = [\"~/w\"]\n", &[("tool", TOOL)]);
+            for file in ["w/file", "own/file", "there/file"] {
+                home.write(file, "");
+            }
+            symlink(home.path("there"), home.path(link)).expect("a link");
+            let result = home.start(&[("XDG_DATA_HOME", &home.text(link))], "tool");
+            let there = home.path("there/agents-bunker/clients/tool/own");
+            assert_eq!(there.exists(), !stops, "{link}");
+            let code = |result: Result<Given, AppError>| result.err().map(|why| why.exit().code());
+            assert_eq!(code(result), stops.then_some(78));
+            // The same holds where the folder is there already.
+            home.write("there/agents-bunker/clients/tool/own/file", "");
+            let result = home.start(&[("XDG_DATA_HOME", &home.text(link))], "tool");
+            assert_eq!(code(result), stops.then_some(78));
+        }
+    }
+
+    /// The notes of a start.
+    fn notes_of(home: &Home, command: &str) -> Vec<String> {
+        let variable = |name: &str| (name == "HOME").then(|| home.path("").into());
+        let context = Context::new(&HostFiles, &FakeGit(None), &variable).expect("a context");
+        let (loaded, started) = load_with_agent(&context, None, &[command.into()]).expect("a file");
+        let agents = Agents::new(&loaded, started.as_deref());
+        let folders = Folders::new(&context, &loaded, agents.all(), &[]).expect("the folders");
+        let own = |name: &str| folders.variables.get(&OsString::from(name)).cloned();
+        let variable = |name: &str| own(name).or_else(|| (context.variable)(name));
+        let own = Context {
+            variable: &variable,
+            ..context.clone()
+        };
+        let main = Path::new(FOO);
+        let paths = Paths::new(&context, &own, &loaded, &agents, &folders, main, None);
+        paths.expect("the paths").notes
+    }
+
+    /// VERIFIES agents:sessions-have-a-folder-of-their-own
+    #[test]
+    fn a_missing_login_in_the_folder_is_named() {
+        let login = "login = { files = [\"$TOOL_HOME/deep/auth\"], visible_reason = \"needed\" }\n";
+        let file = format!("{TOOL}{login}");
+        let home = Home::new("agents = [\"tool\"]\n", &[("tool", &file)]);
+        let own = format!("{CLIENTS}/tool/own");
+        let notes = |command: &str| notes_of(&home, command);
+        let expected = format!("needed. The folder of the sessions is {}", home.text(&own));
+        assert_eq!(notes("tool"), [expected]);
+        assert_eq!(notes("other"), [""; 0]);
+        home.write(&format!("{own}/deep/auth"), "");
+        assert_eq!(notes("tool"), [""; 0]);
+
+        let file = "command = \"placed\"\nsession.folders = { \"~/placed\" = \"data\" }\n";
+        let home = Home::new("[jail]\nhidden = [\"~/placed/x\"]\n", &[("placed", file)]);
+        home.write(&format!("{CLIENTS}/placed/data/x"), "");
+        assert_eq!(notes_of(&home, "placed"), [""; 0]);
+    }
+
+    /// VERIFIES catalog:broken-entry-is-named
+    #[test]
+    fn a_broken_file_of_the_command_is_named() {
+        let files = with_agent(user(""), "one", "command = \"one\"\nnope = 1\n");
+        let why = start_command(&files, FOO, &[], None, &["one"]);
+        let why = why.err().expect("an error");
+        assert_eq!((why.exit().code(), why.kind()), (78, "invalid-config"));
+        assert!(why.to_string().contains("agents/one.toml:4: "), "{why}");
+        assert!(why.next().contains("doctor config"), "{}", why.next());
+    }
+
+    /// VERIFIES agents:listed-agents-open-in-each-session
+    #[test]
+    fn the_client_file_of_the_started_agent_wins() {
+        let file = |name: &str| {
+            format!(
+                "command = {name:?}\n[[session_files]]\npath = \"~/.a.json\"\ncontent = {name:?}\n"
+            )
+        };
+        let files = with_agent(user("agents = [\"one\", \"two\"]\n"), "one", &file("one"));
+        let files = with_agent(files, "two", &file("two"));
+        for (command, content) in [("one", "one"), ("two", "two"), ("other", "one")] {
+            let given = start_command(&files, FOO, &[], None, &[command]).expect("a start");
+            let data = given.arguments.iter().filter(|it| it.starts_with("data:"));
+            let data: Vec<_> = data.collect();
+            assert_eq!(data, [&format!("data:{content}")], "{command}");
+        }
+    }
+
+    /// VERIFIES agents:agent-file-holds-only-its-own-needs
+    #[test]
+    fn a_client_file_names_the_main_checkout() {
+        let file = "command = \"one\"\n[[session_files]]\npath = \"~/.one.json\"\n\
+            content = \"trusts {main_checkout}\"\n";
+        let files = with_agent(user(""), "one", file);
+        let given = start_command(&files, "/h/Projects/b\"r", &[], None, &["one"]);
+        let given = given.expect("a start");
+        let data = r#"data:trusts /h/Projects/b\"r"#;
+        assert!(
+            given
+                .arguments
+                .windows(2)
+                .any(|it| it == [data, "/h/.one.json"]),
+            "{:?}",
+            given.arguments
+        );
     }
 
     /// VERIFIES program:terminal-takes-no-input-from-the-jail
@@ -638,7 +2103,11 @@ mod tests {
         let variable = |name: &str| (name == "HOME").then(|| home.into());
         let context = Context::new(&HostFiles, &FakeGit(None), &variable).expect("a context");
         let loaded = load(&context).expect("a valid configuration");
-        let paths = Paths::new(&context, &loaded, None).expect("the paths");
+        let agents = Agents::new(&loaded, None);
+        let folders = Folders::default();
+        let main = Path::new(FOO);
+        let paths = Paths::new(&context, &context, &loaded, &agents, &folders, main, None);
+        let paths = paths.expect("the paths");
         let node = |path: &Path| context.files.node(path);
         layout(&paths.entries, start, false, &node)
     }
@@ -723,6 +2192,7 @@ mod tests {
                 *argument = match argument.clone() {
                     Argument::Text(text) => Argument::Text(place(text.into()).into()),
                     Argument::Open(path) => Argument::Open(place(path)),
+                    data @ Argument::Data(_) => data,
                 };
             }
             layout
@@ -1211,7 +2681,11 @@ mod tests {
         let variable = |name: &str| (name == "HOME").then(|| "/h".into());
         let context = Context::new(&files, &git, &variable).expect("a context");
         let loaded = load(&context).expect("a valid configuration");
-        let paths = Paths::new(&context, &loaded, None).expect("the paths");
+        let agents = Agents::new(&loaded, None);
+        let folders = Folders::default();
+        let main = Path::new(FOO);
+        let paths = Paths::new(&context, &context, &loaded, &agents, &folders, main, None);
+        let paths = paths.expect("the paths");
         assert_eq!(
             paths.notes,
             ["`jail.hidden` names ~/none, which does not exist, so nothing is hidden there"]
@@ -1237,7 +2711,14 @@ mod tests {
             (End::NotStarted, Cause::NoJail("no".to_owned()), 70),
         ] {
             let bubblewrap = FakeBubblewrap::new(end, cause);
-            let result = start(&context, &bubblewrap, None, Variables::new(), &["a".into()]);
+            let result = start(
+                &context,
+                &bubblewrap,
+                None,
+                Variables::new(),
+                None,
+                &["a".into()],
+            );
             let code = result.unwrap_or_else(|why| why.exit().code());
             assert_eq!(code, expected);
         }
@@ -1257,7 +2738,14 @@ mod tests {
         let variable = |name: &str| (name == "HOME").then(|| "/h".into());
         let context = Context::new(&files, &Missing, &variable).expect("a context");
         let bubblewrap = FakeBubblewrap::new(End::Status(0), Cause::NoCommand);
-        let result = start(&context, &bubblewrap, None, Variables::new(), &["a".into()]);
+        let result = start(
+            &context,
+            &bubblewrap,
+            None,
+            Variables::new(),
+            None,
+            &["a".into()],
+        );
         let why = result.expect_err("an error");
         assert_eq!(why.exit().code(), 70);
         assert!(why.to_string().contains("`git`"), "{why}");
@@ -1284,7 +2772,14 @@ mod tests {
             };
             let context = Context::new(&files, &git, &variable).expect("a context");
             let bubblewrap = FakeBubblewrap::new(End::Status(0), Cause::NoCommand);
-            let result = start(&context, &bubblewrap, None, Variables::new(), &["a".into()]);
+            let result = start(
+                &context,
+                &bubblewrap,
+                None,
+                Variables::new(),
+                None,
+                &["a".into()],
+            );
             let code = result.map_or_else(
                 |why| (why.exit().code(), why.to_string()),
                 |_| (0, String::new()),

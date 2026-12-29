@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::adapters::files::Files;
 use crate::adapters::git::Git;
-use crate::domain::layout::{MARK, Node};
+use crate::domain::layout::{MARK, Node, behind_links};
 use crate::error::AppError;
 
 /// The variable that names another configuration file.
@@ -16,6 +16,7 @@ const CONFIG_FILE: &str = "AGENTS_BUNKER_CONFIG_FILE";
 pub const JAIL: &str = "AGENTS_BUNKER_JAIL";
 
 /// The context of one command.
+#[derive(Clone)]
 pub struct Context<'a> {
     pub files: &'a dyn Files,
     pub git: &'a dyn Git,
@@ -83,6 +84,14 @@ impl<'a> Context<'a> {
     /// SATISFIES jail:two-marks-prove-the-jail
     pub fn is_in_jail(&self) -> bool {
         self.claims_jail() && self.files.node(Path::new(MARK)) == Node::Folder
+    }
+
+    /// Tells whether a folder of the `PATH` holds a program.
+    pub fn finds_program(&self, name: &str) -> bool {
+        let path = (self.variable)("PATH").unwrap_or_default();
+        std::env::split_paths(&path)
+            .map(|folder| folder.join(name))
+            .any(|program| behind_links(&program, &|it| self.files.node(it)) == Node::File)
     }
 
     /// The path that a text of the user means. It can start with `~` or with a

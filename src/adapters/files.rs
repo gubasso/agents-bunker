@@ -11,6 +11,9 @@ use crate::domain::layout::Node;
 pub trait Files {
     /// The content of a file.
     fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
+    /// The one line of a file of git, which a session can replace. No link on the
+    /// way counts, and a pipe has no content.
+    fn line(&self, path: &Path) -> Option<String>;
     /// The names in a folder.
     fn names(&self, folder: &Path) -> io::Result<Vec<OsString>>;
     /// Tells whether nothing stands at a path. A link to nothing is something:
@@ -29,6 +32,10 @@ pub struct HostFiles;
 impl Files for HostFiles {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         fs::read(path)
+    }
+
+    fn line(&self, path: &Path) -> Option<String> {
+        super::git::text(path)
     }
 
     fn names(&self, folder: &Path) -> io::Result<Vec<OsString>> {
@@ -104,7 +111,7 @@ pub mod fake {
     use super::*;
 
     /// Files in memory.
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     pub struct FakeFiles(
         pub BTreeMap<PathBuf, Vec<u8>>,
         /// Each link with its target. Only `node` knows them.
@@ -127,6 +134,11 @@ pub mod fake {
         fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
             let missing = || io::Error::from(io::ErrorKind::NotFound);
             self.0.get(path).cloned().ok_or_else(missing)
+        }
+
+        fn line(&self, path: &Path) -> Option<String> {
+            let text = String::from_utf8(self.read(path).ok()?).ok()?;
+            Some(text.trim_end_matches('\n').to_owned())
         }
 
         fn names(&self, folder: &Path) -> io::Result<Vec<OsString>> {

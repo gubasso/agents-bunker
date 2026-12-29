@@ -39,7 +39,7 @@ impl Kind {
 }
 
 /// Each shipped file, with its text.
-const SHIPPED: [(Kind, &str, &str); 7] = [
+const SHIPPED: [(Kind, &str, &str); 10] = [
     (
         Kind::Services,
         "firecrawl",
@@ -58,6 +58,13 @@ const SHIPPED: [(Kind, &str, &str); 7] = [
     ),
     (Kind::Tools, "uv", include_str!("tools/uv.toml")),
     (Kind::Agents, "claude", include_str!("agents/claude.toml")),
+    (Kind::Agents, "codex", include_str!("agents/codex.toml")),
+    (
+        Kind::Agents,
+        "opencode",
+        include_str!("agents/opencode.toml"),
+    ),
+    (Kind::Agents, "pi", include_str!("agents/pi.toml")),
     (
         Kind::Checks,
         "credentials",
@@ -142,6 +149,14 @@ impl Catalog {
 
     pub fn get(&self, kind: Kind, name: &str) -> Option<&Entry> {
         self.0.get(&(kind, name.to_owned()))
+    }
+
+    /// The command of an agent file, or the one of a file that it extends.
+    pub fn command_of<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+        let document = |name| self.get(Kind::Agents, name)?.document.as_ref().ok();
+        let next = |name: &&'a str| document(name)?.text_of("extends");
+        let mut names = std::iter::successors(Some(name), next).take(self.0.len());
+        names.find_map(|name| document(name)?.text_of("command"))
     }
 
     /// The text of a shipped file for a copy, with its checksum.

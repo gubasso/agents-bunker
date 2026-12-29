@@ -137,6 +137,15 @@ pub enum WritablePath {
     File(WritableFile),
 }
 
+impl WritablePath {
+    pub const fn text(&self) -> &PathText {
+        match self {
+            Self::Folder(path) => path,
+            Self::File(file) => &file.path,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WritableFile {

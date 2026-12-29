@@ -38,6 +38,8 @@ pub enum Role {
     /// A read-only folder that a variable names. The folder behind a link counts.
     OfVariable,
     Writable,
+    /// A writable place that shows another folder of the host.
+    Moved,
     /// Read-only inside a writable folder, and created when it is missing.
     Protected,
     /// A folder of `jail.projects`.
@@ -48,8 +50,20 @@ pub enum Role {
     ConfigurationFolder,
     /// A file of the settings of git. The file behind a link counts too.
     Git,
-    /// A login file. The jail never shows it.
+    /// A login file of git. The jail never shows it.
     Login,
+    /// Another file with a secret. The jail never shows it, and no session starts
+    /// that can write in its folder.
+    Secret,
+    /// The git folder of the worktree that holds this file with a secret.
+    GitOf(PathBuf),
+    /// A file that only the jail has, with its text. No file of the host can take
+    /// its place.
+    Client(String),
+    /// The real folder of a [`Role::Secret`] or a [`Role::Client`], with the names
+    /// of its other entries. Where the session reads the folder, a private one
+    /// with only these entries stands in its place.
+    Covered(Vec<PathBuf>),
     /// The file of the name servers, whose link can lead into `/run`.
     NameServers,
     /// An empty private folder that holds only these parts of the host.
@@ -57,6 +71,11 @@ pub enum Role {
     /// A masked folder that keeps no part and takes no new entry. Where a link
     /// leads to it and the session sees its place, it is only read-only.
     Sealed,
+    /// A folder that each session hides, also where it is missing. It is empty where
+    /// an agent in use has it, and closed elsewhere.
+    Closed {
+        in_use: bool,
+    },
     /// A part that a masked folder keeps.
     Kept,
     Hidden,
@@ -66,7 +85,10 @@ impl Role {
     /// Tells whether the place behind a link counts, where the path itself is
     /// one. Otherwise the link stays, and the jail opens nothing through it.
     const fn follows(&self) -> bool {
-        !matches!(self, Self::ReadOnly)
+        !matches!(
+            self,
+            Self::ReadOnly | Self::Secret | Self::Client(_) | Self::Covered(_)
+        )
     }
 }
 
@@ -88,6 +110,7 @@ enum View {
     ReadOnly,
     Masked,
     Sealed,
+    Client(String),
     Hidden,
 }
 
@@ -98,6 +121,19 @@ pub enum Refusal {
     ChangeableLink { path: PathBuf, link: PathBuf },
     /// A login file is in a folder that the session sees.
     Login { path: PathBuf, folder: PathBuf },
+    /// A list opens a file with a secret itself.
+    ListedSecret(PathBuf),
+    /// A file with a secret is in a place that the session can write. The place is
+    /// a folder or a repository.
+    Secret {
+        path: PathBuf,
+        place: PathBuf,
+        what: &'static str,
+    },
+    /// A file that only the jail has is in a folder that the session can write.
+    Client { path: PathBuf, folder: PathBuf },
+    /// The folder for a file that only the jail has does not exist.
+    NoFolder(PathBuf),
     /// A writable path does not exist.
     Missing(PathBuf),
     /// The next session trusts a path where nothing stands, and a command can
@@ -112,6 +148,8 @@ pub enum Argument {
     /// The number of a descriptor. It is open on this path, with no link
     /// followed, so no link can take the place of the path during the start.
     Open(PathBuf),
+    /// The number of a descriptor that gives this text.
+    Data(String),
 }
 
 /// The start of a jail.
@@ -214,7 +252,35 @@ fn views(entries: &[Entry], start: &Path, host: &Host<'_>) -> Result<Views, Refu
     if let Some(way) = ways.iter().find(is_missing) {
         return Err(Refusal::Missing(way.path.clone()));
     }
+    for way in &ways {
+        views.judge(way, host)?;
+    }
+    for way in &ways {
+        views.cover(way, &ways, host);
+    }
     Ok(views)
+}
+
+/// The places in which some session can write.
+pub struct Open(Views);
+
+impl Open {
+    pub fn new(places: &[PathBuf], host: &Host<'_>) -> Self {
+        let mut views = Views::default();
+        for place in places {
+            views.set(&follow(place, Role::Writable, host).end, View::Writable);
+        }
+        Self(views)
+    }
+
+    /// The real place of a path, what stands there, and the link on its way that a
+    /// session can change.
+    /// SATISFIES jail:links-stay-links
+    pub fn real(&self, path: &Path, host: &Host<'_>) -> (PathBuf, Node, Option<PathBuf>) {
+        let way = follow(path, Role::Writable, host);
+        let link = self.0.changeable_link(&way).map(Path::to_owned);
+        (way.end, way.node, link)
+    }
 }
 
 /// The way from a listed path to its real place.
@@ -284,6 +350,26 @@ pub fn behind_links(path: &Path, host: &Host<'_>) -> Node {
     follow(path, Role::Hidden, host).node
 }
 
+/// Each place of a file: its own one, and the one behind each link that stands
+/// for it. No folder on the way to a place is a link.
+pub fn places(path: &Path, host: &Host<'_>) -> Vec<PathBuf> {
+    let mut places = Vec::new();
+    let mut next = path.to_owned();
+    while places.len() <= MOST_LINKS {
+        let way = follow(&next, Role::Secret, host);
+        places.push(way.end.clone());
+        let Node::Link(target) = way.node else {
+            break;
+        };
+        next = folder_of(&way.end).join(target);
+    }
+    places
+}
+
+fn folder_of(path: &Path) -> &Path {
+    path.parent().unwrap_or(path)
+}
+
 /// The real place of a path. Only the links on the way to a folder of the projects
 /// count, because a session can possibly change another one. So a path with another
 /// link has no place.
@@ -307,9 +393,10 @@ fn parts(path: &Path) -> VecDeque<OsString> {
 }
 
 /// The view of each place. The order of the paths puts a folder before each
-/// path in it, which is the order of the mounts.
+/// path in it, which is the order of the mounts. The second part names each place
+/// of a [`Role::Moved`] and of a [`Role::Closed`].
 #[derive(Default)]
-struct Views(BTreeMap<PathBuf, View>);
+struct Views(BTreeMap<PathBuf, View>, BTreeSet<PathBuf>);
 
 impl Views {
     /// The one place that decides which of two views wins.
@@ -325,7 +412,14 @@ impl Views {
         if way.role == Role::NameServers && !way.end.starts_with("/run") {
             return;
         }
-        if !matches!(way.role, Role::Hidden | Role::Login) {
+        if !matches!(
+            way.role,
+            Role::Hidden
+                | Role::Closed { in_use: false }
+                | Role::Login
+                | Role::Secret
+                | Role::GitOf(_)
+        ) {
             // SATISFIES jail:links-stay-links
             for (link, target) in &way.links {
                 self.set(link, View::Link(target.clone()));
@@ -337,13 +431,16 @@ impl Views {
             (Role::Processes, _) => View::Processes,
             (Role::Protected, Node::Missing) => View::ReadOnly,
             (Role::Kept, Node::Missing) => View::Writable,
-            (Role::Masked(_), _) => View::Masked,
-            (Role::Login, _) | (_, Node::Missing) => return,
+            (Role::Masked(_) | Role::Closed { in_use: true }, _) => View::Masked,
+            (Role::Closed { .. }, _) => View::Hidden,
+            (Role::Client(text), _) => View::Client(text.clone()),
+            (Role::Login | Role::Secret | Role::GitOf(_) | Role::Covered(_), _)
+            | (_, Node::Missing) => return,
             (Role::Sealed, _) if !way.links.is_empty() && self.shows(&way.end) => View::ReadOnly,
             (Role::Sealed, _) => View::Sealed,
             (_, Node::Link(target)) => View::Link(target.clone()),
             (Role::Hidden, _) => View::Hidden,
-            (Role::Writable | Role::Kept, _) => View::Writable,
+            (Role::Writable | Role::Moved | Role::Kept, _) => View::Writable,
             (
                 Role::ReadOnly
                 | Role::OfVariable
@@ -357,6 +454,9 @@ impl Views {
             ) => View::ReadOnly,
         };
         self.set(&way.end, view);
+        if matches!(way.role, Role::Moved | Role::Closed { .. }) {
+            self.1.insert(way.end.clone());
+        }
     }
 
     /// The view of the closest place above a path.
@@ -366,10 +466,90 @@ impl Views {
             .find_map(|folder| self.0.get(folder))
     }
 
+    /// The view that decides at a path.
+    fn at(&self, path: &Path) -> Option<&View> {
+        self.0.get(path).or_else(|| self.around(path))
+    }
+
     /// Tells whether a command can write at a path.
     fn is_writable(&self, path: &Path) -> bool {
-        let view = self.0.get(path).or_else(|| self.around(path));
-        view == Some(&View::Writable)
+        self.at(path) == Some(&View::Writable)
+    }
+
+    /// Refuses a session that no private folder can keep away from a file with a
+    /// secret, or from the file of the host at the place of a client file.
+    /// SATISFIES tokens:secret-file-is-hidden-in-the-jail
+    fn judge(&self, way: &Way, host: &Host<'_>) -> Result<(), Refusal> {
+        let (path, folder) = (way.path.clone(), folder_of(&way.end));
+        if matches!(way.role, Role::Client(_)) {
+            return match self.at(folder) {
+                Some(View::Writable) => Err(Refusal::Client {
+                    path,
+                    folder: folder.to_owned(),
+                }),
+                Some(View::ReadOnly) if host(folder) != Node::Folder => {
+                    Err(Refusal::NoFolder(folder.to_owned()))
+                }
+                _ => Ok(()),
+            };
+        }
+        // A session could record the absent file as deleted.
+        if let (Role::GitOf(secret), true) = (&way.role, self.is_writable(&way.end)) {
+            return Err(Refusal::Secret {
+                path: secret.clone(),
+                place: way.end.clone(),
+                what: "repository",
+            });
+        }
+        if way.role != Role::Secret {
+            return Ok(());
+        }
+        if let Some(View::ReadOnly | View::Writable) = self.0.get(&way.end) {
+            return Err(Refusal::ListedSecret(path));
+        }
+        let mut above = folder.ancestors();
+        let repository = above.find(|folder| host(&folder.join(".git")) != Node::Missing);
+        let is_open = |folder: &Path| self.is_writable(folder);
+        // A worktree with a `.git` file has its git folder at another place.
+        let holds_git = |top: &Path| host(&top.join(".git")) != Node::File;
+        let is_open_git = |top: &Path| is_open(top) || is_open(&top.join(".git"));
+        let (place, what) = match repository {
+            Some(top) if is_open(folder) || holds_git(top) && is_open_git(top) => {
+                (top, "repository")
+            }
+            None if is_open(folder) => (folder, "folder"),
+            _ => return Ok(()),
+        };
+        Err(Refusal::Secret {
+            path,
+            place: place.to_owned(),
+            what,
+        })
+    }
+
+    /// Puts a private folder with only the visible entries in the place of a
+    /// folder that the session reads. Nothing that the host does to an entry
+    /// reaches a private folder.
+    /// SATISFIES tokens:secret-file-is-hidden-in-the-jail
+    fn cover(&mut self, way: &Way, ways: &[Way], host: &Host<'_>) {
+        let Role::Covered(names) = &way.role else {
+            return;
+        };
+        if way.node != Node::Folder || self.at(&way.end) != Some(&View::ReadOnly) {
+            return;
+        }
+        self.set(&way.end, View::Sealed);
+        for place in names.iter().map(|name| way.end.join(name)) {
+            let is_secret = |way: &Way| way.role == Role::Secret && way.end == place;
+            if self.0.contains_key(&place) || ways.iter().any(is_secret) {
+                continue;
+            }
+            match host(&place) {
+                Node::Missing => {}
+                Node::Link(target) => self.set(&place, View::Link(target)),
+                Node::File | Node::Folder => self.set(&place, View::ReadOnly),
+            }
+        }
     }
 
     /// Tells whether the session sees a path, or the folder that holds it. The
@@ -432,13 +612,15 @@ impl Layout {
             let parent_is_there = || place.parent().is_some_and(|it| host(it) == Node::Folder);
             let around = mounted.around(&place);
             let shows_host = matches!(around, Some(View::ReadOnly | View::Writable));
+            let is_marked = views.1.contains(&place);
             let needs_mount = match view {
                 // A missing part of a masked folder, which can be missing too.
                 View::Writable if is_missing => around == Some(&View::Masked),
-                View::ReadOnly | View::Writable => around != Some(&view),
+                View::ReadOnly | View::Writable => around != Some(&view) || is_marked,
                 View::Link(_) => !shows_host,
                 View::Hidden => shows_host,
                 // A folder that the host creates later must stay closed too.
+                View::Masked if is_marked => shows_host,
                 View::Masked if is_missing => shows_host && parent_is_there(),
                 _ => true,
             };
@@ -449,7 +631,7 @@ impl Layout {
                 self.hold(&mounted, &place, &mut held);
             }
             let is_created = matches!(view, View::ReadOnly | View::Writable | View::Masked);
-            if is_missing && is_created {
+            if is_missing && is_created || shows_host && is_marked {
                 self.create.push(place.clone());
             }
             if view == View::Sealed {
@@ -495,9 +677,14 @@ impl Layout {
                 self.add(["--bind"]);
                 self.add([place, place]);
             }
+            View::Client(text) => {
+                self.add(["--perms", "0600", "--file"]);
+                self.arguments.push(Argument::Data(text.clone()));
+                self.add([place]);
+            }
             View::Writable => self.bind("--bind-fd", place),
             View::ReadOnly => self.bind("--ro-bind-fd", place),
-            View::Hidden if host(place) == Node::Folder => {
+            View::Hidden if host(place) != Node::File => {
                 self.private(place);
                 self.add(["--remount-ro"]);
                 self.add([place]);
@@ -567,6 +754,7 @@ mod tests {
         let mut texts = layout.arguments.iter().map(|argument| match argument {
             Argument::Text(text) => text.to_string_lossy().into_owned(),
             Argument::Open(path) => format!("fd:{}", path.display()),
+            Argument::Data(text) => text.clone(),
         });
         let mut mounts = Vec::new();
         while let Some(option) = texts.next() {
@@ -582,6 +770,10 @@ mod tests {
                 "--symlink" => {
                     let target = value();
                     format!("{} -> {target}", value())
+                }
+                "--file" => {
+                    let text = value();
+                    format!("file {} {text}", value())
                 }
                 "--tmpfs" => format!("private {}", value()),
                 "--remount-ro" => format!("closed {}", value()),
@@ -617,7 +809,7 @@ mod tests {
             let texts = layout.expect("a layout").arguments;
             let texts = texts.into_iter().map(|argument| match argument {
                 Argument::Text(text) => text.into_string().expect("a text"),
-                Argument::Open(path) => panic!("{path:?} is open"),
+                other => panic!("{other:?} is open"),
             });
             let expected = "--unshare-user --unshare-ipc --die-with-parent --new-session \
                 --dev /dev --bind /proc /proc --dir /run/agents-bunker --chdir /p --";
@@ -830,6 +1022,240 @@ mod tests {
                 "closed /h/git",
             ],
         );
+    }
+
+    /// The entries that hide a file with a secret, or that show a client file.
+    fn covered(path: &str, role: Role, names: &[&str]) -> Vec<(String, Role)> {
+        let folder = Path::new(path).parent().and_then(Path::to_str);
+        let names = names.iter().map(PathBuf::from).collect();
+        let folder = folder.expect("a folder").to_owned();
+        vec![(folder, Role::Covered(names)), (path.to_owned(), role)]
+    }
+
+    /// VERIFIES tokens:secret-file-is-hidden-in-the-jail
+    /// VERIFIES agents:login-is-hidden-where-possible
+    #[test]
+    fn a_private_folder_hides_a_secret() {
+        let host = FakeHost::new(&[
+            "/h/s/key",
+            "/h/s/other",
+            "/h/s/deep/f",
+            "/h/s/link -> other",
+            "/h/s/open/",
+            "/h/s/closed/",
+            "/h/P/foo/",
+        ]);
+        let names = ["key", "other", "deep", "link", "open", "closed", "gone"];
+        for (lists, file, expected) in [
+            (
+                &[
+                    ("/h", Private),
+                    ("/h/s", ReadOnly),
+                    ("/h/s/open", Writable),
+                    ("/h/s/closed", Hidden),
+                ][..],
+                "/h/s/key",
+                &[
+                    "private /h",
+                    "private /h/s",
+                    "ro /h/s/deep",
+                    "/h/s/link -> other",
+                    "rw /h/s/open",
+                    "ro /h/s/other",
+                    "closed /h/s",
+                ][..],
+            ),
+            // The host can create the file later.
+            (
+                &[("/h/s", ReadOnly)],
+                "/h/s/later",
+                &[
+                    "private /h/s",
+                    "ro /h/s/closed",
+                    "ro /h/s/deep",
+                    "ro /h/s/key",
+                    "/h/s/link -> other",
+                    "ro /h/s/open",
+                    "ro /h/s/other",
+                    "closed /h/s",
+                ],
+            ),
+            // A closed folder in a writable one keeps its place.
+            (
+                &[("/h", Writable), ("/h/s", Protected), ("/h/s/deep", Hidden)],
+                "/h/s/key",
+                &[
+                    "rw /h",
+                    "private /h/s",
+                    "ro /h/s/closed",
+                    "/h/s/link -> other",
+                    "ro /h/s/open",
+                    "ro /h/s/other",
+                    "closed /h/s",
+                ],
+            ),
+            // The folder is private or absent already.
+            (&[("/h", Private)], "/h/s/key", &["private /h"]),
+            (
+                &[("/h", ReadOnly), ("/h/s", masked(&[]))],
+                "/h/s/key",
+                &["ro /h", "private /h/s"],
+            ),
+            (
+                &[("/h", ReadOnly), ("/h/s", Hidden)],
+                "/h/s/key",
+                &["ro /h", "private /h/s", "closed /h/s"],
+            ),
+        ] {
+            let mut list = entries(lists);
+            for (path, role) in covered(file, Role::Secret, &names) {
+                list.extend(entries(&[(path.as_str(), role)]));
+            }
+            let layout = host.layout(&list, "/").expect("a layout");
+            assert_eq!(mounts(&layout), expected, "{file}: {lists:?}");
+        }
+    }
+
+    /// VERIFIES tokens:secret-file-is-hidden-in-the-jail
+    #[test]
+    fn a_secret_in_a_writable_folder_stops_the_start() {
+        let host = FakeHost::new(&["/h/w/", "/h/r/.git/", "/h/r/sub/", "/h/r/closed/key"]);
+        for (lists, file, expected) in [
+            // The file does not need to exist.
+            (
+                &[("/h/w", Writable)][..],
+                "/h/w/key",
+                Some(Refusal::Secret {
+                    path: "/h/w/key".into(),
+                    place: "/h/w".into(),
+                    what: "folder",
+                }),
+            ),
+            (
+                &[("/h/r", Writable), ("/h/r/closed", ReadOnly)],
+                "/h/r/closed/key",
+                Some(Refusal::Secret {
+                    path: "/h/r/closed/key".into(),
+                    place: "/h/r".into(),
+                    what: "repository",
+                }),
+            ),
+            (
+                &[("/h/r/sub", Writable)],
+                "/h/r/sub/key",
+                Some(Refusal::Secret {
+                    path: "/h/r/sub/key".into(),
+                    place: "/h/r".into(),
+                    what: "repository",
+                }),
+            ),
+            // Only the root, or only the git folder, is open.
+            (
+                &[
+                    ("/h/r", Writable),
+                    ("/h/r/.git", ReadOnly),
+                    ("/h/r/closed", ReadOnly),
+                ],
+                "/h/r/closed/key",
+                Some(Refusal::Secret {
+                    path: "/h/r/closed/key".into(),
+                    place: "/h/r".into(),
+                    what: "repository",
+                }),
+            ),
+            (
+                &[("/h/r", ReadOnly), ("/h/r/.git", Writable)],
+                "/h/r/closed/key",
+                Some(Refusal::Secret {
+                    path: "/h/r/closed/key".into(),
+                    place: "/h/r".into(),
+                    what: "repository",
+                }),
+            ),
+            // The session cannot write the repository.
+            (
+                &[("/h/r", ReadOnly), ("/h/r/sub", Writable)],
+                "/h/r/closed/key",
+                None,
+            ),
+            (
+                &[("/h/r/closed/key", ReadOnly)],
+                "/h/r/closed/key",
+                Some(Refusal::ListedSecret("/h/r/closed/key".into())),
+            ),
+        ] {
+            let mut list = entries(lists);
+            for (path, role) in covered(file, Role::Secret, &[]) {
+                list.extend(entries(&[(path.as_str(), role)]));
+            }
+            assert_eq!(host.layout(&list, "/").err(), expected, "{file}");
+        }
+    }
+
+    #[test]
+    fn a_client_file_takes_the_place_of_the_file_of_the_host() {
+        let host = FakeHost::new(&["/h/c/set", "/h/c/other"]);
+        for (view, file, expected) in [
+            (
+                Private,
+                "/h/c/set",
+                Ok(&["private /h", "file /h/c/set text"][..]),
+            ),
+            (
+                ReadOnly,
+                "/h/c/set",
+                Ok(&[
+                    "ro /h",
+                    "private /h/c",
+                    "ro /h/c/other",
+                    "file /h/c/set text",
+                    "closed /h/c",
+                ]),
+            ),
+            (
+                Writable,
+                "/h/c/set",
+                Err(Refusal::Client {
+                    path: "/h/c/set".into(),
+                    folder: "/h/c".into(),
+                }),
+            ),
+            (
+                ReadOnly,
+                "/h/none/set",
+                Err(Refusal::NoFolder("/h/none".into())),
+            ),
+        ] {
+            let mut list = entries(&[("/h", view)]);
+            for (path, role) in covered(file, Role::Client("text".to_owned()), &["other"]) {
+                list.extend(entries(&[(path.as_str(), role)]));
+            }
+            let found = host.layout(&list, "/").map(|layout| mounts(&layout));
+            let expected = expected.map(|it| it.iter().map(|&it| it.to_owned()).collect());
+            assert_eq!(found, expected, "{file}");
+        }
+    }
+
+    /// VERIFIES tokens:secret-file-is-hidden-in-the-jail
+    #[test]
+    fn a_file_has_a_place_behind_each_link() {
+        let host = FakeHost::new(&[
+            "/h/.t -> dots/t",
+            "/h/dots/t/key -> ../../P/key",
+            "/h/P/key -> /store/key",
+            "/round -> round",
+        ]);
+        for (path, expected) in [
+            (
+                "/h/.t/key",
+                &["/h/dots/t/key", "/h/P/key", "/store/key"][..],
+            ),
+            ("/h/none", &["/h/none"]),
+        ] {
+            let expected: Vec<PathBuf> = expected.iter().map(PathBuf::from).collect();
+            assert_eq!(places(Path::new(path), &|it| host.node(it)), expected);
+        }
+        assert!(places(Path::new("/round"), &|it| host.node(it)).len() > 1);
     }
 
     /// VERIFIES jail:links-stay-links

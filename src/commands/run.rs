@@ -7,14 +7,17 @@ use std::os::fd::RawFd;
 use std::os::unix::process::CommandExt as _;
 use std::process::Command;
 
-use crate::adapters::bubblewrap::HostBubblewrap;
+use crate::adapters::bubblewrap::{HostBubblewrap, Variables};
+use crate::cli::RunArgs;
 use crate::context::Context;
 use crate::error::{AppError, Exit};
 use crate::services::session;
 
-pub fn run(context: &Context<'_>, command: &[OsString]) -> Result<Exit, AppError> {
+pub fn run(context: &Context<'_>, arguments: &RunArgs) -> Result<Exit, AppError> {
+    let (profile, command) = (arguments.profile.as_deref(), &arguments.command);
     if context.is_in_jail() {
-        return Err(in_this_jail(command));
+        let (command, variables) = session::inside(context, profile, command)?;
+        return Err(in_this_jail(&command, variables));
     }
     // SATISFIES jail:two-marks-prove-the-jail
     if context.claims_jail() {
@@ -29,7 +32,15 @@ pub fn run(context: &Context<'_>, command: &[OsString]) -> Result<Exit, AppError
     })?;
     let variables = std::env::vars_os().collect();
     let program = std::env::current_exe().ok();
-    session::start(context, &HostBubblewrap, program, variables, command).map(Exit::Command)
+    session::start(
+        context,
+        &HostBubblewrap,
+        program,
+        variables,
+        profile,
+        command,
+    )
+    .map(Exit::Command)
 }
 
 /// Closes each file and folder that the caller left open, except stdin, stdout,
@@ -50,11 +61,12 @@ fn close_open_files() -> io::Result<()> {
 
 /// Puts the command in the place of this process, and returns only when it
 /// cannot start.
-fn in_this_jail(command: &[OsString]) -> AppError {
+/// SATISFIES jail:run-inside-the-jail-runs-as-is
+fn in_this_jail(command: &[OsString], variables: Variables) -> AppError {
     let Some((name, arguments)) = command.split_first() else {
         return session::no_command(command, false);
     };
-    let why = Command::new(name).args(arguments).exec();
+    let why = Command::new(name).args(arguments).envs(variables).exec();
     session::no_command(command, why.kind() != io::ErrorKind::NotFound)
 }
 

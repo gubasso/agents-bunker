@@ -27,12 +27,17 @@ pub enum Command {
     /// Show the enabled services
     #[command(subcommand)]
     Service(ServiceCommand),
+    /// Create each missing writable path of the jail
+    Setup(SetupArgs),
     /// Find what is wrong, and name the next step
     Doctor(DoctorArgs),
 }
 
 #[derive(Debug, Args)]
 pub struct RunArgs {
+    /// The agent file to use [default: the one that names the command]
+    #[arg(long, value_name = "NAME")]
+    pub profile: Option<String>,
     /// The command and its arguments
     #[arg(required = true, trailing_var_arg = true, value_name = "COMMAND")]
     pub command: Vec<OsString>,
@@ -138,8 +143,15 @@ pub struct ServiceListArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct SetupArgs {
+    /// Make the changes with no question
+    #[arg(long, required = true)]
+    pub yes: bool,
+}
+
+#[derive(Debug, Args)]
 pub struct DoctorArgs {
-    /// The checks to run
+    /// The configuration with the files of the catalog, or the login files that a session can read
     pub category: Category,
     #[command(flatten)]
     pub project: ProjectArgs,
@@ -152,6 +164,7 @@ pub struct DoctorArgs {
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum Category {
     Config,
+    Agents,
 }
 
 impl Command {
@@ -167,6 +180,7 @@ impl Command {
             | Self::Catalog(CatalogCommand::List(ListArgs { json, .. }))
             | Self::Doctor(DoctorArgs { json, .. }) => *json,
             Self::Run(_)
+            | Self::Setup(_)
             | Self::Config(ConfigCommand::Migrate)
             | Self::Catalog(CatalogCommand::View(_)) => false,
         }
@@ -212,6 +226,9 @@ mod tests {
             ),
             ("run -- a -- b", Some("a -- b")),
             ("run -- --a", Some("--a")),
+            ("run --profile x a --profile y", Some("a --profile y")),
+            ("run --profile x -- a", Some("a")),
+            ("run --profile x", None),
             ("run --nope a", None),
             ("run", None),
             ("run --", None),

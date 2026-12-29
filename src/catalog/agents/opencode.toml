@@ -1,0 +1,42 @@
+# The facts about OpenCode come from https://opencode.ai/docs/config
+# and https://opencode.ai/docs/cli.
+version = 1
+description = "OpenCode"
+command = "opencode"
+skills = "$XDG_CONFIG_HOME/opencode/skills"
+protected_project_files = [
+  "opencode.json",
+  "opencode.jsonc",
+  ".opencode/opencode.json",
+  ".opencode/opencode.jsonc",
+  ".opencode/plugins",
+]
+read_only = [
+  "$XDG_CONFIG_HOME/opencode/opencode.json",
+  "$XDG_CONFIG_HOME/opencode/opencode.jsonc",
+  "$XDG_CONFIG_HOME/opencode/cli.json",
+  "$XDG_CONFIG_HOME/opencode/AGENTS.md",
+  "$XDG_CONFIG_HOME/opencode/agents",
+  "$XDG_CONFIG_HOME/opencode/commands",
+  "$XDG_CONFIG_HOME/opencode/skills",
+  "$XDG_CONFIG_HOME/opencode/plugins",
+]
+# They hold the logins of the host and the password of the shared server.
+hidden_folders = [
+  "$XDG_DATA_HOME/opencode",
+  "$XDG_STATE_HOME/opencode",
+  "$XDG_CONFIG_HOME/opencode",
+]
+
+# Each start then has a private server. The file of the user holds the password of
+# the shared one.
+[[session_files]]
+path = "$XDG_CONFIG_HOME/opencode/service.json"
+content = '{ "disabled": true }'
+
+[session.folders]
+"$XDG_DATA_HOME/opencode" = "data"
+
+[login]
+files = ["$XDG_DATA_HOME/opencode/opencode.db", "$XDG_DATA_HOME/opencode/auth.json"]
+visible_reason = "OpenCode keeps its logins and its conversations in one database, so the sessions need a login of their own beside the one of the host, while they read the settings and the plugins of the host"

@@ -132,7 +132,7 @@ fn file(path: &Path) -> Option<File> {
 }
 
 /// The one line of a file. A session can write a file of any size, so only a start counts.
-fn text(path: &Path) -> Option<String> {
+pub fn text(path: &Path) -> Option<String> {
     let text = io::read_to_string(file(path)?.take(8192)).ok()?;
     Some(text.trim_end_matches('\n').to_owned())
 }

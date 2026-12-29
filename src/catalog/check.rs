@@ -2,6 +2,7 @@
 //! the type of one file cannot show.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -10,7 +11,7 @@ use super::entries::{Catalog, Kind};
 use super::types::{AgentFile, CredentialList, NEVER, ServiceFile, ToolFile};
 use crate::domain::document::Document;
 use crate::domain::problem::{Fault, Problem, Quoted};
-use crate::domain::text::VariableName;
+use crate::domain::text::{PathText, VariableName, is_path};
 
 /// A catalog file that a program can check.
 pub trait CatalogFile: DeserializeOwned + JsonSchema {
@@ -28,6 +29,8 @@ pub struct InUse {
     pub services: BTreeMap<String, ServiceFile>,
     pub tools: BTreeMap<String, ToolFile>,
     pub agents: BTreeMap<String, AgentFile>,
+    /// Each agent file of the catalog, in use or not.
+    pub every_agent: BTreeMap<String, AgentFile>,
     pub checks: BTreeMap<String, CredentialList>,
 }
 
@@ -51,10 +54,15 @@ impl InUse {
         agents: &BTreeSet<&str>,
     ) -> Result<Self, Vec<Problem>> {
         let mut problems = Vec::new();
+        // SATISFIES catalog:broken-entry-is-named
+        let every = catalog.iter().filter(|(kind, ..)| *kind == Kind::Agents);
+        let every = every.map(|(_, name, _)| name).collect();
         let used = Self {
             services: read_all(catalog, services, &mut problems),
             tools: read_all(catalog, tools, &mut problems),
-            agents: read_agents(catalog, agents, &mut problems),
+            // The next list holds each mistake of these files too.
+            agents: read_agents(catalog, agents, agents, &mut Vec::new()),
+            every_agent: read_agents(catalog, &every, agents, &mut problems),
             checks: read_all(catalog, &BTreeSet::from(["credentials"]), &mut problems),
         };
         if problems.is_empty() {
@@ -62,6 +70,72 @@ impl InUse {
         } else {
             Err(problems)
         }
+    }
+}
+
+impl InUse {
+    /// Puts one more agent file in use, with each file that it extends.
+    pub fn add_agent(&mut self, catalog: &Catalog, name: &str) -> Result<(), Vec<Problem>> {
+        let mut problems = Vec::new();
+        let name = &BTreeSet::from([name]);
+        let agents = read_agents(catalog, name, name, &mut problems);
+        self.agents.extend(agents);
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems)
+        }
+    }
+
+    /// The agent of a file in use.
+    pub fn agent<'a>(&'a self, name: &'a str) -> Agent<'a> {
+        let file = |name: &'a str| Some((name, self.agents.get(name)?));
+        let next = |(_, of): &(&'a str, &'a AgentFile)| file(of.extends.as_deref()?);
+        Agent(std::iter::successors(file(name), next).collect())
+    }
+}
+
+/// An agent file, and then each file that it extends. The first file that sets
+/// a field wins, and the lists of all files join.
+/// SATISFIES agents:agent-file-extends-another
+pub struct Agent<'a>(Vec<(&'a str, &'a AgentFile)>);
+
+impl<'a> Agent<'a> {
+    /// Each file with its name.
+    pub fn files(&self) -> impl DoubleEndedIterator<Item = (&'a str, &'a AgentFile)> {
+        self.0.iter().copied()
+    }
+
+    /// The arguments, those of the file at the end of the chain first.
+    pub fn args(&self) -> impl Iterator<Item = &'a String> {
+        self.files().rev().flat_map(|(_, file)| &file.args)
+    }
+
+    /// The variables of all files.
+    pub fn env(&self) -> BTreeMap<&'a String, &'a String> {
+        self.files().rev().flat_map(|(_, file)| &file.env).collect()
+    }
+
+    /// Why the login files must be in the jail, or nothing where it hides them.
+    pub fn visible_reason(&self) -> Option<&'a str> {
+        self.files()
+            .find_map(|(_, file)| file.login.visible_reason.as_deref())
+    }
+
+    pub fn login_files(&self) -> impl Iterator<Item = &'a PathText> {
+        self.files().flat_map(|(_, file)| &file.login.files)
+    }
+
+    /// The variable of the login token.
+    pub fn token_env(&self) -> Option<&'a str> {
+        let name = |(_, file): (_, &'a AgentFile)| file.login.token_env.as_ref();
+        self.files().find_map(name).map(VariableName::as_str)
+    }
+
+    /// The variable for the number of the pipe with the token.
+    pub fn pipe_env(&self) -> Option<&'a str> {
+        let name = |(_, file): (_, &'a AgentFile)| file.login.pipe_env.as_ref();
+        self.files().find_map(name).map(VariableName::as_str)
     }
 }
 
@@ -93,10 +167,12 @@ fn read_entry<'a, T: CatalogFile>(
     }
 }
 
-/// Reads the agent files, and each file that they extend.
+/// Reads the agent files, and each file that they extend. Only a file in use needs
+/// each required field.
 fn read_agents(
     catalog: &Catalog,
     names: &BTreeSet<&str>,
+    in_use: &BTreeSet<&str>,
     problems: &mut Vec<Problem>,
 ) -> BTreeMap<String, AgentFile> {
     let mut agents = BTreeMap::new();
@@ -122,20 +198,29 @@ fn read_agents(
         agents.insert(name, file);
     }
     for (name, document) in documents {
-        if extends_itself(&agents, &name) {
+        // A way back needs no more steps than there are files.
+        let next = |file: &&AgentFile| agents.get(file.extends.as_deref()?);
+        let files = std::iter::successors(agents.get(&name), next).take(agents.len());
+        let files: Vec<&AgentFile> = files.collect();
+        if files.iter().any(|it| it.extends.as_ref() == Some(&name)) {
             problems.push(document.problem(&["extends"], Fault::ExtendsItself));
+        }
+        // A file can take each required field from one that it extends.
+        let is_whole = files.last().is_some_and(|it| it.extends.is_none());
+        let has = |field: fn(&AgentFile) -> bool| files.iter().any(|it| field(it));
+        let has_pipe = has(|it| it.login.pipe_env.is_some());
+        let has_pipe = has_pipe || !has(|it| it.login.token_env.is_some());
+        for (path, is_set) in [
+            (&["command"][..], has(|it| it.command.is_some())),
+            (&["description"], has(|it| it.description.is_some())),
+            (&["login", "pipe_env"], has_pipe),
+        ] {
+            if is_whole && in_use.contains(&*name) && !is_set {
+                problems.push(document.problem(path, Fault::Missing));
+            }
         }
     }
     agents
-}
-
-/// Tells whether the files that an agent file extends lead back to it.
-fn extends_itself(agents: &BTreeMap<String, AgentFile>, name: &str) -> bool {
-    let next = |name: &str| agents.get(name)?.extends.as_deref();
-    // A way back needs no more steps than there are files.
-    std::iter::successors(next(name), |name| next(name))
-        .take(agents.len())
-        .any(|other| other == name)
 }
 
 /// Reads one catalog file, or returns each mistake in it.
@@ -159,13 +244,11 @@ fn at(path: &[&str]) -> Vec<String> {
 }
 
 /// Each name in a table of variables that no variable can have.
-pub fn wrong_variables(
+pub fn wrong_variables<'a>(
     path: &[&str],
-    variables: &BTreeMap<String, String>,
+    names: impl Iterator<Item = &'a String>,
 ) -> Vec<(Vec<String>, Fault)> {
-    let wrong = variables
-        .keys()
-        .filter(|name| VariableName::new(name).is_none());
+    let wrong = names.filter(|name| VariableName::new(name).is_none());
     wrong
         .map(|name| (at(&[path, &[name]].concat()), Fault::NoVariable))
         .collect()
@@ -175,9 +258,16 @@ impl CatalogFile for AgentFile {
     const KIND: Kind = Kind::Agents;
 
     fn mistakes(&self) -> Vec<(Vec<String>, Fault)> {
-        let mut found = wrong_variables(&["env"], &self.env);
-        if self.login.token_env.is_some() && self.login.pipe_env.is_none() {
-            found.push((at(&["login", "pipe_env"]), Fault::Missing));
+        let mut found = wrong_variables(&["env"], self.env.keys());
+        let folders = &self.session.folders;
+        let names = folders.keys().filter(|key| !is_path(key));
+        found.extend(wrong_variables(&["session", "folders"], names));
+        for (key, name) in folders {
+            if Path::new(name.as_str()).file_name() != Some(name.as_str().as_ref()) {
+                let (expected, value) = ("the name of one folder".to_owned(), None);
+                let fault = Fault::Wrong { expected, value };
+                found.push((at(&["session", "folders", key]), fault));
+            }
         }
         found
     }
@@ -187,7 +277,7 @@ impl CatalogFile for ToolFile {
     const KIND: Kind = Kind::Tools;
 
     fn mistakes(&self) -> Vec<(Vec<String>, Fault)> {
-        let mut found = wrong_variables(&["env"], &self.env);
+        let mut found = wrong_variables(&["env"], self.env.keys());
         if !self.login.files.is_empty() && self.login.visible_reason.is_none() {
             found.push((at(&["login", "visible_reason"]), Fault::Missing));
         }
@@ -200,7 +290,7 @@ impl CatalogFile for ServiceFile {
 
     fn mistakes(&self) -> Vec<(Vec<String>, Fault)> {
         let known = |action: &str| self.actions.contains_key(action);
-        let mut found = wrong_variables(&["session", "env"], &self.session.env);
+        let mut found = wrong_variables(&["session", "env"], self.session.env.keys());
         for (index, rule) in self.rules.iter().enumerate() {
             let index = index.to_string();
             if rule.action != NEVER && !known(&rule.action) {

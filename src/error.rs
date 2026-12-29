@@ -15,6 +15,8 @@ pub enum Exit {
     Usage,
     Unavailable,
     Jail,
+    /// The program refuses the command here.
+    Refused,
     Output,
     Config,
     /// The status of the command of `run`.
@@ -28,6 +30,7 @@ impl Exit {
             Self::Usage => 64,
             Self::Unavailable => 69,
             Self::Jail => 70,
+            Self::Refused => 77,
             Self::Output => 74,
             Self::Config => 78,
             Self::Command(code) => code,
@@ -65,14 +68,14 @@ pub enum AppError {
         path = shown(.1)
     )]
     Creatable(&'static str, PathBuf),
-    #[error(
-        "{} is a login file, and a session would see it in the folder {}",
-        shown(.path),
-        shown(.folder)
-    )]
-    Login { path: PathBuf, folder: PathBuf },
+    #[error("{message}")]
+    Refused { message: String, next: String },
     #[error("the variable of the path {} holds a relative path or a `..`", printable(.0))]
     WrongVariable(String),
+    #[error("the setup changes the host, and this command runs in the jail")]
+    NotInTheJail,
+    #[error("{path} cannot be created: {1}", path = shown(.0))]
+    NotCreated(PathBuf, io::Error),
     #[error("the output cannot be written: {0}")]
     Output(#[from] io::Error),
 }
@@ -107,8 +110,10 @@ impl AppError {
             Self::InvalidConfig(_)
             | Self::ChangeableLink { .. }
             | Self::Creatable(..)
-            | Self::Login { .. }
+            | Self::Refused { .. }
             | Self::WrongVariable(_) => "invalid-config",
+            Self::NotInTheJail => "refused-in-jail",
+            Self::NotCreated(..) => "write-failed",
             Self::Output(_) => "output-failed",
         }
     }
@@ -119,12 +124,13 @@ impl AppError {
             Self::InvalidConfig(_)
             | Self::ChangeableLink { .. }
             | Self::Creatable(..)
-            | Self::Login { .. }
+            | Self::Refused { .. }
             | Self::WrongVariable(_) => Exit::Config,
             Self::Jail { .. } => Exit::Jail,
             Self::NotExecutable(_) => Exit::Command(126),
             Self::NoCommand(_) => Exit::Command(127),
-            Self::NoProgram(_) => Exit::Unavailable,
+            Self::NotInTheJail => Exit::Refused,
+            Self::NoProgram(_) | Self::NotCreated(..) => Exit::Unavailable,
             Self::Output(_) => Exit::Output,
         }
     }
@@ -132,7 +138,7 @@ impl AppError {
     /// The next step of the user.
     pub fn next(&self) -> &str {
         match self {
-            Self::Usage { next, .. } | Self::Jail { next, .. } => next,
+            Self::Usage { next, .. } | Self::Jail { next, .. } | Self::Refused { next, .. } => next,
             Self::UnknownEntry(_) => "agents-bunker catalog list",
             Self::UnknownService(_) => "agents-bunker service list",
             Self::NoProgram(_) => "install the program, and put it on the PATH",
@@ -147,10 +153,11 @@ impl AppError {
             Self::Creatable(..) => {
                 "create it empty on the host, or start a session that cannot write its folder"
             }
-            Self::Login { .. } => {
-                "move it out of this folder, or take it out of the list that names it"
-            }
             Self::WrongVariable(_) => "set the variable to an absolute path with no `..`",
+            Self::NotInTheJail => "ask the user to run `agents-bunker setup --yes` on the host",
+            Self::NotCreated(..) => {
+                "make sure that you can write in its folder, and run the command again"
+            }
             Self::Output(_) => {
                 "make sure that the output can be written, and run the command again"
             }

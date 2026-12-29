@@ -2,8 +2,10 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::{self, PipeWriter, Write as _};
+use std::fs::File;
+use std::io::{self, PipeWriter, Seek as _, Write as _};
 use std::os::fd::{AsRawFd as _, OwnedFd};
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
@@ -12,7 +14,9 @@ use std::time::Duration;
 
 use landlock::{Ruleset, RulesetAttr as _, RulesetError, Scope};
 use rustix::event::{PollFd, PollFlags, poll};
-use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, mkdirat, openat, openat2};
+use rustix::fs::{
+    CWD, MemfdFlags, Mode, OFlags, ResolveFlags, memfd_create, mkdirat, openat, openat2,
+};
 use rustix::io::{Errno, FdFlags, fcntl_setfd};
 use rustix::process::{Pid, PidfdFlags, Signal, getppid, pidfd_open, pidfd_send_signal};
 use serde::Deserialize;
@@ -56,9 +60,18 @@ pub struct Start<'a> {
     pub layout: &'a Layout,
     pub variables: &'a Variables,
     pub command: &'a [OsString],
+    pub token: Option<&'a Token>,
     /// The command has its own terminal session, so the kernel does not tell it
     /// about a new size of the window.
     pub forwards_size: bool,
+}
+
+/// The login token of the agent.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Token {
+    /// The variable that tells the agent the number of the pipe.
+    pub variable: String,
+    pub value: OsString,
 }
 
 /// How a start ended.
@@ -90,6 +103,12 @@ pub enum Failure {
     /// A path of the host does not open.
     Path(PathBuf, io::Error),
     System(io::Error),
+}
+
+impl From<Errno> for Failure {
+    fn from(why: Errno) -> Self {
+        Self::System(why.into())
+    }
 }
 
 impl From<io::Error> for Failure {
@@ -205,6 +224,11 @@ fn command(
     fcntl_setfd(&filter, FdFlags::empty()).map_err(io::Error::from)?;
     command.args(["--seccomp", &filter.as_raw_fd().to_string()]);
     let mut open_files = vec![OwnedFd::from(filter)];
+    if let Some(token) = start.token {
+        let pipe = pipe_with(token)?;
+        command.env(&token.variable, pipe.as_raw_fd().to_string());
+        open_files.push(pipe);
+    }
     for argument in &start.layout.arguments {
         match argument {
             Argument::Text(text) => {
@@ -216,9 +240,25 @@ fn command(
                 command.arg(file.as_raw_fd().to_string());
                 open_files.push(file);
             }
+            Argument::Data(text) => {
+                let mut file = File::from(memfd_create("client-file", MemfdFlags::empty())?);
+                file.write_all(text.as_bytes())?;
+                file.rewind()?;
+                command.arg(file.as_raw_fd().to_string());
+                open_files.push(file.into());
+            }
         }
     }
     Ok((command, open_files))
+}
+
+/// A pipe that holds the token and its end. The command inherits it from `bwrap`.
+/// SATISFIES agents:token-variable-is-handed-over
+fn pipe_with(token: &Token) -> io::Result<OwnedFd> {
+    let (reader, mut writer) = io::pipe()?;
+    writer.write_all(token.value.as_bytes())?;
+    fcntl_setfd(&reader, FdFlags::empty())?;
+    Ok(reader.into())
 }
 
 /// Opens a path with no link followed in any part of it.

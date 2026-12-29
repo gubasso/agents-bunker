@@ -1,9 +1,9 @@
 //! Reads the configuration and each catalog file that it uses.
 
 use crate::catalog::check::InUse;
-use crate::catalog::entries::{Catalog, read};
+use crate::catalog::entries::{Catalog, Kind, read};
 use crate::config::check::check;
-use crate::config::types::Config;
+use crate::config::types::{Config, WritablePath};
 use crate::config::values::{Scope, Values};
 use crate::context::Context;
 use crate::domain::document::Document;
@@ -22,6 +22,22 @@ pub struct Loaded {
 }
 
 impl Loaded {
+    /// The agent files whose command is on the host.
+    pub fn agents_on_the_host(&self, context: &Context<'_>) -> Vec<String> {
+        let agents = self.catalog.iter().filter(|(kind, name, _)| {
+            let command = self.catalog.command_of(name);
+            *kind == Kind::Agents && command.is_some_and(|name| context.finds_program(name))
+        });
+        agents.map(|(_, name, _)| name.to_owned()).collect()
+    }
+
+    /// The writable paths of the configuration and of each file in use.
+    pub fn writable(&self) -> impl Iterator<Item = &WritablePath> {
+        let tools = self.used.tools.values().flat_map(|file| &file.writable);
+        let agents = self.used.agents.values().flat_map(|file| &file.writable);
+        self.config.jail.writable.iter().chain(tools).chain(agents)
+    }
+
     /// The values in use for a project.
     pub fn values(&self, scope: &Scope) -> Values {
         Values::new(
@@ -71,7 +87,6 @@ mod tests {
     use crate::adapters::files::HostFiles;
     use crate::adapters::files::fake::FakeFiles;
     use crate::adapters::git::fake::FakeGit;
-    use crate::catalog::entries::Kind;
     use crate::domain::problem::Fault;
 
     const FOLDER: &str = "/home/user/.config/agents-bunker";
@@ -452,6 +467,16 @@ mod tests {
             ),
             (
                 "agents",
+                agent("session.folders.\"A=B\" = \"home\""),
+                "agents/a.toml:4 the last part of `session.folders.\"A=B\"` must be a variable name with no `=`",
+            ),
+            (
+                "agents",
+                agent("session.folders = { A = \"home\", B = \"home/sub\" }"),
+                "agents/a.toml:4 the value of `session.folders.B` is wrong: it must be the name of one folder",
+            ),
+            (
+                "agents",
                 agent("env.\"A=B\" = \"1\""),
                 "agents/a.toml:4 the last part of `env.\"A=B\"` must be a variable name with no `=`",
             ),
@@ -508,10 +533,44 @@ mod tests {
         );
     }
 
+    /// VERIFIES agents:agent-file-extends-another
+    #[test]
+    fn a_required_field_comes_from_either_file() {
+        const DESCRIPTION: &str = "description = \"An agent\"\n";
+        const COMMAND: &str = "command = \"a\"\n";
+        const TOKEN: &str = "login.token_env = \"A\"\n";
+        const PIPE: &str = "login.pipe_env = \"B\"\n";
+        for (own, other, missing) in [
+            ([DESCRIPTION, COMMAND].concat(), String::new(), &[][..]),
+            (String::new(), [DESCRIPTION, COMMAND].concat(), &[]),
+            (
+                COMMAND.to_owned(),
+                [DESCRIPTION, TOKEN].concat(),
+                &["login.pipe_env"],
+            ),
+            ([PIPE, COMMAND].concat(), [DESCRIPTION, TOKEN].concat(), &[]),
+            ([TOKEN, COMMAND].concat(), [DESCRIPTION, PIPE].concat(), &[]),
+            (String::new(), String::new(), &["command", "description"]),
+        ] {
+            let own = format!("version = 1\nextends = \"b\"\n{own}");
+            let files = user("agents = [\"a\"]")
+                .with(&format!("{FOLDER}/agents/a.toml"), own)
+                .with(
+                    &format!("{FOLDER}/agents/b.toml"),
+                    format!("version = 1\n{other}"),
+                );
+            let expected: Vec<_> = missing
+                .iter()
+                .map(|key| format!("agents/a.toml the key `{key}` is missing"))
+                .collect();
+            assert_eq!(mistakes(&files), expected, "{other}");
+        }
+    }
+
     #[test]
     fn a_configuration_uses_the_files_that_it_names() {
         let files = user(
-            "agents = [\"claude\"]\ntools = [\"uv\"]\n[services.github]\n[services.web]\ntemplate = \"firecrawl\"\n\
+            "agents = [\"claude\", \"codex\", \"pi\", \"opencode\"]\ntools = [\"uv\"]\n[services.github]\n[services.web]\ntemplate = \"firecrawl\"\n\
              [services.box]\ntemplate = \"storage\"\nremote = \"cloud:\"\n[services.jira]\nurl = \"https://jira.example\"",
         );
         let loaded = load_files(&files, false).expect("a valid configuration");

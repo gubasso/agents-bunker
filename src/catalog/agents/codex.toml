@@ -1,0 +1,29 @@
+# The facts about Codex come from https://learn.chatgpt.com/docs/config-file/environment-variables
+# and https://learn.chatgpt.com/docs/auth, and those about `args` from
+# https://learn.chatgpt.com/docs/permissions
+# and https://learn.chatgpt.com/docs/config-file/config-reference.
+version = 1
+description = "Codex"
+command = "codex"
+skills = "~/.agents/skills"
+protected_project_files = [".codex/config.toml", ".codex/hooks.json", ".codex/hooks", ".codex/rules"]
+read_only = ["~/.agents/skills"]
+hidden_folders = ["~/.codex"]
+# No session reaches the shared server that another one started.
+masked = [{ path = "$CODEX_HOME/app-server-control", keep = [] }]
+
+# The commands of Codex cannot read the folder with its login.
+args = [
+  "--config=default_permissions=agents-bunker",
+  '--config=permissions.agents-bunker={filesystem={"{$CODEX_HOME}"="deny",":root"="write"},network={enabled=true}}',
+  # The shell for the snapshot runs outside the sandbox, and a command can write
+  # its startup file.
+  "--config=features.shell_snapshot=false",
+]
+
+[session.folders]
+CODEX_HOME = "data"
+
+[login]
+files = ["$CODEX_HOME/auth.json", "$CODEX_HOME/.credentials.json"]
+visible_reason = "Codex renews its login in this file, so the sessions need a login of their own beside the one of the host, and their settings and MCP servers stand in the same folder"

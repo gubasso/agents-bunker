@@ -1,5 +1,6 @@
 //! Finds the project whose values count for a command.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::adapters::git::NoGit;
@@ -70,7 +71,11 @@ impl Project {
             |found| (found.main, found.origin),
         );
         let is_here = |table: &&String| is_folder(context, table, &path, &projects);
-        let tables = config.projects.keys().filter(is_here).cloned().collect();
+        let mut tables: Vec<_> = config.projects.keys().filter(is_here).cloned().collect();
+        // No table wins over another one for the same folder.
+        if tables.len() > 1 {
+            tables.clear();
+        }
         let path = path.to_string_lossy().into_owned();
         let folder = Folder::new(path, tables, origin.as_deref(), config, used);
         Ok(Scope::Folder(folder))
@@ -84,17 +89,25 @@ fn folders(context: &Context<'_>, config: &Config) -> Vec<PathBuf> {
     projects.collect()
 }
 
-/// Each table `projects."<folder>"` that a link in its name keeps from counting.
+/// Each table `projects."<folder>"` that has no effect, with the reason.
+/// SATISFIES config:context-comes-from-the-folder
 /// SATISFIES jail:links-stay-links
-pub fn linked_tables(context: &Context<'_>, config: &Config) -> Vec<String> {
+pub fn tables_with_no_effect(context: &Context<'_>, config: &Config) -> Vec<String> {
     let projects = folders(context, config);
-    let host = |path: &Path| context.files.node(path);
-    let is_linked = |table: &&String| {
-        let path = context.path(table);
-        path.is_some_and(|path| real_place(&path, &projects, &host).is_none())
-    };
-    let tables = config.projects.keys().filter(is_linked);
-    tables.map(|table| quoted(table)).collect()
+    let mut found = Vec::new();
+    let mut tables: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
+    for table in config.projects.keys() {
+        let Some(path) = context.path(table) else {
+            continue;
+        };
+        match real_place(&path, &projects, &|path| context.files.node(path)) {
+            Some(place) => tables.entry(place).or_default().push(quoted(table)),
+            None => found.push(format!("{} has a link in its name", quoted(table))),
+        }
+    }
+    let same = tables.values().filter(|names| names.len() > 1);
+    found.extend(same.map(|names| format!("{} name the same folder", names.join(" and "))));
+    found
 }
 
 /// Tells whether the name of a table `projects."<folder>"` means a folder.

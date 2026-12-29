@@ -1,0 +1,14 @@
+# The facts about pi come from https://docs.earendil.com/pi/latest/configuration
+# and https://docs.earendil.com/pi/latest/providers.
+version = 1
+description = "pi"
+command = "pi"
+protected_project_files = [".pi/settings.json", ".pi/mcp.json", ".pi/extensions"]
+hidden_folders = ["~/.pi"]
+
+[session.folders]
+PI_CODING_AGENT_DIR = "data"
+
+[login]
+files = ["$PI_CODING_AGENT_DIR/auth.json", "$PI_CODING_AGENT_DIR/mcp-auth.json"]
+visible_reason = "pi renews its login in this file, so the sessions need a login of their own beside the one of the host, and their settings and extensions stand in the same folder"

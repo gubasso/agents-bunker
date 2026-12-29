@@ -14,9 +14,10 @@ use crate::domain::text::{Address, InnerPath, PathText, VariableName};
 #[serde(deny_unknown_fields)]
 pub struct AgentFile {
     pub version: Format,
-    pub description: String,
+    /// This field and `command` can come from the file that this one extends.
+    pub description: Option<String>,
     pub shipped_checksum: Option<String>,
-    pub command: String,
+    pub command: Option<String>,
     pub extends: Option<String>,
     #[serde(default)]
     pub args: Vec<String>,
@@ -26,6 +27,9 @@ pub struct AgentFile {
     pub writable: Vec<WritablePath>,
     #[serde(default)]
     pub masked: Vec<MaskedPath>,
+    /// The folders of a server or of a login, which each session hides.
+    #[serde(default)]
+    pub hidden_folders: Vec<PathText>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     #[serde(default)]
@@ -35,6 +39,16 @@ pub struct AgentFile {
     pub session_files: Vec<ClientFile>,
     #[serde(default)]
     pub login: AgentLogin,
+    #[serde(default)]
+    pub session: AgentSession,
+}
+
+/// What only the sessions of an agent use.
+#[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct AgentSession {
+    /// A variable or a path, and the name of the folder for it.
+    pub folders: BTreeMap<String, InnerPath>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
