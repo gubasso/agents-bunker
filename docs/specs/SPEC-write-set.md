@@ -162,23 +162,23 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::sibling_worktr
 
 ### `write-set:patterns-open-more-folders` — Patterns open more folders
 
-Where a line of `jail.write` opens paths inside a projects folder, the write set MUST hold each path that it matches when the session starts.
+Where a line of `jail.write` opens a projects folder itself or paths inside it, the write set MUST hold each path that it matches when the session starts.
 
-The rules on the lines and their order are those of `jail:user-extends-the-layout`. The program looks for the matches only once, at the start.
+A line that names the projects folder itself, such as `~/Projects/`, opens the whole folder, also another projects folder inside it, wherever in the projects the session starts. The rules on the git hooks, the protected folders, the `!` lines, and the hidden places hold in it as for each other opened path. A line that matches at each depth, such as `*.ws/`, acts in the projects by the [contract of the jail](./SPEC-jail/interface-contract.md#a-line-of-show-or-write). Each other line opens something there only where its part before the first segment with a wildcard names a projects folder or a place inside one. So `~/`, `~/*/`, and `~/**/*.ws/` open nothing in `~/Projects`, by `write-set:projects-are-read-only`. The user documentation says so, and names the line for the projects folder as the way to open it. The rules on the lines and their order are those of `jail:user-extends-the-layout`. The program looks for the matches only once, at the start.
 
 A path with a symbolic link below a projects folder matches no line that opens it, with or without a wildcard. For a `!` line with no wildcard, `jail:read-only-inside-writable` holds. A line that matches nothing adds nothing. A folder that the program cannot read is skipped with no message. Neither one stops the start.
 
-#### Scenario: Every workspace except one group
+#### Scenario: Every workspace except one group, and a part of that group
 
-- GIVEN `jail.write` is `["~/Projects/**/*.ws/", "!~/Projects/work/"]`
-- WHEN a session starts in `~/Projects/a.ws/a`
-- THEN it writes in `~/Projects/b.ws`, and it cannot write in `~/Projects/work/c.ws`
+- GIVEN `jail.write` is `["~/Projects/**/*.ws/", "!~/Projects/work/"]`, and later it also holds `~/Projects/work/a*.ws/` as its last line
+- WHEN a session starts in `~/Projects/a.ws/a` with each of the two lists
+- THEN each session writes in `~/Projects/b.ws` and cannot write in `~/Projects/work/b.ws`, and only the second one writes in `~/Projects/work/a1.ws`
 
-#### Scenario: A part of an excluded group
+#### Scenario: The projects folder itself, and a folder above it
 
-- GIVEN `jail.write` is `["~/Projects/**/*.ws/", "!~/Projects/work/", "~/Projects/work/a*.ws/"]`
-- WHEN a session starts in `~/Projects/c.ws/c`
-- THEN it writes in `~/Projects/work/a1.ws`, and it cannot write in `~/Projects/work/b.ws`
+- GIVEN `~/Projects` and its folders `foo` and `bar` are repositories, `~/.gitconfig` and `~/.config/git` exist, and `jail.write` is `["~/", "~/*/", "~/**/bar/"]` and later `["~/Projects/"]`
+- WHEN with each of the two lists, one session starts in `foo` and one in `~/Projects` itself, and a command in each writes `bar/a`, `bar/.git/hooks/pre-commit`, and `~/Projects/.git/hooks/pre-commit`
+- THEN with the first list, each write fails. With the second one, both sessions write `bar/a`, and each write of a hook fails
 
 #### Scenario: A workspace of a later hour
 
@@ -214,13 +214,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::bad_pattern_st
 
 ### `write-set:git-hooks-stay-protected` — The git hooks and configuration stay protected
 
-The jail MUST show `.git/hooks` and `.git/config` of each main checkout in the write set read-only, and create `.git/hooks` when it is missing. The same holds for `hooks` and `config` of each bare repository in the write set that has a linked worktree.
+The jail MUST show `.git/hooks` and `.git/config` of each main checkout in the write set read-only, and create `.git/hooks` when it is missing. The same holds for `hooks` and `config` of each bare repository in the write set that has a linked worktree. Where a line of `jail.write` opens a projects folder that is itself a repository, or the `.git` in it, that folder is such a main checkout too.
 
 Outside the jail, the program starts no git command that can run a command, a filter, or a helper that the settings or the attributes of a repository name, where a session can write them. It reads these files itself, or runs that git inside the jail. This covers the saves, the restore, and the project of a context. Where neither way is possible, the program does not do the action and says so. A setting of the user in a place that no session can write stays as it is. The reviewer confirms this by reading the code.
 
 Where a part of such a path is a symbolic link, the jail does not protect it, because a command can replace the link. The session starts, and stderr names the path. The jail follows no link there, creates nothing, and shows no new file for the path.
 
-This protection covers only what this rule names, and it stops a direct change only. So in a project that a session can write, a session has other ways to make git on the host start a command. The user documentation says so, and that git and git-annex on the host are not safe there. A plain `git status` can start a command of the session, or bring a private file into the project. So it advises to run git inside the jail in such a project. It gives these examples. A command can replace a symbolic link in the path. A command can rename `.git` or a folder above it, and create a new one. A linked worktree has no such protection, because git could then not remove it. When a program of the host replaces `.git/config`, the new file is writable until the session ends. A command can create `.git/commondir`, which sends git to the hooks and the configuration of another folder. The git folder of a submodule has no protection, also where the session starts in the submodule. A repository nested in a checkout has it only where the session starts in it or a line of `jail.write` opens it. The file `config.worktree` has none, and git reads it where the repository turned on `extensions.worktreeConfig`, for example through `git sparse-checkout`. A session cannot turn this on where `.git/config` is protected. The search for main checkouts below a line of `jail.write` enters no `node_modules`, `target`, or `.direnv` folder, so a repository in such a folder has no such protection. The main checkout of the start folder has it wherever it stands. A session can write the `hooks` and the `config` of a bare repository in its write set that has no linked worktree, and git on the host then uses them. The user documentation also says that a session reads a token in the address of a remote, a password in `http.proxy`, and a header in `http.extraHeader` of `.git/config`, and the login of a direct address in `pyproject.toml` or `uv.lock`. It names two ways out for git: a credential helper, and a service of agents-bunker, where the session needs no login in the address.
+This protection covers only what this rule names, and it stops a direct change only. So in a project that a session can write, a session has other ways to make git on the host start a command. The user documentation says so, and that git and git-annex on the host are not safe there. A plain `git status` can start a command of the session, or bring a private file into the project. So it advises to run git inside the jail in such a project. It gives these examples. A command can replace a symbolic link in the path. A command can rename `.git` or a folder above it, and create a new one. A linked worktree has no such protection, because git could then not remove it. When a program of the host replaces `.git/config`, the new file is writable until the session ends. A command can create `.git/commondir`, which sends git to the hooks and the configuration of another folder. The git folder of a submodule has no protection, also where the session starts in the submodule. A repository nested in a checkout has it only where the session starts in it or a line of `jail.write` opens it. A repository that comes into an opened folder during a session, for example through `git clone`, has no protection until the next session. The file `config.worktree` has none, and git reads it where the repository turned on `extensions.worktreeConfig`, for example through `git sparse-checkout`. A session cannot turn this on where `.git/config` is protected. The search for main checkouts below a line of `jail.write` enters no `node_modules`, `target`, or `.direnv` folder, so a repository in such a folder has no such protection. The main checkout of the start folder has it wherever it stands. A session can write the `hooks` and the `config` of a bare repository in its write set that has no linked worktree, and git on the host then uses them. The user documentation also says that a session reads a token in the address of a remote, a password in `http.proxy`, and a header in `http.extraHeader` of `.git/config`, and the login of a direct address in `pyproject.toml` or `uv.lock`. It names two ways out for git: a credential helper, and a service of agents-bunker, where the session needs no login in the address.
 
 #### Scenario: A planted hook
 
@@ -286,13 +286,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::envrc_is_writa
 
 If a session on the host starts in a folder that is outside `jail.projects` and that no list of the configuration or of a catalog file in use shows, then `agents-bunker run` MUST exit with 70 and name `jail.projects`. The same holds for a start folder that a `!` line hides. One message serves each such case. It names the start folder, and says to start in a folder of the projects or to open this folder in the configuration.
 
-A folder of the default layout, such as `/tmp`, does not count as shown. In a path of a list, the start folder keeps the access of that list. In a folder of `jail.projects` itself, only the matches of `jail.write` are writable. The user documentation warns never to add the home folder, `/tmp`, or a folder above the projects to `jail.projects`, because this opens everything in it. It also says why the start stops there: the home folder and `/tmp` are private and empty in a session, and their files are gone at the end.
+A folder of the default layout, such as `/tmp`, does not count as shown. In a path of a list, the start folder keeps the access of that list. In a folder of `jail.projects` itself, only what `jail.write` opens by `write-set:patterns-open-more-folders` is writable. The user documentation warns never to add the home folder, `/tmp`, or a folder above the projects to `jail.projects`, because this opens everything in it. It also says why the start stops there: the home folder and `/tmp` are private and empty in a session, and their files are gone at the end.
 
 #### Scenario: A start in the home folder
 
 - GIVEN `jail.projects` is `["~/Projects"]`
 - WHEN the user runs `agents-bunker run -- true` in the home folder, and then in `~/Projects` itself
-- THEN the first exits with 70, and stderr names the home folder and both next steps. The second runs with no writable folder in `~/Projects` except the matches of `jail.write`
+- THEN the first exits with 70, and stderr names the home folder and both next steps. The second runs with no writable folder in `~/Projects` except those that `jail.write` opens there
 
 Verify: `cargo nextest run --test acceptance -E 'test(=write_set::start_folder_is_inside_the_projects)'`
 
