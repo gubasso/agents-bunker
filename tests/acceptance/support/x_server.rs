@@ -1,65 +1,54 @@
 //! A stand-in X server, which a real client accepts as one.
 
-use std::collections::BTreeSet;
-use std::fs;
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, TcpStream};
-use std::os::linux::net::SocketAddrExt;
-use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::thread;
 
-use super::process::LIMIT;
+use super::Fixture;
 
-/// Starts an X server on an abstract socket, which each jail reaches with the
-/// network of the host. It accepts each client, or none.
-pub fn x_server(number: u32, open: bool) {
-    let name = format!("/tmp/.X11-unix/X{number}");
-    let address = SocketAddr::from_abstract_name(name).expect("a name");
-    let listener = UnixListener::bind_addr(&address).expect("the display is free");
+/// Listens as the display 7, on its abstract socket and on its TCP port, and
+/// passes each client on to a socket file. Then it runs a command to its end.
+const DISPLAY: &str = r#"
+import socket, subprocess, sys, threading
+
+def copy(source, target):
+    try:
+        while data := source.recv(65536):
+            target.sendall(data)
+        target.shutdown(socket.SHUT_WR)
+    except OSError:
+        pass
+
+def listen(listener):
+    while True:
+        client, _ = listener.accept()
+        server = socket.socket(socket.AF_UNIX)
+        server.connect(sys.argv[1])
+        for pair in [(client, server), (server, client)]:
+            threading.Thread(target=copy, args=pair, daemon=True).start()
+
+local = socket.socket(socket.AF_UNIX)
+local.bind("\0/tmp/.X11-unix/X7")
+local.listen()
+for listener in [local, socket.create_server(("127.0.0.1", 6007))]:
+    threading.Thread(target=listen, args=(listener,), daemon=True).start()
+sys.exit(subprocess.run(sys.argv[2:]).returncode)
+"#;
+
+/// The arguments that run a command beside an X server, which accepts each
+/// client or none. The display has a fixed number, so both need a network of
+/// their own.
+pub fn beside_x_server(fx: &Fixture, open: bool) -> Vec<String> {
+    let path = fx.path(format!("x-{open}"));
+    let listener = UnixListener::bind(&path).expect("the socket is new");
     thread::spawn(move || {
         while let Ok((client, _)) = listener.accept() {
             // A client can stay for a while, and it can go at any time.
             thread::spawn(move || serve(client, open));
         }
     });
-}
-
-/// Tells whether an X server of this host, other than `number`, accepts a client
-/// with no permission.
-pub fn another_is_open(number: u32) -> bool {
-    let sockets = fs::read_to_string("/proc/net/unix").expect("the sockets");
-    let own = format!("/tmp/.X11-unix/X{number}");
-    let names: BTreeSet<&str> = sockets
-        .lines()
-        .filter_map(|line| Some(line.split_once('@')?.1))
-        .filter(|name| name.starts_with("/tmp/.X11-unix/X") && *name != own)
-        .collect();
-    let local = names.into_iter().any(|name| {
-        let address = SocketAddr::from_abstract_name(name).expect("a name");
-        UnixStream::connect_addr(&address).is_ok_and(|server| {
-            let limit = server.set_read_timeout(Some(LIMIT));
-            limit.is_ok() && accepts(server)
-        })
-    });
-    // A server can also listen on a port of its own.
-    local
-        || (6000..6064).any(|port| {
-            TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_ok_and(|server| {
-                let limit = server.set_read_timeout(Some(LIMIT));
-                limit.is_ok() && accepts(server)
-            })
-        })
-}
-
-/// Opens a display with no authorization. The first byte of the answer is 1 when
-/// the server accepts the client.
-fn accepts(mut server: impl Read + Write) -> bool {
-    let mut answer = [0];
-    server
-        .write_all(&[b'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0])
-        .and_then(|()| server.read_exact(&mut answer))
-        .is_ok()
-        && answer == [1]
+    let path = path.to_str().expect("a path in UTF-8");
+    ["python3", "-c", DISPLAY, path].map(str::to_owned).to_vec()
 }
 
 /// The byte order that a client picks for each number.

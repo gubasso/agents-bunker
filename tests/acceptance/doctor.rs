@@ -12,7 +12,7 @@ use crate::support::fixture::{Fixture, Outcome, host_with_other_etc, names_the_s
 use crate::support::forge::shipped_file;
 use crate::support::service::{demo, demo_server, token_file};
 use crate::support::storage::Storage;
-use crate::support::x_server::{another_is_open, x_server};
+use crate::support::x_server::beside_x_server;
 
 /// Each check with its category and its kind.
 const CHECKS: [(&str, &str, &str); 29] = [
@@ -91,13 +91,17 @@ fn doctor(fx: &Fixture, args: &[&str]) -> Value {
     report(&fx.ab(&[&["doctor"], args, &["--json"]].concat()).go())
 }
 
-/// Runs the diagnosis in the jail.
+/// Runs the diagnosis in the jail, with a category or with none. The checks of
+/// the category `jail` look for an X server, so they get a network of their own.
 #[track_caller]
-fn doctor_in_the_jail(fx: &Fixture, folder: &Path, category: &str) -> Value {
-    report(
-        &fx.jail(folder, &format!("\"$AB\" doctor {category} --json"))
-            .go(),
-    )
+fn doctor_in_the_jail(fx: &Fixture, folder: &Path, args: &str) -> Value {
+    let start = fx.jail(folder, &format!("\"$AB\" doctor {args} --json"));
+    let start = if args.is_empty() || args.starts_with("jail") {
+        start.own_network()
+    } else {
+        start
+    };
+    report(&start.go())
 }
 
 /// The ids of the checks in a report.
@@ -194,7 +198,7 @@ fn doctor_changes_nothing() {
         .says(&[&command]);
     doctor(&fx, &[]);
     fx.config(&demo.table);
-    let jail = report(&fx.jail(&project, "\"$AB\" doctor --json").go());
+    let jail = doctor_in_the_jail(&fx, &project, "");
     assert_eq!(jail["scope"], "jail");
     fx.config(&format!(
         "[jail]\nwritable = [\"~/.missing\"]\n{}",
@@ -296,13 +300,8 @@ fn side_is_found_by_itself() {
     assert_eq!(side(&doctor_in_the_jail(&fx, &project, "jail")), "jail");
 
     // The sandbox of another tool, with the variable of the jail and with none.
-    let other = || {
-        ["bwrap", "--dev-bind", "/", "/", "--"]
-            .map(str::to_owned)
-            .to_vec()
-    };
     for mark in ["", "1"] {
-        let start = fx.ab(&["doctor", "jail", "--json"]).under(other());
+        let start = fx.ab(&["doctor", "jail", "--json"]).own_network();
         let start = if mark.is_empty() {
             start
         } else {
@@ -311,9 +310,10 @@ fn side_is_found_by_itself() {
         assert_eq!(side(&report(&start.go())), "host", "{mark:?}");
     }
 
-    assert_eq!(side(&doctor(&fx, &["jail", "--scope", "jail"])), "jail");
-    let command = "\"$AB\" doctor jail --scope host --json";
-    assert_eq!(side(&report(&fx.jail(&project, command).go())), "host");
+    let start = fx.ab(&["doctor", "jail", "--scope", "jail", "--json"]);
+    assert_eq!(side(&report(&start.own_network().go())), "jail");
+    let host = doctor_in_the_jail(&fx, &project, "jail --scope host");
+    assert_eq!(side(&host), "host");
 }
 
 /// VERIFIES doctor:only-enabled-parts-are-checked
@@ -531,25 +531,26 @@ fn jail_shows_no_secret() {
 fn desktop_refuses_the_jail() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
-    let display = u32::from(fx.port());
-    let desktop = || {
-        let report = doctor_in_the_jail(&fx, &project, "jail");
+    let desktop = |open: bool| {
+        let start = fx.jail(&project, "\"$AB\" doctor jail --json");
+        let start = start.under(beside_x_server(&fx, open)).own_network();
+        let report = report(&start.go());
         find(&report, "desktop-closed").clone()
     };
 
-    x_server(display, false);
-    // Another X server of this host can be open, and only then can the check fail.
-    let before = desktop();
-    assert!(
-        before["status"] == "pass" || another_is_open(display),
-        "{before}"
-    );
+    let closed = desktop(false);
+    assert_eq!(closed["status"], "pass", "{closed}");
 
-    x_server(display + 1, true);
-    let after = desktop();
-    assert_eq!(after["status"], "fail", "{after}");
-    let next = after["remediation"].as_str().expect("a correction");
-    assert!(next.contains("xhost"), "{next}");
+    let open = desktop(true);
+    assert_eq!(open["status"], "fail", "{open}");
+    let next = open["remediation"].as_str().expect("a correction");
+    assert!(next.contains("-nolisten local"), "{next}");
+    // The environment and the system can name the user differently here.
+    let system = fx.start(&["id", "-un"]).go().exits(0).stdout;
+    let rule = "xhost -si:localuser:";
+    let named = ["ada", system.trim_end()].map(|user| next.contains(&format!("{rule}{user}")));
+    assert!(named.contains(&true), "{next}");
+    assert!(next.replace(rule, "").contains("xhost -"), "{next}");
 }
 
 /// VERIFIES doctor:permissions-behave-as-configured

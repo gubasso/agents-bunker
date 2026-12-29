@@ -210,6 +210,13 @@ impl Start<'_> {
         self
     }
 
+    /// Gives the command a network of its own. It then reaches no server of the
+    /// host, such as the display of the user who runs the tests.
+    pub fn own_network(self) -> Self {
+        let outer = ["bwrap", "--dev-bind", "/", "/", "--unshare-net", "--"];
+        self.under(outer.map(str::to_owned).to_vec())
+    }
+
     /// The command, for a test that starts it itself.
     pub fn command(self) -> Command {
         let mut command = Command::new(&self.argv[0]);

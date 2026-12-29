@@ -1,9 +1,13 @@
 //! The tests of `SPEC-jail.md`.
 
-use std::fs;
+use std::fs::{self, Permissions};
+use std::io::Write;
+use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{SocketAddr, UnixListener};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::thread;
 use std::time::Instant;
 
 use crate::support::fixture::{RAN, RUNS, host_with_other_etc, kill, test_tool};
@@ -139,6 +143,21 @@ fn failed_start_runs_nothing() {
     assert!(!project.join("ran").exists(), "the command ran");
     let oldest = newer_version(&outcome.stderr)
         .unwrap_or_else(|| panic!("stderr names no version that works: {outcome:#?}"));
+
+    // The bit has no effect on a script, and the program can still see it.
+    let broken = old
+        .replace("0.8.0", "99.0.0")
+        .replace(&format!("exec '{}' \"$@\"", real.trim_end()), "exit 1");
+    let stand_in = fx.script(stand_in, &broken);
+    fs::set_permissions(&stand_in, Permissions::from_mode(0o4755)).expect("a mode");
+    let outcome = fx
+        .ab(&["run", "--", "touch", "ran"])
+        .dir(&project)
+        .go()
+        .exits(70);
+    let named = ["setuid", "suid", "set-user-id"].map(|bit| outcome.stderr.contains(bit));
+    assert!(named.contains(&true), "stderr names no bit: {outcome:#?}");
+    assert!(!project.join("ran").exists(), "the command ran");
 
     // The host has no bwrap. The other programs can share a folder with it, so
     // links keep them on the `PATH`.
@@ -777,6 +796,37 @@ fn host_sockets_are_closed() {
     fx.jail(&project, "ssh-add -l").go().exits(2);
     let direct = format!("SSH_AUTH_SOCK={} ssh-add -l", socket.display());
     fx.jail(&project, &direct).go().exits(2);
+
+    // A socket with a name and no file. The folder of the test gives a name that
+    // nobody else has.
+    let name = format!("{}/socket", fx.root.display());
+    let address = SocketAddr::from_abstract_name(&name).expect("a name");
+    let listener = UnixListener::bind_addr(&address).expect("the name is free");
+    thread::spawn(move || {
+        while let Ok((mut client, _)) = listener.accept() {
+            // A client can go at any time.
+            let _ = client.write_all(b"open");
+        }
+    });
+    let ask = "import socket, sys\ns = socket.socket(socket.AF_UNIX)\ntry:\n    s.connect('\\0' + sys.argv[1])\n    print(s.recv(9).decode())\nexcept OSError:\n    print('closed')\n";
+    let ask = ["python3", "-c", ask, &name];
+    assert_eq!(fx.start(&ask).go().exits(0).stdout, "open\n");
+    let jail = [&["run", "--"], &ask[..]].concat();
+    let shown = fx.ab(&jail).dir(&project).go().exits(0).stdout;
+    // An older kernel cannot close the socket, and the session starts there too.
+    if kernel() >= (6, 12) {
+        assert_eq!(shown, "closed\n");
+    }
+}
+
+/// The first two numbers of the version of the kernel.
+fn kernel() -> (u32, u32) {
+    let text = fs::read_to_string("/proc/sys/kernel/osrelease").expect("a version");
+    let mut numbers = text
+        .split(|sign: char| !sign.is_ascii_digit())
+        .map(|number| number.parse().expect("a number"));
+    let mut next = || numbers.next().expect("two numbers");
+    (next(), next())
 }
 
 /// VERIFIES jail:network-and-processes-are-shared
