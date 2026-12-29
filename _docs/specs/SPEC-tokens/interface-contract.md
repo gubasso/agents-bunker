@@ -33,7 +33,7 @@ The public interface of `SPEC-tokens.md`.
 
 ## Configuration keys
 
-A secret source is a table with one of two keys: `file`, a path, or `command`, a string that `sh -c` runs with the `PATH` of `program:own-tools-come-from-safe-folders`. The first line of the result is the secret, except for a private key, which is the whole result.
+A secret source is a table with one of two keys: `file`, a path, or `command`, a string that `sh -c` runs. The first line of the result is the secret, except for a private key, which is the whole result.
 
 | Key                           | Type          | Default | Allowed values                                                                                | Rule                                       |
 | ----------------------------- | ------------- | ------- | --------------------------------------------------------------------------------------------- | ------------------------------------------ |
