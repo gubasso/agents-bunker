@@ -19,11 +19,11 @@ The public interface of `SPEC-catalog.md`.
 - Schema: [service file](../SPEC-services/interface-contract.md#file-formats), [tool file](../SPEC-tools/interface-contract.md#file-formats), and [agent file](../SPEC-agents/interface-contract.md#file-formats)
 - Rule: `catalog:new-entry-needs-no-new-program`
 
-| Field             | Type    | Required | Meaning                                                           |
-| ----------------- | ------- | -------- | ----------------------------------------------------------------- |
-| `version`         | integer | yes      | The format of the file, `1`                                       |
-| `description`     | string  | yes      | One sentence for `catalog list`                                   |
-| `shipped_version` | string  | no       | The version of the program that shipped the file. A copy keeps it |
+| Field              | Type    | Required | Meaning                                                                                        |
+| ------------------ | ------- | -------- | ---------------------------------------------------------------------------------------------- |
+| `version`          | integer | yes      | The format of the file, `1`                                                                    |
+| `description`      | string  | yes      | One sentence for `catalog list`                                                                |
+| `shipped_checksum` | string  | no       | The SHA-256 of the shipped file without this field, which `catalog view` adds. A copy keeps it |
 
 ### `checks/credentials.toml`
 

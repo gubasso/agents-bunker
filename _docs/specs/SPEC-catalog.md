@@ -60,7 +60,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=catalog::user_file_replac
 
 When a new version of the program is installed, the program MUST leave each user file unchanged and in use.
 
-The field `shipped_version`, which a copy keeps, says which shipped file the copy comes from.
+The field `shipped_checksum`, which a copy keeps, says which shipped file the copy comes from. The program compares it with the file that it ships now, so a new version with the same file gives no warning.
 
 #### Scenario: The shipped file moves on
 
