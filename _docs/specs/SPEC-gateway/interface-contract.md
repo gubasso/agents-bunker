@@ -26,13 +26,13 @@ The public interface of `SPEC-gateway.md`.
 | `reason`            | string           | yes      | Why the rule exists, for a refusal and for `service list`                                                                                                                                                                                                            |
 | `source`            | string           | no       | The address of the documentation behind the rule                                                                                                                                                                                                                     |
 
-A pattern that ends in `/**` also matches the path without that end. A request takes the action of each rule that matches it, and passes only when each of those actions is allowed.
+A pattern that ends in `/**` also matches the path without that end. The gateway decodes a path one time for the match, by `gateway:paths-match-after-decoding`, and capitals count as written. A request takes the action of each rule that matches it, and passes only when each of those actions is allowed.
 
 ### What a rule reads
 
 This section serves `gateway:hidden-body-is-refused`. It holds for each rule with `body`, `commands`, `graphql`, or a `project` that is in the body, on the requests that its `methods` and its `path` match.
 
-- The gateway reads JSON and `application/x-www-form-urlencoded`, up to 8 MiB, and the query. The limit exists because such a body stays in memory until the decision. The gateway decodes each escape once. Each name and each value counts.
+- The gateway reads JSON and `application/x-www-form-urlencoded`, up to 8 MiB, and the query. The limit exists because such a body stays in memory until the decision. The gateway decodes each escape once. Each name and each value counts. The body of a request that passes reaches the service unchanged.
 - It refuses each other body: a compressed one, a larger one, one with no content type or another one, and one that is not valid for its type or not UTF-8. It also refuses a query with a broken escape or with bytes that are not UTF-8. The answer names the reason, such as the limit, and no part of the body goes to the service. A request with no body passes this test.
 - Where the user allows `push`, a commit through GraphQL with more than 8 MiB of files is refused too. The user documentation says this, and names `git push` as the way for large files.
 - So a client cannot send `multipart/form-data` to such an address.

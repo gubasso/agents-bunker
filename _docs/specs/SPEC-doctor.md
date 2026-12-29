@@ -108,6 +108,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=doctor::only_enabled_part
 
 While it checks the host, the program MUST prove with a real start that the jail works, and that the kernel refuses terminal injection. Where the kernel refuses user namespaces, `jail-starts` names each kernel setting that refuses them, its value, and the value to set.
 
+Where the start fails, `jail-starts` prints the first line of the error of `bwrap`. Where the kernel has no setting against terminal injection, as before Linux 6.2, `terminal-injection` fails too, and the next step is a newer kernel.
+
 #### Scenario: A kernel that allows terminal injection
 
 - GIVEN the kernel lets a program write input into its own terminal
@@ -119,6 +121,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=doctor::host_can_start_th
 ### `doctor:write-patterns-are-counted` — Each write pattern shows its count
 
 While it checks the host, the program MUST print each pattern of `jail.write_projects` with the number of paths that it matches, and warn about one that matches nothing.
+
+The number of a pattern leaves out what a later pattern with `!` removes. For a pattern with `!`, the number is that of the paths that it removes from the matches of the earlier patterns.
 
 #### Scenario: A renamed folder
 
@@ -132,13 +136,19 @@ Verify: `cargo nextest run --test acceptance -E 'test(=doctor::write_patterns_ar
 
 While it checks the jail, the program MUST fail when a path or a socket of the catalog file `checks/credentials` exists, except a login that `agents:needed-login-is-an-accepted-risk` names and a file that `session_files` puts there.
 
-The user can add to it with `doctor.credential_paths` and `doctor.socket_paths`.
+The user can add to it with `doctor.credential_paths` and `doctor.socket_paths`. The user documentation says that the list holds only default paths of common tools, and that a folder of the user, such as one with the secrets of projects, goes into `doctor.credential_paths`.
 
 #### Scenario: A list that opens too much
 
 - GIVEN `jail.read_only` holds `~/.config`, which holds the login of a tool
 - WHEN an agent runs `agents-bunker doctor jail` in the jail
 - THEN the check `no-credentials` fails and names the path
+
+#### Scenario: The login of a cloud tool and a folder of the user
+
+- GIVEN `jail.read_only` holds `~/.aws` with a login in it and `~/.config/foo-secrets`, and `doctor.credential_paths` holds the second one
+- WHEN an agent runs `agents-bunker doctor jail` in the jail
+- THEN the check `no-credentials` fails and names both
 
 Verify: `cargo nextest run --test acceptance -E 'test(=doctor::jail_shows_no_secret)'`
 
@@ -174,7 +184,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=doctor::permissions_behav
 
 When the user runs `agents-bunker doctor config`, the program MUST print the context, the values in use, each problem by `doctor:config-check-survives-a-broken-file`, and each permission that is more open than its default.
 
-Each value prints as a line of `config list`.
+Each value prints as a line of `config list`. While the configuration holds an error, the output holds only what `doctor:config-check-survives-a-broken-file` names.
 
 #### Scenario: An open push
 
@@ -186,21 +196,27 @@ Verify: `cargo nextest run --test acceptance -E 'test(=doctor::config_shows_the_
 
 ### `doctor:config-check-survives-a-broken-file` — The configuration check survives a broken file
 
-If the configuration holds errors, then `agents-bunker doctor config` MUST print each error with its file and line, except those that this rule lets it leave out, and exit with 78.
+If the configuration holds errors, then `agents-bunker doctor config` MUST print each error with its file, its line, and its next step, except those that this rule lets it leave out, and exit with 78.
 
-While a file does not parse, a key is unknown, a value has a wrong type, or a catalog file is broken, the command can leave out the checks that concern several keys. Each run that leaves out such a check, or that finds a file that does not parse, says so in one line, for example "Correct these first, then run `agents-bunker doctor config` again: more checks follow." With `--json`, `problems_complete` is then `false`. The exit code stays 78. The command also prints the values that it can still read, and says that no command uses them. From a file that does not parse, it reads no value, and prints the defaults of the program. It then names no other error of that file. While the configuration holds an error, `agents-bunker doctor` runs only the checks that the [interface contract](./SPEC-doctor/interface-contract.md#checks) lists for this case, and names each check that it left out.
+While a file does not parse, a key is unknown, a value has a wrong type, a catalog file is broken, or a name has no catalog file, such as an unknown tool, the command can leave out the checks that concern several keys. Each run that leaves out such a check, or that finds a file that does not parse or a name with no catalog file, says so in one line, for example "Correct these first, then run `agents-bunker doctor config` again: more checks follow." With `--json`, `problems_complete` is then `false`. The exit code stays 78. The command names no other error of a file that does not parse. It also names the files of the configuration. It prints no value and no default, and says that the values show after the correction. While the configuration holds an error, `agents-bunker doctor` runs only the checks that the [interface contract](./SPEC-doctor/interface-contract.md#checks) lists for this case, and names each check that it left out.
 
 #### Scenario: Three errors
 
 - GIVEN `config.toml` holds three unknown keys
 - WHEN the user runs `agents-bunker doctor config`
-- THEN the output names all three
+- THEN the output names all three and `config.toml`, holds no line of a setting, and says that the values show after the correction
 
 #### Scenario: More checks follow
 
 - GIVEN `config.toml` holds an unknown key, and two enabled services with the same port
 - WHEN the user runs `agents-bunker doctor config`, and then the same command with `--json`
 - THEN both exit codes are 78 and both outputs name the unknown key. Each output also names the port, or the first one says that more checks follow and `problems_complete` in the second one is `false`
+
+#### Scenario: A tool with no file
+
+- GIVEN `config.toml` names the tool `foo`, and no catalog file has this name
+- WHEN the user runs `agents-bunker doctor config --json`
+- THEN the exit code is 78, `settings` is empty, `problems` names `foo`, and `problems_complete` is `false`
 
 Verify: `cargo nextest run --test acceptance -E 'test(=doctor::config_check_survives_a_broken_file)'`
 

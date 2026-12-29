@@ -179,11 +179,19 @@ When a session starts, the jail MUST set the variables and show the client files
 
 The client files are apart from those of the user, and the variables hold a dummy in place of each credential.
 
+A session can write each folder of `session.folders`, and its files stay for the next session. The program creates it with the mode 0700 before the start. It is never the folder with the user's own login of that tool. The user documentation says that a session can change the settings that a later session uses there.
+
 #### Scenario: Only one service
 
 - GIVEN only Firecrawl is enabled
 - WHEN the user runs `agents-bunker run -- env`
 - THEN the output holds the variables of Firecrawl with a dummy key, and none of GitHub
+
+#### Scenario: A setting of gh that stays
+
+- GIVEN GitHub is enabled, and the user has a login and settings of `gh` on the host
+- WHEN a session runs `gh alias set co 'pr checkout'`, and the next one runs `gh alias list`
+- THEN the output names `co`, and the files of the user are unchanged
 
 Verify: `cargo nextest run --test acceptance -E 'test(=services::session_gets_only_enabled_services)'`
 
@@ -242,6 +250,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=services::one_service_set
 ### `services:project-names-compare-loosely` — Project names compare without case
 
 The gateway MUST compare a project name without regard to case and without an end of `.git`.
+
+This holds only for the name of a project of a forge, a git server, or Jira. In a path of a storage service, capitals count.
 
 #### Scenario: Another spelling
 

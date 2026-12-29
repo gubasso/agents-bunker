@@ -48,13 +48,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::one_local_port_p
 
 ### `gateway:credential-is-added-on-the-host` — The gateway replaces the credential of the client
 
-When the gateway forwards a request, the gateway MUST remove each credential that the client sent and add the credential of the service.
+When the gateway forwards a request, the gateway MUST remove each credential that the client sent and add the credential of the service. No message and no check of `doctor` prints the credential, also not in its base64 form.
 
 #### Scenario: A dummy token
 
 - GIVEN a client in the jail sends `Authorization: token dummy`
-- WHEN the gateway forwards the request
-- THEN the service receives only the real credential, and the answer to the client does not hold it
+- WHEN the gateway forwards the request, once with the `form` `token {token}`, and once with `Basic {basic:foo}`
+- THEN the service receives only the real credential, the second time as the base64 form of `foo:<token>`, and the answer to the client does not hold it
 
 Verify: `cargo nextest run --test acceptance -E 'test(=gateway::credential_is_added_on_the_host)'`
 

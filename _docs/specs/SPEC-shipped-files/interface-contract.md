@@ -16,7 +16,9 @@ These files serve `shipped-files:forges-and-services-are-shipped`.
 | `gitolite`  | `48106` | yes            |
 | `storage`   | `48107` | no             |
 
-The GitHub file asks for `settings.app_id` and `settings.installation_id` where the user gives a `signing_key`.
+The GitHub file asks for `settings.app_id` and `settings.installation_id` where the user gives a `signing_key`. The Jira file takes `settings.login`, the login name for the file of `jira`, and works without it.
+
+The files `github` and `gitlab` name a folder of `session.folders` for the configuration of `gh` and of `glab`, in `GH_CONFIG_DIR` and `GLAB_CONFIG_DIR`.
 
 The file `github` has the local host `localhost`, a socket for `gh`, and `follow_redirects`. No other shipped file uses `localhost`.
 
@@ -37,7 +39,7 @@ An action with "yes" in the column "Listed only" never passes on a project that 
 | `reviews`       | Reviewers, and a review that does not approve   | `true`  | yes         | GitHub, GitLab                 |
 | `pull_requests` | Create and change a pull request                | `true`  | yes         | GitHub, GitLab                 |
 | `merge`         | Merge a pull request                            | `true`  | yes         | GitHub, GitLab                 |
-| `write`         | Each other change of Jira                       | `true`  | yes         | Jira                           |
+| `write`         | Each other change in the two APIs of Jira       | `true`  | yes         | Jira                           |
 | `scrape`        | Read a web page through the service             | `true`  | no          | Firecrawl                      |
 | `usage`         | The credit usage                                | `true`  | no          | Firecrawl                      |
 | `push`          | Each way to write a commit or move a ref        | `false` | yes         | GitHub, GitLab, git, gitolite  |
@@ -54,6 +56,22 @@ An action with "yes" in the column "Listed only" never passes on a project that 
 | `permissions`   | Change who can use a repository                 | `false` | yes         | gitolite                       |
 
 The actions of the storage file are in [the storage contract](../SPEC-storage/interface-contract.md#configuration-keys), because a storage service has no projects.
+
+### Addresses of Jira
+
+These entries serve `shipped-files:forges-and-services-are-shipped`. The file `jira` has rules for these addresses only, so `gateway:unmatched-request-is-refused` refuses each other one, a read included.
+
+| Address                 | Methods  | Holds                                                                     |
+| ----------------------- | -------- | ------------------------------------------------------------------------- |
+| `/rest/api/2/**`        | each one | The platform API                                                          |
+| `/rest/agile/1.0/**`    | each one | The boards and the sprints                                                |
+| `/rest/api/1.0/render`  | `POST`   | The preview of wiki text. It counts as `read`, because Jira saves nothing |
+| `/secure/attachment/**` | `GET`    | The content of an attachment                                              |
+| `/rest/pat/**`          | each one | The tokens. Only the action `tokens` decides it                           |
+
+The user documentation says that a Jira with other addresses, such as `/rest/api/3/`, needs the user's own copy of the file.
+
+A change of a board or a sprint names no project, so `services:writes-need-a-listed-project` refuses it, and no setting opens it. The user documentation says this and names a way: the user's own copy of the file, in which the rules of these addresses have the action `read`. Each such change then passes, also one that touches an issue of a project that the configuration does not list.
 
 ### Commands in a GitLab text
 
@@ -88,7 +106,7 @@ These files serve `shipped-files:starting-set-of-tools`.
 
 ## The credential list
 
-The file `checks/credentials` serves `doctor:jail-shows-no-secret`. It lists the keys of SSH and GPG, the password stores, the logins of each shipped agent and tool, the client logins of each shipped service, and the sockets of the desktop, the key agents, the password stores, the container engines, the systemd user manager, the session bus, and each program that starts commands for a client, such as a terminal or a browser tool.
+The file `checks/credentials` serves `doctor:jail-shows-no-secret`. It lists the keys of SSH and GPG, the password stores, the key and the decrypted files of common secret managers, such as sops, the logins of the cloud tools, of the container registries, of the package registries, such as cargo, and of rclone, the login files `~/.git-credentials`, `$XDG_CONFIG_HOME/git/credentials`, and `~/.netrc`, the token folder of agents-bunker, the state of Syncthing in `$XDG_STATE_HOME/syncthing`, the logins of each shipped agent and tool, the client logins of each shipped service, and the sockets of the desktop, the key agents, the password stores, the container engines, the systemd user manager, the session bus, and each program that starts commands for a client, such as a terminal or a browser tool. Each entry is a default path, and the program searches for no other path.
 
 ## Agent files
 

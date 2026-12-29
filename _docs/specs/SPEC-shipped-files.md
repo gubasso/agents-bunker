@@ -54,6 +54,12 @@ The program MUST ship a service file for each of GitHub, GitLab, Firecrawl, Jira
 - WHEN the user runs `agents-bunker catalog list services`
 - THEN each of the seven names is in the output
 
+#### Scenario: An address of Jira that the file does not name
+
+- GIVEN a made-up service uses the shipped Jira file with its defaults
+- WHEN a client sends `GET /rest/api/2/myself`, `POST /rest/api/1.0/render`, and `GET /rest/other/1.0/list`
+- THEN the service receives the first two, and the answer to the third is 403
+
 Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::forges_and_services_are_shipped)'`
 
 ### `shipped-files:server-tools-are-limited` — A gitolite server gives its list and no change
@@ -82,13 +88,29 @@ Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::four_agent
 
 ### `shipped-files:codex-commands-cannot-read-the-login` — The commands of Codex cannot read its login
 
-The agent file of Codex MUST make Codex refuse its login file to each command that it runs.
+The agent file of Codex MUST make Codex refuse to each command that it runs each login file that the agent file in use names, also where an agent file of the user extends `codex`.
+
+This holds for a Codex that `agents-bunker run` starts. The user documentation says that in another session, the command that starts Codex can read that login itself, where the configuration lists Codex.
+
+Codex sets no other limit on its commands. They get the variables of the enabled services, write what the jail lets them write, and reach the network. The settings that Codex hands on hold no secret value.
 
 #### Scenario: A command prints the login file
 
 - GIVEN Codex runs in the jail with its login file visible
 - WHEN it runs `cat` on that file as a shell command
 - THEN the read fails, and Codex still answers the next prompt
+
+#### Scenario: A command of Codex works as in the jail
+
+- GIVEN GitHub is enabled, and Codex runs in the jail in a project
+- WHEN it runs `gh api user`, and then writes a file in the project, each as a shell command
+- THEN both pass
+
+#### Scenario: An agent file of the user with two login files
+
+- GIVEN an agent file of the user extends `codex` and names two files under `login.files`
+- WHEN Codex runs with that agent file, and runs `cat` on each of them as a shell command
+- THEN both reads fail
 
 Verify: reviewer confirms that the scenario passed with the real Codex and a real login for the release
 
@@ -220,7 +242,7 @@ The user documentation says that a quoted command on a line of its own is refuse
 
 - GIVEN the same service and project
 - WHEN a client sends four comments: `docs/approve`, an address that holds `/tags/`, a line with `/approve` in its middle, and a line that starts with `/merged`
-- THEN the service receives each comment
+- THEN the service receives each comment, with its body unchanged
 
 Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::gitlab_commands_count_as_actions)'`
 
@@ -259,6 +281,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::gh_works_i
 ### `shipped-files:github-app-tokens-are-renewed` — The token of a GitHub App is renewed
 
 Where the user gives the key of a GitHub App, the shipped GitHub file MUST make the program renew the installation token at least every 45 minutes.
+
+Where the user documentation asks for this key, it says three things. An agent can then read each repository that the App reaches, private ones included, unless a setting `allow.read` refuses it. The list of projects limits the writes only. To limit what the token can read, the user limits the repositories in the installation of the App on GitHub.
 
 #### Scenario: A long session
 

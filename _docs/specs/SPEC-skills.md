@@ -131,7 +131,7 @@ Verify: reviewer confirms that the skill assumes no folder and no tool, and says
 
 When the user sets up a service with a condition on the host or on its server, the skill `agents-bunker-setup` MUST name that condition and how to meet it.
 
-There are three conditions. A locked SSH key needs an ssh-agent at a fixed path, and that path in `SSH_AUTH_SOCK` of the systemd user manager before the gateway starts. A git server over SSH needs `AcceptEnv GIT_PROTOCOL` in its server configuration for the current git protocol. An upload to a storage service needs free disk space on the host for the whole file. The user documentation lists the same three.
+There are three conditions. A locked SSH key needs an ssh-agent at a fixed path, and that path in `SSH_AUTH_SOCK` of the systemd user manager before the gateway starts. A git server over SSH needs `AcceptEnv GIT_PROTOCOL` in its server configuration for the current git protocol. An upload to a storage service needs free disk space on the host for the whole file. The user documentation lists the same three. For an encrypted storage service, the skill also has a step for the backup of the encryption keys. It says that the stored files are lost without them.
 
 #### Scenario: A locked key
 
@@ -139,7 +139,7 @@ There are three conditions. A locked SSH key needs an ssh-agent at a fixed path,
 - WHEN an agent follows the skill
 - THEN the user learns that the gateway needs the ssh-agent at a fixed path, and gets the steps for it
 
-Verify: reviewer confirms that the skill and the user documentation hold the three conditions, each with its steps
+Verify: reviewer confirms that the skill and the user documentation hold the three conditions, each with its steps, and the skill holds the step for the backup of the keys
 
 ### `skills:setup-skill-offers-a-git-practice` — The setup skill offers a git practice
 
@@ -208,7 +208,7 @@ Verify: reviewer confirms that a run with a planted host name and path shows a t
 | `skills:setup-skill-researches-an-unknown-tool`   | A run of the skill for an unknown tool names its sources and waits for the yes                                                                                            |
 | `skills:setup-skill-checks-the-agents`            | A run of the skill finds a planted problem in the configuration of each shipped agent                                                                                     |
 | `skills:setup-skill-proposes-the-personal-values` | The skill assumes no folder and no tool, and says that a secret that the shell holds, and that the user did not list, reaches the agent                                   |
-| `skills:setup-skill-names-the-host-conditions`    | The skill and the user documentation hold the three conditions, each with its steps                                                                                       |
+| `skills:setup-skill-names-the-host-conditions`    | The skill and the user documentation hold the three conditions, each with its steps, and the skill holds the step for the backup of the keys                              |
 | `skills:setup-skill-offers-a-git-practice`        | A run of the skill adds the practice to each of the three agents after a yes, proves the hook in each one, keeps the rules of the user, and removes exactly what it added |
 | `skills:use-skill-explains-a-refusal`             | A session with the skill stops at a refused push and a missing path, and reports both                                                                                     |
 | `skills:skill-in-the-jail-only-proposes`          | Both skills state this rule in their first section                                                                                                                        |

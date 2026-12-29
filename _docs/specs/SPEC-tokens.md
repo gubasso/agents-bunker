@@ -141,6 +141,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=tokens::secret_file_is_hi
 
 If a service has no usable credential, then the gateway MUST answer 503, say that the service has no token yet, and name the command that sets it.
 
+Where the file of the service has `credential.renew`, and the user gave no secret or no first token yet, the check `first-token` warns and names the next step. `token-present` does not fail for it.
+
 For an SSH key with a passphrase, `services:locked-key-comes-from-the-ssh-agent` states the answer in place of this rule.
 
 #### Scenario: GitLab before its first token
@@ -169,11 +171,19 @@ When the user runs `agents-bunker setup token <service>`, the program MUST read 
 
 With `--replace`, the program replaces the stored token. The command asks for no other yes, because the token that the user gives is the yes.
 
+The program then rotates the token at once, and makes sure that the new one is in use. Where it is not, the command fails with exit code 69 and names the cause.
+
 #### Scenario: A second run
 
 - GIVEN GitLab has a stored token that the program rotates
 - WHEN the user runs `agents-bunker setup token gitlab`
 - THEN the exit code is 77, the output names `--replace`, and the stored token is unchanged
+
+#### Scenario: A first token that the service refuses
+
+- GIVEN a made-up service rotates its token, has no stored token, and refuses the one that the user gives
+- WHEN the user runs `agents-bunker setup token` for it
+- THEN the exit code is 69, and stderr says that the service refused the token
 
 Verify: `cargo nextest run --test acceptance -E 'test(=tokens::first_token_is_set_once)'`
 
@@ -207,17 +217,27 @@ When the user runs `agents-bunker doctor tokens`, the program MUST print the sou
 
 It warns when `key_created` is more than 365 days ago.
 
+The check `secret-files-private` fails where the mode of a file that a service names as the `file` of a secret source or as its `key` lets the group or another user read it. The output names the file and the command that corrects it, `chmod go= <file>`. Where the file is a link, the mode of its target counts. A session starts all the same. The check `token-present` fails where such a file is missing or cannot be read.
+
 #### Scenario: A key that is a year old
 
 - GIVEN `services.github.key_created` is 400 days ago
 - WHEN the user runs `agents-bunker doctor tokens`
 - THEN the line of GitHub says `app`, names the source of the key, and warns about its age
 
+#### Scenario: A secret file that others can read
+
+- GIVEN `services.jira.token` names a file that is a link, and its target has the mode 0640
+- WHEN the user runs `agents-bunker doctor tokens`, then `agents-bunker run -- true`, and then the first command again after `chmod go=` on the file
+- THEN the first exit code is 78, and the output names the file and `chmod go=`, the second one is 0, and `secret-files-private` passes at the end
+
 Verify: `cargo nextest run --test acceptance -E 'test(=tokens::token_state_is_visible)'`
 
 ### `tokens:short-lived-token-is-renewed` — A short-lived token is renewed
 
 Where a service file has a `credential.renew` table and the user gives its secret, the program MUST renew the token at the interval of that table and at the start of the gateway.
+
+At the login of the user, this renewal passes or fails before the gateway opens a port. A failed renewal does not keep the gateway from starting.
 
 #### Scenario: A long session
 

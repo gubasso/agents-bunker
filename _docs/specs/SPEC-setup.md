@@ -30,7 +30,7 @@ How the program gets onto a host and how the user starts and stops its backgroun
 
 When the user runs `agents-bunker setup`, the program MUST create the missing folders, each missing writable path of the jail, and the service files, start the gateway, run the diagnosis, and print each open step.
 
-The writable paths are those of the configuration, of each catalog file in use, and of each agent file whose command is on the host.
+The writable paths are those of the configuration, of each catalog file in use, and of each agent file whose command is on the host. The exit code is that of the diagnosis.
 
 #### Scenario: A first installation
 
@@ -44,13 +44,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::setup_makes_a_host
 
 When setup finds a change to make, the program MUST print each file and each service that it will create, and make the change only after a yes or with `--yes`.
 
-With `--check`, the program prints the same list and changes nothing.
+With `--check`, the program prints the same list and each open step, and changes nothing.
 
 #### Scenario: Look before the change
 
 - GIVEN a host with no setup
 - WHEN the user runs `agents-bunker setup --check`
-- THEN the output lists each file and service, and no file changed
+- THEN the output lists each file, each service, and each open step, and no file changed
 
 Verify: `cargo nextest run --test acceptance -E 'test(=setup::setup_shows_its_changes_first)'`
 
@@ -94,7 +94,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::user_decides_where
 
 ### `setup:setup-refuses-in-the-jail` — Setup refuses inside the jail
 
-If `agents-bunker setup` or one of its subcommands runs inside the jail, then the program MUST exit with 77 and tell the agent to ask the user, except with `--check` or `--print` and for `setup tools`, which change nothing.
+If `agents-bunker setup` or one of its subcommands runs inside the jail, then the program MUST exit with 77 and tell the agent to ask the user, except with `--check` or `--print` and for `setup tools`, which change nothing. The user documentation says that an agent outside the jail of the program can run `setup`, as it can run any other command there.
 
 #### Scenario: An agent runs the setup
 
@@ -136,17 +136,27 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::second_run_changes
 
 When setup finds a storage service that it did not set up before, the program MUST warn that the stored files are lost without the encryption keys, and tell the user to back them up.
 
+The check `storage-key-backup` of `agents-bunker doctor storage` is a note. It names the backup of the keys for each service with an encrypted remote, each time that it runs. The program records nothing, so the note stays after the backup.
+
 #### Scenario: A new storage service
 
 - GIVEN the user added an encrypted storage service
 - WHEN the user runs `agents-bunker setup`
 - THEN the output holds the warning with the name of the service
 
+#### Scenario: The note of the diagnosis
+
+- GIVEN the setup of an encrypted storage service passed
+- WHEN the user runs `agents-bunker doctor storage` two times
+- THEN each output names the service and the backup of its keys, and each exit code is 0
+
 Verify: `cargo nextest run --test acceptance -E 'test(=setup::encrypted_storage_warns_about_its_keys)'`
 
 ### `setup:status-names-each-listener` — Status names what runs
 
 When the user runs `agents-bunker status`, the program MUST print the state and the port of each enabled service, and exit with 0 also when one of them does not listen.
+
+The text output also names the side where the command runs. Where no service is enabled, it says that.
 
 #### Scenario: One port is taken
 
@@ -172,11 +182,19 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::removal_leaves_the
 
 Where the setup is complete, the gateway MUST start at the login of the user and start again after a crash.
 
+At each login, the program also creates the missing writable paths of the jail in the runtime folder of the user, because this folder is empty after a boot.
+
 #### Scenario: A crash
 
 - GIVEN the gateway runs
 - WHEN its process is killed
 - THEN within 10 seconds, `agents-bunker status` says that it runs
+
+#### Scenario: A login after a boot
+
+- GIVEN `jail.writable` names a folder in the runtime folder, and the host starts again
+- WHEN the user logs in and runs `agents-bunker run -- true`
+- THEN the exit code is 0, and the folder exists
 
 Verify: `cargo nextest run --test acceptance -E 'test(=setup::gateway_starts_with_the_session)'`
 

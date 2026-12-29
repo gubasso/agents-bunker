@@ -42,7 +42,7 @@ The program MUST serve the remote that `remote` names in the rclone configuratio
 #### Scenario: A storage kind that the program does not know
 
 - GIVEN the rclone configuration holds a remote of an unusual kind
-- WHEN the user sets `remote` to it
+- WHEN the user sets `remote` to it and `encrypted = false`
 - THEN the service works, and no catalog file changed
 
 Verify: `cargo nextest run --test acceptance -E 'test(=storage::any_remote_of_rclone)'`
@@ -63,11 +63,19 @@ Verify: `cargo nextest run --test acceptance -E 'test(=storage::storage_secrets_
 
 If the remote of a storage service is not encrypted and `encrypted` is not `false`, then the program MUST reject the configuration and name the key.
 
+A remote counts as encrypted only where it encrypts the content, the file names, and the folder names, and has a salt. The [interface contract](./SPEC-storage/interface-contract.md#an-encrypted-remote) names the settings of rclone. The message names each part that is missing. It says that a change of these settings makes the files that are already in the remote unreadable. With `encrypted = false`, the program accepts any other remote. Where the program cannot read the configuration of rclone, the check `storage-encrypted` fails and names the file.
+
 #### Scenario: A plain remote
 
 - GIVEN `remote` names a remote with no encryption
 - WHEN the user runs `agents-bunker doctor storage`
 - THEN the exit code is 78, and the output names `services.<name>.encrypted`
+
+#### Scenario: A remote with a part missing
+
+- GIVEN `remote` names a remote of the type `crypt` with no `password2`, and with `directory_name_encryption = false`
+- WHEN the user runs `agents-bunker doctor storage`, and again with `encrypted = false`
+- THEN the first exit code is 78, and the output names the salt and the folder names, and the second run does not name them
 
 Verify: `cargo nextest run --test acceptance -E 'test(=storage::remote_is_encrypted)'`
 
@@ -88,6 +96,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=storage::delete_is_refuse
 ### `storage:delete-hides-where-the-storage-can` — An allowed delete keeps a hidden copy
 
 Where `delete` is allowed and the storage can keep hidden versions, the gateway MUST only hide the file, unless `permanent_delete` is `true`.
+
+The check `storage-delete-hides` fails where the configuration of rclone lets such a storage delete for good, as `hard_delete = true` does for Backblaze B2, and `permanent_delete` is not `true`. The output names both settings.
 
 #### Scenario: A delete on Backblaze B2
 

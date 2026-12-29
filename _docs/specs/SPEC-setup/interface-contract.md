@@ -27,6 +27,7 @@ The other commands of `setup` are `setup tools`, `setup token`, and `setup skill
 | `$XDG_CONFIG_HOME/systemd/user/agents-bunker.service`                  | The background service of the gateway                                                              |
 | each missing writable path that `setup:setup-makes-a-host-ready` names | An empty folder, or an empty file for an entry of the kind `file`                                  |
 | `$XDG_STATE_HOME/agents-bunker/`                                       | The stored tokens, the saves, and `requests/` for an upload that waits for its decision, mode 0700 |
+| `$XDG_DATA_HOME/agents-bunker/clients/`                                | The folders of `session.folders`, mode 0700                                                        |
 
 ## Machine output
 

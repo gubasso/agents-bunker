@@ -113,13 +113,19 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::session_writes
 
 ### `write-set:sibling-worktree-can-be-created` — A session can create a sibling worktree
 
-When a session starts in a git repository whose main checkout is strictly inside a projects folder, the write set MUST let it create an entry beside the main checkout, and keep each entry that is already there read-only, except the worktrees of that repository and each symbolic link. A session can replace a link there, and the user documentation states this risk.
+When a session starts in a git repository whose main checkout is strictly inside a projects folder, the write set MUST let it create an entry beside the main checkout, and keep each entry that is already there read-only, except the worktrees of that repository, each entry that a pattern of the user opens, and each symbolic link. A session can replace a link there, and the user documentation states this risk.
 
 #### Scenario: A new worktree
 
 - GIVEN `~/Projects` holds `foo` and `bar`, and a session starts in `foo`
 - WHEN it runs `git worktree add ../foo@new`, and then removes it with `git worktree remove`
 - THEN both commands pass, and a write to `bar` fails
+
+#### Scenario: A neighbor that a pattern opens
+
+- GIVEN `~/Projects` holds `foo`, `bar`, and `baz.ws`, `jail.write_projects` holds `~/Projects/*.ws`, and a session starts in `foo`
+- WHEN a command writes to `baz.ws`, and then to `bar`
+- THEN the first write passes, and the second one fails
 
 Verify: `cargo nextest run --test acceptance -E 'test(=write_set::sibling_worktree_can_be_created)'`
 
@@ -131,17 +137,31 @@ A later pattern that starts with `!` removes its matches, and everything under t
 
 A path with a symbolic link below a projects folder matches no pattern, with or without a wildcard.
 
+A pattern that matches nothing adds nothing. A folder that the program cannot read is skipped with no message. Neither one stops the start.
+
 #### Scenario: Every workspace except one group
 
 - GIVEN `jail.write_projects` is `["~/Projects/**/*.ws", "!~/Projects/work/**"]`
 - WHEN a session starts in `~/Projects/a.ws/a`
 - THEN it writes in `~/Projects/b.ws`, and it cannot write in `~/Projects/work/c.ws`
 
+#### Scenario: A part of an excluded group
+
+- GIVEN `jail.write_projects` is `["~/Projects/**/*.ws", "!~/Projects/work/**", "~/Projects/work/a*.ws"]`
+- WHEN a session starts in `~/Projects/c.ws/c`
+- THEN it writes in `~/Projects/work/a1.ws`, and it cannot write in `~/Projects/work/b.ws`
+
 #### Scenario: A link with a matching name
 
 - GIVEN `jail.write_projects` is `["~/Projects/**/*.ws"]`, and `~/Projects/evil.ws` is a link to `~/Projects/bar`
 - WHEN a session starts in `~/Projects/a.ws/a`, and a command writes to `~/Projects/bar`
 - THEN the session starts, and the write fails
+
+#### Scenario: A pattern with no match and a closed folder
+
+- GIVEN `jail.write_projects` is `["~/Projects/old.ws", "~/Projects/**/*.ws"]`, no `old.ws` exists, and `~/Projects/closed` has the mode 0000
+- WHEN the user runs `agents-bunker run -- true`
+- THEN the exit code is 0, and stderr names neither of them
 
 Verify: `cargo nextest run --test acceptance -E 'test(=write_set::patterns_open_more_folders)'`
 
@@ -193,11 +213,17 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::git_hooks_stay
 
 ### `write-set:protected-files-join-the-guard` — More project files can be protected
 
-Where the agent file in use or the configuration lists a file under `protected_project_files`, the jail MUST show each existing file of that name in each main checkout of the write set read-only.
+The jail MUST show read-only, in each main checkout of the write set, each existing file and folder that the configuration or an agent file of the catalog lists under `protected_project_files`. This holds in each session, whichever agent runs, and also for a plain command. The agent files of the user count too.
 
 A symbolic link in such a path has the same result as in `write-set:git-hooks-stay-protected`.
 
 A listed file that is missing when the session starts is not protected, and the program does not create it, so the project gets no new file. A command can also rename the folder of the file and create a new one. The user documentation lists both limits.
+
+#### Scenario: The project files of another agent
+
+- GIVEN the catalog holds the made-up agents `foo` and `bar`, the file of `bar` lists `.bar/settings.json` and `.bar/hooks`, and the project holds both
+- WHEN a session of `foo` writes to `.bar/settings.json` and into `.bar/hooks`, and `agents-bunker run -- sh` does the same
+- THEN each write fails
 
 #### Scenario: Protect the environment file
 
@@ -233,15 +259,15 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::envrc_is_writa
 
 ### `write-set:start-folder-is-inside-the-projects` — The start folder is inside the projects
 
-If a session on the host starts in a folder that is outside `jail.projects` and that no list of the configuration or of a catalog file in use shows, then `agents-bunker run` MUST exit with 70 and name `jail.projects`.
+If a session on the host starts in a folder that is outside `jail.projects` and that no list of the configuration or of a catalog file in use shows, then `agents-bunker run` MUST exit with 70 and name `jail.projects`. One message serves each such case. It names the start folder, and says to start in a folder of the projects or to open this folder in the configuration.
 
-A folder of the default layout, such as `/tmp`, does not count as shown. In a path of a list, the start folder keeps the access of that list. In a folder of `jail.projects` itself, only the matches of the patterns are writable.
+A folder of the default layout, such as `/tmp`, does not count as shown. In a path of a list, the start folder keeps the access of that list. In a folder of `jail.projects` itself, only the matches of the patterns are writable. The user documentation warns never to add the home folder, `/tmp`, or a folder above the projects to `jail.projects`, because this opens everything in it. It also says why the start stops there: the home folder and `/tmp` are private and empty in a session, and their files are gone at the end.
 
 #### Scenario: A start in the home folder
 
 - GIVEN `jail.projects` is `["~/Projects"]`
 - WHEN the user runs `agents-bunker run -- true` in the home folder, and then in `~/Projects` itself
-- THEN the first exits with 70, and the second runs with no writable folder in `~/Projects` except the matches of `jail.write_projects`
+- THEN the first exits with 70, and stderr names the home folder and both next steps. The second runs with no writable folder in `~/Projects` except the matches of `jail.write_projects`
 
 Verify: `cargo nextest run --test acceptance -E 'test(=write_set::start_folder_is_inside_the_projects)'`
 

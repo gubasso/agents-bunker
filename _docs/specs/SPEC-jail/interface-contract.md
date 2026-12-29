@@ -34,18 +34,21 @@ The jail shows each path that exists, by `jail:layout-has-safe-defaults`:
 | `~/.gitconfig`, and `config`, `ignore`, `attributes`, `hooks`, and `allowed_signers` in `$XDG_CONFIG_HOME/git/` | read-only                                                                                 |
 | `$XDG_CONFIG_HOME/agents-bunker/` and the program itself                                                        | read-only                                                                                 |
 | `$XDG_STATE_HOME/agents-bunker/`                                                                                | only `saves/`, writable                                                                   |
+| `$XDG_DATA_HOME/agents-bunker/clients/`                                                                         | the folders of `session.folders` of each enabled service, writable                        |
+
+Each private folder has the mode 0700, a masked one included. What a session writes into a private folder is gone when the session ends.
 
 ## Configuration keys
 
-| Key               | Type             | Default | Allowed values                                                                                            | Rule                                   |
-| ----------------- | ---------------- | ------- | --------------------------------------------------------------------------------------------------------- | -------------------------------------- |
-| `jail.read_only`  | list of paths    | `[]`    | paths                                                                                                     | `jail:user-extends-the-layout`         |
-| `jail.writable`   | list of paths    | `[]`    | paths outside `jail.projects`. An entry `{ path, kind = "file" }` names a file, which setup creates empty | `jail:user-extends-the-layout`         |
-| `jail.hidden`     | list of paths    | `[]`    | paths                                                                                                     | `jail:user-extends-the-layout`         |
-| `jail.protected`  | list of paths    | `[]`    | folders inside a writable path                                                                            | `jail:read-only-inside-writable`       |
-| `jail.masked`     | list of tables   | `[]`    | `{ path, keep }`, where `keep` lists subfolders                                                           | `jail:masked-folder-keeps-named-parts` |
-| `jail.remove_env` | list of strings  | `[]`    | variable names                                                                                            | `jail:variables-of-the-caller-pass`    |
-| `jail.env`        | table of strings | `{}`    | variable names and values                                                                                 | `jail:configuration-sets-variables`    |
+| Key               | Type             | Default | Allowed values                                                                                                    | Rule                                   |
+| ----------------- | ---------------- | ------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| `jail.read_only`  | list of paths    | `[]`    | paths                                                                                                             | `jail:user-extends-the-layout`         |
+| `jail.writable`   | list of paths    | `[]`    | paths outside `jail.projects`. An entry `{ path, kind = "file" }` names a file, which setup creates empty         | `jail:user-extends-the-layout`         |
+| `jail.hidden`     | list of paths    | `[]`    | paths                                                                                                             | `jail:user-extends-the-layout`         |
+| `jail.protected`  | list of paths    | `[]`    | folders inside a writable path. A file in the place of one stops the start with exit code 70, and stderr names it | `jail:read-only-inside-writable`       |
+| `jail.masked`     | list of tables   | `[]`    | `{ path, keep }`, where `keep` lists subfolders                                                                   | `jail:masked-folder-keeps-named-parts` |
+| `jail.remove_env` | list of strings  | `[]`    | variable names                                                                                                    | `jail:variables-of-the-caller-pass`    |
+| `jail.env`        | table of strings | `{}`    | variable names and values                                                                                         | `jail:configuration-sets-variables`    |
 
 ## Environment variables
 

@@ -124,11 +124,19 @@ Verify: `cargo nextest run --test acceptance -E 'test(=agents::token_variable_is
 
 Where an agent or a tool needs its login file in the jail, its catalog file MUST name the file and the reason, and `agents-bunker doctor agents` lists both as an accepted risk.
 
+The jail shows the login file of the host itself and never a copy, because a copy is out of date after the agent renews its login.
+
 #### Scenario: An agent that renews its own login
 
 - GIVEN Codex writes a new login into its file, and the old one stops working
 - WHEN the user runs `agents-bunker doctor agents`
 - THEN the output names the file and that reason, and the check passes
+
+#### Scenario: A login that an agent renews in the jail
+
+- GIVEN a made-up agent has a login file with a `visible_reason`
+- WHEN a session of that agent writes a new login into the file
+- THEN the file on the host holds the new login
 
 Verify: `cargo nextest run --test acceptance -E 'test(=agents::needed_login_is_an_accepted_risk)'`
 
@@ -155,6 +163,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=agents::agent_uses_no_ser
 ### `agents:agent-project-files-are-protected` — The settings of the agent in a project are protected
 
 Each shipped agent file MUST list the project files through which its agent starts commands.
+
+The file `claude` lists `.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks`, and `.mcp.json`. `write-set:protected-files-join-the-guard` protects the listed files in each session.
 
 #### Scenario: A planted hook of an agent
 

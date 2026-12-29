@@ -51,7 +51,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::unlisted_path_is_ab
 
 ### `jail:run-returns-the-status-of-the-command` — Run returns the status of the command
 
-When the command in the jail ends, `agents-bunker run` MUST exit with the status of that command. It exits with 127 when the command does not exist, with 126 when it is not executable, and with 128 plus the number of the signal when a signal ended the command.
+When the command in the jail ends, `agents-bunker run` MUST exit with the status of that command. It exits with 127 when the command does not exist, with 126 when it is not executable, and with 128 plus the number of the signal when a signal ended the command. The command starts in the folder of its caller.
 
 #### Scenario: A failing test suite
 
@@ -63,7 +63,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::run_returns_the_sta
 
 ### `jail:failed-start-runs-nothing` — A failed start runs nothing
 
-If the jail cannot start, then `agents-bunker run` MUST exit with 70, name the cause, and leave the command unstarted. Where a program that the jail needs is missing or too old, stderr names that program and the oldest version that works. Where a `bwrap` with the setuid bit does not start, stderr names that bit as a possible cause.
+If the jail cannot start, then `agents-bunker run` MUST exit with 70, name the cause, and leave the command unstarted. Where a program that the jail needs is missing or too old, stderr names that program and the oldest version that works. Where a `bwrap` with the setuid bit does not start, stderr names that bit as a possible cause. The start also stops where `HOME` is unset or names no folder, or where a folder of `jail.projects` does not exist, and stderr names it.
 
 #### Scenario: User namespaces are off
 
@@ -71,11 +71,11 @@ If the jail cannot start, then `agents-bunker run` MUST exit with 70, name the c
 - WHEN the user runs `agents-bunker run -- touch ran` in a project
 - THEN the exit code is 70, stderr names user namespaces, and the project holds no file `ran`
 
-#### Scenario: An old bubblewrap
+#### Scenario: A part of the host is old or missing
 
-- GIVEN the `bwrap` of the host reports version 0.8.0
+- GIVEN the `bwrap` of the host reports version 0.8.0, `HOME` names no folder, or a folder of `jail.projects` does not exist
 - WHEN the user runs `agents-bunker run -- touch ran` in a project
-- THEN the exit code is 70, stderr names `bwrap` and the oldest version that works, and the project holds no file `ran`
+- THEN the exit code is 70, stderr names `bwrap` with the oldest version that works, `HOME`, or that folder, and the project holds no file `ran`
 
 Verify: `cargo nextest run --test acceptance -E 'test(=jail::failed_start_runs_nothing)'`
 
@@ -225,7 +225,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::read_only_inside_wr
 
 ### `jail:variables-can-name-folders` — A variable can name a folder
 
-Where a list names an environment variable in place of a path, the jail MUST use the folder that the variable holds when the session starts. A variable that is unset or empty adds nothing. Where the value is a relative path or holds a `..` part, the start stops with exit code 78 and names the variable, also when the folder does not exist.
+Where a list names an environment variable in place of a path, the jail MUST use the folder that the variable holds when the session starts. A variable that is unset or empty adds nothing. Where the value is a relative path or holds a `..` part, the start stops with exit code 78 and names the variable, also when the folder does not exist. Where a missing folder stops the start by `jail:missing-path-is-handled-by-its-kind`, the message names the variable and its value. No message prints the value of a variable that no list names.
 
 #### Scenario: A caller picks the state folder
 
@@ -277,7 +277,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::host_sockets_are_cl
 
 ### `jail:network-and-processes-are-shared` — The network and the process table are those of the host
 
-The jail MUST share the network and the process table of the host, and keep its shared memory private.
+The jail MUST share the network and the process table of the host, and keep its shared memory private. A process that a command leaves behind can go on after the session, and the user documentation states this limit.
 
 #### Scenario: A development server
 
