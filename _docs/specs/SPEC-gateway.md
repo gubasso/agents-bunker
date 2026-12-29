@@ -98,15 +98,17 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::unclear_request_
 
 If two servers can read a request in different ways, then the gateway MUST refuse the request and send nothing to the service.
 
-Only the requests of this paragraph and the next one count. Such a request is a `CONNECT`, an upgrade, or `OPTIONS *`. It holds no `Host` or more than one, or it names an absolute target. It uses a transfer coding other than `chunked`, or its path holds a broken escape, a NUL, or bytes that are not valid UTF-8, such as `%c0%ae`.
+Such a request is a `CONNECT`, an upgrade, or `OPTIONS *`. It holds no `Host` or more than one, or it names an absolute target. It uses a transfer coding other than `chunked`, it states the length of its body in two ways, such as `Content-Length` with `Transfer-Encoding`, or its path holds a broken escape, a NUL, or bytes that are not valid UTF-8, such as `%c0%ae`.
 
-A request that names a second method is one too. The name stands in the header `X-HTTP-Method-Override`, `X-HTTP-Method`, or `X-Method-Override`, or in the field `_method` of a form body, in the form `application/x-www-form-urlencoded` or `multipart/form-data`.
+A request that names a second method is one too. The name stands in the header `X-HTTP-Method-Override`, `X-HTTP-Method`, or `X-Method-Override`, or in the field `_method` of a form body, in the form `application/x-www-form-urlencoded` or `multipart/form-data`. This paragraph and the one before it name every such request.
+
+The answer is 403. Where the request is not valid HTTP, the answer can be 400, and it then needs no reason.
 
 #### Scenario: A request with two hosts
 
 - GIVEN a rule allows `GET /api/items`
 - WHEN a client sends that request with two `Host` headers, and then a `CONNECT` to the same port
-- THEN the gateway refuses both, and the service received nothing
+- THEN the answer to each is 400 or 403, and the service received nothing
 
 #### Scenario: A comment that becomes a delete
 

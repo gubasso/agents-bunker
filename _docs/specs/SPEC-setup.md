@@ -106,7 +106,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::setup_refuses_in_t
 
 ### `setup:setup-without-a-terminal-needs-yes` — Setup without a terminal needs a flag
 
-If a change waits for a yes and no terminal is attached or the user passed `--json`, then `agents-bunker setup` and each of its subcommands MUST exit with 77 and change nothing.
+If a change waits for a yes and no terminal is attached, then `agents-bunker setup` and each of its subcommands MUST exit with 77 and change nothing.
 
 Nothing waits for a yes with `--yes`, `--check`, or `--print`, or where there is nothing to change.
 

@@ -57,7 +57,7 @@ The jail removes `SSH_AUTH_SOCK`, `GPG_AGENT_INFO`, `DBUS_SESSION_BUS_ADDRESS`, 
 
 ## Facts about bwrap
 
-These facts serve `jail:run-returns-the-status-of-the-command`, `jail:failed-start-runs-nothing`, `tokens:secret-file-is-hidden-in-the-jail`, and `jail:read-only-inside-writable`. They come from a measurement with bubblewrap 0.13.1.
+These facts serve `jail:run-returns-the-status-of-the-command`, `jail:failed-start-runs-nothing`, `tokens:secret-file-is-hidden-in-the-jail`, `jail:read-only-inside-writable`, and `jail:host-sockets-are-closed`. They come from a measurement with bubblewrap 0.13.1.
 
 - When the command does not exist or is not executable, and when the jail cannot be built, `bwrap` exits with 1.
 - With `--json-status-fd`, it then writes no `exit-code`, but it can still write `child-pid`.
@@ -66,3 +66,4 @@ These facts serve `jail:run-returns-the-status-of-the-command`, `jail:failed-sta
 - A command in the jail can rename a writable folder that holds a read-only bind. A new folder with the old name is then writable, and its files reach the host. Linux refuses the rename and the removal with `Device or resource busy` when the folder is itself a mount point, for example a bind of the folder onto itself. The refusal also holds in a user namespace that the command creates.
 - `mv` of a file across such a bind passes, because it copies the file. `git mv` and `git worktree move` across such a bind fail, because git does not copy.
 - `bwrap` refuses a bind onto a symbolic link with `Can't mount on symlink destination`, and then starts nothing. A bind of the target shows the target in the jail, also when no list opens it.
+- A command in the jail keeps the session keyring of the caller. With a new session keyring, it can still link the user keyring by its number and then read a key in it. With `--seccomp <fd>` and a filter that refuses `add_key`, `request_key`, and `keyctl`, each search, each read, and each link fails. A filter of the 64-bit form alone leaves the 32-bit form open. With both refused, another 32-bit program still runs. The filter also refuses the x32 form, on a kernel that has no x32 calls itself. `crun` stops when the answer to a refused call is `EPERM`, and goes on when it is `ENOSYS`. This comes from Linux 7.3.10 on x86_64.

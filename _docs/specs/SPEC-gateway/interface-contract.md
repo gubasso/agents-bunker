@@ -61,6 +61,7 @@ A pattern that ends in `/**` also matches the path without that end. A request t
 
 | Code  | Stream      | Exit code | Condition                                                                             | Rule                                       |
 | ----- | ----------- | --------- | ------------------------------------------------------------------------------------- | ------------------------------------------ |
+| `400` | HTTP status | none      | The request is not valid HTTP. The answer can be `403` too                            | `gateway:ambiguous-request-is-refused`     |
 | `403` | HTTP status | none      | The gateway refuses the request                                                       | `gateway:unmatched-request-is-refused`     |
 | `502` | HTTP status | none      | The service does not answer                                                           | `gateway:service-that-is-down-gives-502`   |
 | `502` | HTTP status | none      | A redirect leads to an address that is not `https`, or to a host that does not answer | `answers:redirect-is-followed-on-the-host` |

@@ -151,12 +151,12 @@ Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::force_push_has
 
 When the user runs `agents-bunker safeguard entry <agent>`, the program MUST print the file, the exact entry, and each step that the agent needs after it, and change nothing.
 
-The shipped files of Claude Code, Codex, and pi hold the entry. The one of OpenCode holds none on purpose, and the command then exits with 64 and says so. For Codex, a step and the user documentation say that no save exists until the user trusts the hook, and again after each change of the entry. `agents-bunker doctor agents` prints one check for each of the three agents, and its message names the agent and says if its file holds the entry.
+The shipped files of Claude Code, Codex, and pi hold the entry. The one of OpenCode holds none on purpose, and the command then exits with 64 and says so. For Codex, a step and the user documentation say that no save exists until the user trusts the hook, and again after each change of the entry. The check `safeguard-entry` of `agents-bunker doctor agents` says for each of the three agents that `doctor:only-enabled-parts-are-checked` covers if its file holds the entry. Where the file of Codex holds it, the check also names the step to trust the hook.
 
 #### Scenario: Set up one agent
 
-- GIVEN the user puts the printed entry of Claude Code into the named file
+- GIVEN the commands of Claude Code and Codex are on the host, and the user puts the printed entry of Claude Code into the named file
 - WHEN the user runs `agents-bunker doctor agents`, and then `agents-bunker safeguard entry opencode`
-- THEN the first notes the entry for Claude Code only, and the second exits with 64
+- THEN the first prints one check `safeguard-entry`, which says that Claude Code has the entry and Codex has none, and the second exits with 64
 
 Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::agent_file_holds_the_hook_entry)'`

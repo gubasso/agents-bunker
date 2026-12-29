@@ -123,13 +123,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::two_marks_prove_the
 
 ### `jail:layout-has-safe-defaults` — The default layout is safe
 
-The default layout MUST show each path of the [interface contract](./SPEC-jail/interface-contract.md#default-layout) with the access that it states, and give the jail an empty private `/tmp`, `/run`, runtime folder, and home folder. A path of that contract inside one of these folders is still there.
+The default layout MUST show each path of the [interface contract](./SPEC-jail/interface-contract.md#default-layout) with the access that it states, and give the jail an empty private `/tmp`, `/run`, runtime folder, and home folder. A path of that contract inside one of these folders is still there. The jail hides `$XDG_CONFIG_HOME/git/credentials`, and where that file is a link, also the place behind it.
 
 #### Scenario: Two sessions and a temporary file
 
-- GIVEN a session wrote `/tmp/a`
+- GIVEN a session wrote `/tmp/a`, and `~/.config/git/credentials` is a link to a file in a projects folder
 - WHEN a second session lists `/tmp`
-- THEN it does not see `a`, it cannot write to `/usr` or `/etc`, and `agents-bunker config list` and `git config user.name` give the values of the host
+- THEN it does not see `a`, it cannot write to `/usr` or `/etc`, it cannot read the file behind that link, and `agents-bunker config list` and `git config user.name` give the values of the host
 
 Verify: `cargo nextest run --test acceptance -E 'test(=jail::layout_has_safe_defaults)'`
 
@@ -183,7 +183,7 @@ Where a path that the configuration or a catalog file names is inside a writable
 
 The rule covers the commands of this session. Where another session shows the same writable folder without this protection, or a program of the host moves such a folder, a hidden file can show at its new place, and a new entry can take the old one. The same limit holds for each rule of another spec that hides a path or shows it read-only. The user documentation states this limit. It advises to end the open sessions after a change that closes a path, and to move no folder that holds a secret while a session runs.
 
-Where a configuration or catalog file, or a masked or hidden path, is reached through links, this rule covers each link on the way and the place at the end. The jail also hides that place for a masked or hidden path. Where a part of such a path inside the writable folder is a symbolic link, the start stops with exit code 78 and names the path, because a command can point the link to another place. The same holds for a path that is writable itself. The `skills` folder of an agent file does not count. Its link stays a link, and the jail opens nothing through it.
+Where a configuration or catalog file, or a masked or hidden path, is reached through links, this rule covers each link on the way and the place at the end. The jail also hides that place for a masked or hidden path. Where a part of such a path inside the writable folder is a symbolic link, the start stops with exit code 78 and names the path, because a command can point the link to another place. The same holds for a path that is writable itself.
 
 The patterns of `jail.write_projects` and the files of a project follow `SPEC-write-set.md` in place of this rule.
 
@@ -257,11 +257,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::masked_folder_keeps
 
 The jail MUST remove each variable that names a socket of ssh-agent, gpg-agent, D-Bus, X11, or Wayland, and show none of those socket files. Where the kernel can scope abstract sockets, which is from Linux 6.12, the jail also closes each abstract socket that a process outside made, such as one of an X server. The user documentation names three limits. An older kernel leaves that way open. A service that is reached only over such a socket does not work in a session. A `bwrap` with the setuid bit is not proven.
 
+No command in the jail can use the key store of the Linux kernel. The jail refuses the system calls `add_key`, `request_key`, and `keyctl` in each form that the processor has, such as the 32-bit form and the x32 form on x86_64. A refused call fails with `Function not implemented`, and the process goes on. A program in a form that the jail does not know does not run. The user documentation says that a tool that keeps its keys there does not work in a session, such as `keyctl` and Kerberos with a ticket cache of the type `KEYRING`. It also names each form of a processor on which no test of this refusal ran. Where the jail cannot set up this refusal, the session does not start, by `jail:failed-start-runs-nothing`.
+
 #### Scenario: A loaded ssh key
 
-- GIVEN `ssh-add -l` on the host lists a key
-- WHEN a command in the jail runs `ssh-add -l`
-- THEN it cannot reach an agent
+- GIVEN on an x86_64 host, `ssh-add -l` lists a key, and the session keyring of the caller holds another one
+- WHEN a command in the jail runs `ssh-add -l`, and then reads the other key by its number, once with the 64-bit form of `keyctl` and once with the 32-bit form
+- THEN the first cannot reach an agent, both reads fail with `Function not implemented`, and the process goes on
 
 Verify: `cargo nextest run --test acceptance -E 'test(=jail::host_sockets_are_closed)'`
 
@@ -297,7 +299,7 @@ Where the configuration, a tool file, or a service file in use sets a variable, 
 
 Where two of them set the same variable, the configuration of the user wins. If two catalog files set it to different values, the program rejects the configuration and names both.
 
-A variable of `projects."<folder>".env` reaches each session of that project, its linked worktrees included, and no session of another project.
+A variable of `projects."<folder>".env` reaches each session of that project, its linked worktrees included, and no session of another project. The project of a session is the `context.project` of `agents-bunker config list --json`, so a linked worktree of a repository with a separate git folder is a project of its own.
 
 #### Scenario: A project value
 
@@ -311,9 +313,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::configuration_sets_
 
 When a session starts, the jail MUST give the command each variable of the caller, except those of `jail:host-sockets-are-closed`, `agents:token-variable-is-handed-over`, and `jail.remove_env`.
 
-Where the caller and the configuration or a catalog file set the same variable, the caller loses.
-
-A secret that the shell of the user holds, and that the user did not list, reaches the agent. The user documentation says so.
+Where the caller and the configuration or a catalog file set the same variable, the caller loses. A secret that the shell of the user holds, and that the user did not list, reaches the agent. The user documentation says so.
 
 #### Scenario: A session manager passes a value
 

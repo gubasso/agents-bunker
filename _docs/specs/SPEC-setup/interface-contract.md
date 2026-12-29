@@ -30,20 +30,6 @@ The other commands of `setup` are `setup tools`, `setup token`, and `setup skill
 
 ## Machine output
 
-### `agents-bunker setup --json`
-
-- Stream: stdout
-- Format: one JSON object with `changes[]` and `open_steps[]`. Each subcommand of `setup` prints the same object, except `setup tools`, which has its own
-- Rule: `setup:setup-shows-its-changes-first`
-
-| Field              | Type    | Always present | Meaning                                 |
-| ------------------ | ------- | -------------- | --------------------------------------- |
-| `changes[].action` | string  | yes            | `create`, `change`, or `remove`         |
-| `changes[].kind`   | string  | yes            | `folder`, `file`, `service`, or `token` |
-| `changes[].target` | string  | yes            | The path, or the name of the service    |
-| `changes[].done`   | boolean | yes            | `false` with `--check`                  |
-| `open_steps[]`     | string  | yes            | Each step that the user must still do   |
-
 ### `agents-bunker setup --print --json`
 
 - Stream: stdout

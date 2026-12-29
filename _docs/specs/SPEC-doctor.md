@@ -188,7 +188,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=doctor::config_shows_the_
 
 If the configuration holds errors, then `agents-bunker doctor config` MUST print each error with its file and line, and exit with 78.
 
-It also prints the values that it can still read, and says that no command uses them. From a file that does not parse, it reads no value, and prints the defaults of the program. While the configuration holds an error, `agents-bunker doctor` runs only the checks that the [interface contract](./SPEC-doctor/interface-contract.md#checks) lists for this case, and names each check that it left out.
+An error that concerns several keys counts when the program can read each of them. The command also prints the values that it can still read, and says that no command uses them. From a file that does not parse, it reads no value, and prints the defaults of the program. While the configuration holds an error, `agents-bunker doctor` runs only the checks that the [interface contract](./SPEC-doctor/interface-contract.md#checks) lists for this case, and names each check that it left out.
 
 #### Scenario: Three errors
 

@@ -75,6 +75,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=config::project_files_cha
 
 While a command runs in the jail, the jail MUST show each configuration and catalog file read-only, and the file behind each link of them too.
 
+Where the configuration folder or a catalog folder in it does not exist, and a command can create it on the host, the start stops with exit code 78 and names the folder. Otherwise a catalog file of an agent decides what the next session sees.
+
 #### Scenario: An agent opens a permission
 
 - GIVEN `config.toml` is a link to a file in a repository that the session can write
@@ -92,6 +94,12 @@ While a command runs in the jail, the jail MUST show each configuration and cata
 - GIVEN `config.toml` is a link to `conf/config.toml` in a repository that the session can write, and that file is a link too
 - WHEN the user runs `agents-bunker run -- true`
 - THEN the exit code is 78, and stderr names `conf/config.toml`
+
+#### Scenario: A missing configuration folder
+
+- GIVEN `AGENTS_BUNKER_CONFIG_FILE` names a file in another folder, `~/.config/agents-bunker` does not exist, and `jail.writable` holds `~/.config`
+- WHEN the user runs `agents-bunker run -- true`
+- THEN the exit code is 78, and stderr names `~/.config/agents-bunker`
 
 Verify: `cargo nextest run --test acceptance -E 'test(=config::configuration_is_read_only_in_the_jail)'`
 
@@ -193,7 +201,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=config::list_shows_values
 
 Where a command reads the configuration for a context, the program MUST use the project of the current folder, unless `--project` names another one or `--general` selects none.
 
-A value of `--project` that starts with `/`, `~`, or `.` is a folder. Each other value is the name of a repository, and the project tables of that name apply in every service. For a folder, those tables apply only in the service that has the address of its `origin`. A folder that does not exist, and `--project` together with `--general`, are usage errors. A folder whose repository git refuses to read is one too, such as one with a `.git` file that leads to nothing.
+A value of `--project` that starts with `/`, `~`, or `.` is a folder. Each other value is the name of a repository, and the project tables of that name apply in every service. For a folder, those tables apply only in the service that has the address of its `origin`. A folder that does not exist, and `--project` together with `--general`, are usage errors.
 
 #### Scenario: The same key in two contexts
 

@@ -147,7 +147,7 @@ The other commands use [the exit codes of the program](../SPEC-program/interface
 
 ## Facts about the hooks of the agents
 
-These facts serve `safeguard:agent-file-holds-the-hook-entry` and `safeguard:broken-hook-lets-git-go-on`. They come from measurements of 2026-12-29 with Claude Code 2.1.358, Codex 0.167.0, and pi 1.11.0.
+These facts serve `safeguard:agent-file-holds-the-hook-entry` and `safeguard:broken-hook-lets-git-go-on`. They come from measurements of 2026-12-29 with Claude Code 2.1.358, Codex 0.167.0, and pi 1.11.0. The measurement of Codex used `~/.codex/hooks.json`. The same file in another folder that `CODEX_HOME` names comes from the documentation of Codex.
 
 - In each agent, exit code 2 with a reason on stderr stops the command, and the model reads the reason. In Codex, exit code 2 with an empty stderr does not stop it, so each refusal prints its reason.
 - In each agent, another exit code, a missing program, and a hook that reaches its timeout let the command run. The model sees no stderr of such a hook. So the entry sets a timeout of 120 seconds, which is longer than the limit of a save.

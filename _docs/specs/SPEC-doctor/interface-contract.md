@@ -81,4 +81,4 @@ While the configuration holds an error, only these checks run: `config-valid`, `
 | `problems[].message` | string          | yes            | What is wrong, with no secret, and with a wrong value only where `config:unknown-key-is-an-error` allows it                                                                                                  |
 | `problems[].next`    | string          | yes            | The next step                                                                                                                                                                                                |
 
-`problems[]` holds each error that fails the check `config-valid`, and is empty when the check passes. While a key or a type is wrong, it can leave out the errors that concern several keys. The results of `permissions-opened` and `shipped-file-changed` are in `checks[]` only.
+`problems[]` holds each error that fails the check `config-valid`, and is empty when the check passes. An error that concerns several keys is in it when the program can read each of them. The results of `permissions-opened` and `shipped-file-changed` are in `checks[]` only.
