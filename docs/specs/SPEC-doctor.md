@@ -12,13 +12,14 @@
   - [`doctor:only-enabled-parts-are-checked` — Only the enabled parts are checked](#doctoronly-enabled-parts-are-checked--only-the-enabled-parts-are-checked)
   - [`doctor:host-can-start-the-jail` — The host can start the jail](#doctorhost-can-start-the-jail--the-host-can-start-the-jail)
   - [`doctor:write-patterns-are-counted` — Each pattern shows its count](#doctorwrite-patterns-are-counted--each-pattern-shows-its-count)
-  - [`doctor:jail-shows-no-secret` — The jail shows no secret and no host socket](#doctorjail-shows-no-secret--the-jail-shows-no-secret-and-no-host-socket)
+  - [`doctor:jail-shows-no-secret` — The jail shows no known secret and no known host socket](#doctorjail-shows-no-secret--the-jail-shows-no-known-secret-and-no-known-host-socket)
   - [`doctor:desktop-refuses-the-jail` — The desktop refuses the jail](#doctordesktop-refuses-the-jail--the-desktop-refuses-the-jail)
   - [`doctor:permissions-behave-as-configured` — Each permission behaves as configured](#doctorpermissions-behave-as-configured--each-permission-behaves-as-configured)
   - [`doctor:config-shows-the-context` — Doctor config shows what is in use](#doctorconfig-shows-the-context--doctor-config-shows-what-is-in-use)
   - [`doctor:config-check-survives-a-broken-file` — The configuration check survives a broken file](#doctorconfig-check-survives-a-broken-file--the-configuration-check-survives-a-broken-file)
   - [`doctor:secret-names-in-projects-warn` — A secret file in a project warns](#doctorsecret-names-in-projects-warn--a-secret-file-in-a-project-warns)
   - [`doctor:protocols-file-is-checked` — A missing protocols file is reported](#doctorprotocols-file-is-checked--a-missing-protocols-file-is-reported)
+  - [`doctor:trusted-nix-user-warns` — A trusted user of Nix is reported](#doctortrusted-nix-user-warns--a-trusted-user-of-nix-is-reported)
 
 <!--TOC-->
 
@@ -132,11 +133,13 @@ The number of a line leaves out what a later line takes back. For a `!` line, th
 
 Verify: `cargo nextest run --test acceptance -E 'test(=doctor::write_patterns_are_counted)'`
 
-### `doctor:jail-shows-no-secret` — The jail shows no secret and no host socket
+### `doctor:jail-shows-no-secret` — The jail shows no known secret and no known host socket
 
 While it checks the jail, the program MUST fail when a path or a socket of the catalog file `checks/credentials` exists, except a login that `agents:needed-login-is-an-accepted-risk` names and a file that `session_files` puts there.
 
 The user can add to it with `doctor.credential_paths` and `doctor.socket_paths`. The user documentation says that the list holds only default paths of common tools, and that a folder of the user, such as one with the secrets of projects, goes into `doctor.credential_paths`.
+
+A socket counts only where its rights let the user connect to it, and the check opens no connection. The message names the way out, which is a `!` line of `jail.show` for the folder of the socket, or for the socket itself where the folder must stay visible. A socket that its program makes again then shows until the next start.
 
 #### Scenario: A list that opens too much
 
@@ -149,6 +152,12 @@ The user can add to it with `doctor.credential_paths` and `doctor.socket_paths`.
 - GIVEN `jail.show` holds `~/.aws/` with a login in it and `~/.config/foo-secrets/`, and `doctor.credential_paths` holds the second one
 - WHEN an agent runs `agents-bunker doctor jail` in the jail
 - THEN the check `no-credentials` fails and names both
+
+#### Scenario: Two sockets in a system folder
+
+- GIVEN `doctor.socket_paths` holds two sockets in two folders below `/var/tmp`, and the rights let the user connect only to the first one
+- WHEN an agent runs `agents-bunker doctor jail` in the jail
+- THEN the check `no-host-sockets` fails, names only the first one, and names the `!` line for its folder
 
 Verify: `cargo nextest run --test acceptance -E 'test(=doctor::jail_shows_no_secret)'`
 
@@ -251,3 +260,17 @@ If `/etc/protocols` is missing on the host, then the program MUST warn, say that
 - THEN the check `protocols-file` warns, its text holds the word `Nix`, and it names a copy to `/etc/protocols` as the correction
 
 Verify: `cargo nextest run --test acceptance -E 'test(=doctor::protocols_file_is_checked)'`
+
+### `doctor:trusted-nix-user-warns` — A trusted user of Nix is reported
+
+If the Nix daemon of the host says that it trusts the user, then the program MUST warn, say that each session is as good as root there, and name the way out, which is to take the user out of `trusted-users`, also a group of the user there.
+
+In each other case, such as no `nix`, an error, no answer in 5 seconds, or no clear answer, the check passes. The user documentation says that a pass is no proof, and names the sentence of the Nix manual on `trusted-users`.
+
+#### Scenario: A clear yes and no Nix
+
+- GIVEN the command `nix` answers that the daemon trusts the user
+- WHEN the user runs `agents-bunker doctor host`, and then again with no `nix` on the host
+- THEN the check `nix-trusted-user` warns and names `trusted-users`, and then it passes
+
+Verify: `cargo nextest run --test acceptance -E 'test(=doctor::trusted_nix_user_warns)'`

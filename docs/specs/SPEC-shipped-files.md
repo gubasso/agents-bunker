@@ -80,9 +80,9 @@ The program MUST ship an agent file for each of Claude Code, Codex, pi, and Open
 
 #### Scenario: A first session of each agent
 
-- GIVEN the agent has a login, which is the one of the host for Claude Code and one made in an earlier session for each other agent. Claude Code on the host also has a plugin with a skill, and files in `~/.claude/plugins/data` and `~/.claude/plugins/marketplaces/foo/.git`
-- WHEN the user starts it with `agents-bunker run`
-- THEN the agent answers a prompt, edits a file of the project, and its state is still there in the next session. Claude Code can use the skill, and no command can read the files in these two folders
+- GIVEN the agent has a login, which is the one of the host for Claude Code and one made in an earlier session for each other agent. `~/.claude` and `~/.claude-work` on the host each hold a plugin with a skill, and files in `plugins/data` and `plugins/marketplaces/foo/.git`
+- WHEN the user starts it with `agents-bunker run`, and starts Claude Code once more with `CLAUDE_CONFIG_DIR` set to `~/.claude-work`
+- THEN the agent answers a prompt, edits a file of the project, and its state is still there in the next session. Claude Code can use the skill both times, and no command can read the files in `data` or `.git`
 
 Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::four_agents_are_shipped)'`
 
@@ -141,7 +141,7 @@ A shipped tool file opens only caches and data for writing, and never the settin
 #### Scenario: A cache with programs, and a login that comes later
 
 - GIVEN `tools` holds `uv`, `cargo`, and `prek`
-- WHEN a session writes into the folder that `UV_CACHE_DIR`, `UV_TOOL_DIR`, `CARGO_HOME`, and `PREK_HOME` name, and then into `~/.cache/uv`, `~/.local/share/uv`, `~/.cargo`, and `~/.cache/prek`. For each shipped tool file, the host then creates the login file of the tool at its default place, and a command searches for its content
+- WHEN a session writes into the folder that `UV_CACHE_DIR`, `UV_TOOL_DIR`, `CARGO_HOME`, and `PREK_HOME` name, and then into `~/.cache/uv`, `~/.local/share/uv`, `~/.cargo`, and `~/.cache/prek`. For each shipped tool file whose tool keeps a login in a file of the home folder, the host then creates that file at its default place, and a command searches for its content
 - THEN what it wrote to the first four is there in the next session, nothing changed in the last four on the host, and no search finds a login
 
 Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::starting_set_of_tools)'`

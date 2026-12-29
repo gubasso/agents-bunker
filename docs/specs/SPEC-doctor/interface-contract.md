@@ -19,6 +19,7 @@ A check id is stable. The side says where the check runs.
 | `host`    | `system-supported`     | host | hard | `program:linux-with-systemd-only`              |
 | `host`    | `setup-complete`       | host | hard | `setup:setup-makes-a-host-ready`               |
 | `host`    | `protocols-file`       | host | soft | `doctor:protocols-file-is-checked`             |
+| `host`    | `nix-trusted-user`     | host | soft | `doctor:trusted-nix-user-warns`                |
 | `config`  | `config-valid`         | both | hard | `doctor:config-check-survives-a-broken-file`   |
 | `config`  | `permissions-opened`   | both | note | `doctor:config-shows-the-context`              |
 | `config`  | `project-tables`       | host | soft | `doctor:config-shows-the-context`              |
@@ -54,6 +55,8 @@ A check id is stable. The side says where the check runs.
 `layout-holds` fails where a writable path of the layout is missing or read-only, where a folder of `jail.projects` is missing, where a read-only path or a folder of `jail.projects` outside the write set is writable, or where a variable that `jail:host-sockets-are-closed` removes is set. It writes nothing.
 
 While the configuration holds an error, only these checks run: `config-valid`, `system-supported`, `protocols-file`, `terminal-injection`, `desktop-closed`, and `skills-current`. Each one still runs only on its side and in its category, and `config-valid` runs with each category. `skills-current` then covers only the agents whose command is on the host.
+
+`nix-trusted-user` runs `nix --extra-experimental-features nix-command store info --store daemon --json` and warns only where the field `trusted` says yes. Without `--store daemon`, Nix also says yes for a store that it opens with no daemon. Nix leaves the field out where it does not know the answer. Before Nix 2.19, the command has another name, so the check passes. This comes from the public manual and source of Nix and is not measured, and neither is the form of a yes, `true` or `1`. The manual says: "Adding a user to `trusted-users` is essentially equivalent to giving that user root access to the system."
 
 ## Machine output
 

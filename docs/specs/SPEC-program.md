@@ -42,6 +42,8 @@ The jail MUST refuse each request of a command that asks the kernel to put input
 
 Where that setting is `0`, the command keeps the terminal in which the session started. When the size of its window changes, the command learns the new size, and the interrupt key of the user reaches it. A command that leaves the terminal in its normal mode can end on that key with no time to save, because the 5 seconds of `jail:stop-signal-reaches-the-command` do not cover this key. On a text console, the refusal holds from Linux 6.7. The user documentation states both limits, and what a session loses where the setting is `1`.
 
+This rule does not cover a terminal that takes commands from the output of a program. The user documentation says that a session can start a program on the host through such a terminal. It names kitty, and as the way out `allow_remote_control` set to `no` or `socket-only`, and `allow_cloning` set to `ask` or `no`. With `allow-passthrough` of tmux set to `on` or `all`, the output of a session also reaches a kitty around it, and the way out is `off`. GNU screen with support for several users possibly takes such commands too, and the way out is its access list for the pseudo-user `:window:`. All of this comes from the public documentation and is not measured.
+
 #### Scenario: A command types for the user
 
 - GIVEN a session runs in a terminal of the host, and `dev.tty.legacy_tiocsti` is `1`
@@ -154,7 +156,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=program::linux_with_syste
 
 Where a stricter protection makes the program harder to use, the project MUST take the simpler form and list the accepted risk in its user documentation.
 
-The list holds at least the shared network, the shared process table, and the login files that an agent needs in the jail.
+The list holds at least the shared network, also with a terminal or a debugger that takes commands over TCP, the shared process table, and the login files that an agent needs in the jail.
 
 The list also holds one risk of each session: the host can later start or trust a file that a session wrote. Examples are a build script of the project and a file that a setting of git names, such as an included one. A start file of the shell is an example too, where a session can write its real place, in a writable home folder or behind a link. A program that a session put into a folder of the `PATH` can also start outside the jail, by `agents-bunker` or by the user. This includes the command that reads a secret. Where a link in the git folder of the user leads to a folder, a session can change a file behind a further link in that folder. In a writable home folder, a command can possibly also replace `~/.config` with the git settings in it, where `AGENTS_BUNKER_CONFIG_FILE` names a file in another place and the configuration folder holds no file. The documentation advises to look at the changes of a session before the host uses them, to keep each folder that a session can write, and each relative folder, such as `.`, out of the `PATH`, and to give the `command` of a secret source with its full path. It also says to keep the git settings, and each file that they name, outside the folders that a session can write, or to close such a file with a `!` line of `jail.write`, and not to make the home folder writable. The program reads no git setting for this.
 

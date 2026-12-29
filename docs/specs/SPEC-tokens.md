@@ -61,13 +61,13 @@ Where the folder of a secret file does not exist yet, inside a folder that the u
 
 Where the file, or the place behind its link, stands directly in a folder of the host that the session can write, or in a git repository that it can write, the start stops with exit code 78. A session in such a repository could otherwise record the absent file as deleted. The stop also holds when the file does not exist yet, except for a login file of git.
 
-The message names the file, and the folder or the repository, and says to move the file out of the repository where it stands in one, and out of the folder in each other case. For the login of an agent, it names one other way out, which is an agent file that shows the login with its reason. It does not advise to log in first. Where a line that opens paths names the file itself, the start stops with exit code 78 too, and the message says to take that line out of its list.
+The message names the file, and the folder or the repository, and says to move the file out of the repository where it stands in one, and out of the folder in each other case. For the login of an agent, it names one other way out, which is an agent file that shows the login with its reason. It does not advise to log in first. Where a line that opens paths names the file itself with no wildcard, the start stops with exit code 78 too, and the message says to take that line out of its list. A line with a wildcard that matches the file does not by itself stop the start, and the file stays hidden.
 
 In a read-only folder, an entry that the host adds or replaces during the session does not have to appear in its new state.
 
 Where a link at the git folder, or at a folder above it, leads to a place that the session sees, no private folder stands for it. The link stays a link by `jail:links-stay-links`, and no file is absent there. The whole folder is read-only at its real place, by `jail:read-only-inside-writable`. The user documentation says that a `git checkout` or a `git pull` that changes a file there fails and can stop half way. It names the way out: a linked worktree of that repository has its own copy of these files, so a session edits and commits them there, and the user merges the change outside a session, after a look at the changes of the session. Where that folder is the root of its repository, its `.git` is read-only too, so a session can commit in no worktree of it, and the user changes these files outside a session.
 
-Where `credentials` of git is a link into a folder that the session sees, the start stops with exit code 78, also when the link leads to nothing. The same holds where the git folder is behind such a link and holds `credentials`, and where the user opens a folder with the git folder in it, such as `~/.config`, and `credentials` is a real file there. For `~/.git-credentials`, the same holds where it is such a link, and where the user opens the home folder itself and it is a real file there. The message names the file and the folder where the session would see it, and says `move it out of this folder`. Where a line that opens paths names the file itself, the message names that line too. A link to a place that the session does not see is allowed. A `!` line of `jail.show` for the file does not change this, because a hidden file shows again when the host replaces it.
+Where `credentials` of git is a link into a folder that the session sees, the start stops with exit code 78, also when the link leads to nothing. The same holds where the git folder is behind such a link and holds `credentials`, and where the user opens a folder with the git folder in it, such as `~/.config`, and `credentials` is a real file there. For `~/.git-credentials`, the same holds where it is such a link, and where the user opens the home folder itself and it is a real file there. The message names the file and the folder where the session would see it, and says `move it out of this folder`. Where a line that opens paths names the file itself with no wildcard, the message names that line too. A link to a place that the session does not see is allowed. A `!` line of `jail.show` for the file does not change this, because a hidden file shows again when the host replaces it.
 
 A missing login file of git never stops the start. A `credentials` or `~/.git-credentials` that is a link to nothing is not missing. A missing `~/.gitconfig` or git folder can still stop the start, by `jail:read-only-inside-writable`. Where the session can write the repository in which the git folder is a real folder, git names each file of that folder that the jail does not show as deleted. The user documentation says that `git status` shows this, that a session can commit it, and that a line of `jail.show` for such a file shows it.
 
@@ -77,7 +77,7 @@ git creates only `~/.git-credentials` itself. The other file comes when the user
 
 #### Scenario: A secret in an open folder
 
-- GIVEN `jail.show` holds `~/secrets/`, and a service names the file `~/secrets/jira`
+- GIVEN `jail.show` holds `~/secrets/` and `~/secrets/*`, and a service names the file `~/secrets/jira`
 - WHEN a command in the jail reads that file, and reads it again after a program of the host replaced it
 - THEN both reads fail
 
@@ -113,7 +113,7 @@ git creates only `~/.git-credentials` itself. The other file comes when the user
 
 #### Scenario: A git folder in a repository that the session writes
 
-- GIVEN `~/.config/` is a git repository under `jail.write`, and `~/.config/git` is a real folder with `config` and `work.inc`, both committed, and with no `credentials`
+- GIVEN `~/.config/` is a git repository under `jail.write`, and `~/.config/git` is a real folder with `work.inc` and `config`, which is a link to a file in a place that no session can write, both committed, and with no `credentials`
 - WHEN the user runs `agents-bunker run -- git -C ~/.config status --short`, and then again with `~/.config/git/work.inc` under `jail.show`
 - THEN each exit code is 0, the first output names `git/work.inc` as deleted, and the second one does not name it
 

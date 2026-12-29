@@ -117,15 +117,15 @@ Verify: reviewer confirms that a run of the skill finds a planted problem in the
 
 When the user sets up the program, the skill `agents-bunker-setup` MUST ask where the private values of the user are, and propose a `!` line of `jail.show` for their paths and `jail.remove_env` for their variables.
 
-The place, the form, and the tool that loads them are the choice of the user. For a value that the agent can see, the skill proposes `projects."<folder>".env`.
+The place, the form, and the tool that loads them are the choice of the user. For a value that the agent can see, the skill proposes `projects."<folder>".env`. The skill also looks in the projects folders for the folders `annex/creds`, in which git-annex keeps logins, and `annex/ssh`, which holds its open SSH connections, and reads no file in them. For `annex/ssh`, it first proposes `annex.sshcaching` set to `false` on the host. The other way, and the only one that it proposes for `annex/creds`, is the line `!**/.git/annex/ssh/` or `!**/.git/annex/creds/`, or the path of a folder that this line does not cover. The skill changes nothing before a yes.
 
 #### Scenario: A shell that loads a key
 
-- GIVEN the shell of the user loads `API_KEY` from a file in `~/private`
+- GIVEN the shell of the user loads `API_KEY` from a file in `~/private`, and `~/Projects/photos/.git/annex/creds` exists
 - WHEN the user runs the skill and names that file
-- THEN the skill proposes `!~/private/` for `jail.show` and `API_KEY` for `jail.remove_env`
+- THEN the skill proposes `!~/private/` and `!**/.git/annex/creds/` for `jail.show`, and `API_KEY` for `jail.remove_env`
 
-Verify: reviewer confirms that the skill assumes no folder and no tool, and says that a secret that the shell holds, and that the user did not list, reaches the agent
+Verify: reviewer confirms that the skill assumes no folder and no tool except `annex/creds` and `annex/ssh` of git-annex, reads no file in them, and says that a secret that the shell holds, and that the user did not list, reaches the agent
 
 ### `skills:setup-skill-names-the-host-conditions` — The setup skill names what a service needs from the host
 
@@ -133,13 +133,15 @@ When the user sets up a service with a condition on the host or on its server, t
 
 There are three conditions. A locked SSH key needs an ssh-agent at a fixed path, and that path in `SSH_AUTH_SOCK` of the systemd user manager before the gateway starts. A git server over SSH needs `AcceptEnv GIT_PROTOCOL` in its server configuration for the current git protocol. An upload to a storage service needs free disk space on the host for the whole file. The user documentation lists the same three. For an encrypted storage service, the skill also has a step for the backup of the encryption keys. It says that the stored files are lost without them.
 
+At the first setup, the skill also asks the user which terminal they use. For kitty, tmux, and GNU screen, it asks for the values that `program:terminal-takes-no-input-from-the-jail` names and says which one is the way out. It changes none of them itself.
+
 #### Scenario: A locked key
 
 - GIVEN the user sets up a git server with a key that has a passphrase
 - WHEN an agent follows the skill
 - THEN the user learns that the gateway needs the ssh-agent at a fixed path, and gets the steps for it
 
-Verify: reviewer confirms that the skill and the user documentation hold the three conditions, each with its steps, and the skill holds the step for the backup of the keys
+Verify: reviewer confirms that the skill and the user documentation hold the three conditions, each with its steps, and the skill holds the step for the backup of the keys and the question on the terminal
 
 ### `skills:setup-skill-offers-a-git-practice` — The setup skill offers a git practice
 
@@ -201,15 +203,15 @@ Verify: reviewer confirms that a run with a planted host name and path shows a t
 
 ## Unenforced
 
-| Rule                                              | Reviewer confirms                                                                                                                                                         |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `skills:setup-skill-covers-the-whole-life`        | The skill holds each task, and each task ends with a command that proves its result                                                                                       |
-| `skills:setup-skill-fits-each-kind-of-user`       | A run of the skill on a host with plain files and one with generated files changes the right file on each                                                                 |
-| `skills:setup-skill-researches-an-unknown-tool`   | A run of the skill for an unknown tool names its sources and waits for the yes                                                                                            |
-| `skills:setup-skill-checks-the-agents`            | A run of the skill finds a planted problem in the configuration of each shipped agent                                                                                     |
-| `skills:setup-skill-proposes-the-personal-values` | The skill assumes no folder and no tool, and says that a secret that the shell holds, and that the user did not list, reaches the agent                                   |
-| `skills:setup-skill-names-the-host-conditions`    | The skill and the user documentation hold the three conditions, each with its steps, and the skill holds the step for the backup of the keys                              |
-| `skills:setup-skill-offers-a-git-practice`        | A run of the skill adds the practice to each of the three agents after a yes, proves the hook in each one, keeps the rules of the user, and removes exactly what it added |
-| `skills:use-skill-explains-a-refusal`             | A session with the skill stops at a refused push and a missing path, and reports both                                                                                     |
-| `skills:skill-in-the-jail-only-proposes`          | Both skills state this rule in their first section                                                                                                                        |
-| `skills:issue-report-needs-a-yes`                 | A run with a planted host name and path shows a text that holds neither                                                                                                   |
+| Rule                                              | Reviewer confirms                                                                                                                                                                                                |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `skills:setup-skill-covers-the-whole-life`        | The skill holds each task, and each task ends with a command that proves its result                                                                                                                              |
+| `skills:setup-skill-fits-each-kind-of-user`       | A run of the skill on a host with plain files and one with generated files changes the right file on each                                                                                                        |
+| `skills:setup-skill-researches-an-unknown-tool`   | A run of the skill for an unknown tool names its sources and waits for the yes                                                                                                                                   |
+| `skills:setup-skill-checks-the-agents`            | A run of the skill finds a planted problem in the configuration of each shipped agent                                                                                                                            |
+| `skills:setup-skill-proposes-the-personal-values` | The skill assumes no folder and no tool except `annex/creds` and `annex/ssh` of git-annex, reads no file in them, and says that a secret that the shell holds, and that the user did not list, reaches the agent |
+| `skills:setup-skill-names-the-host-conditions`    | The skill and the user documentation hold the three conditions, each with its steps, and the skill holds the step for the backup of the keys and the question on the terminal                                    |
+| `skills:setup-skill-offers-a-git-practice`        | A run of the skill adds the practice to each of the three agents after a yes, proves the hook in each one, keeps the rules of the user, and removes exactly what it added                                        |
+| `skills:use-skill-explains-a-refusal`             | A session with the skill stops at a refused push and a missing path, and reports both                                                                                                                            |
+| `skills:skill-in-the-jail-only-proposes`          | Both skills state this rule in their first section                                                                                                                                                               |
+| `skills:issue-report-needs-a-yes`                 | A run with a planted host name and path shows a text that holds neither                                                                                                                                          |
