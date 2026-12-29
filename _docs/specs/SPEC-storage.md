@@ -123,10 +123,18 @@ Verify: `cargo nextest run --test acceptance -E 'test(=storage::permissions_cove
 
 When the gateway answers a write with success, the gateway MUST have the whole file in the storage service.
 
+No readable copy of a stored file stays on the disk of the host. This covers an upload that passes, a download, and a file that waits.
+
 #### Scenario: The storage fails during an upload
 
 - GIVEN the storage service stops in the middle of an upload
 - WHEN the client waits for the answer
 - THEN the answer is an error, and no copy of the file is left on the host
+
+#### Scenario: A copy in both directions
+
+- GIVEN a file with a known text is in no folder of the host
+- WHEN a client sends the file from its memory to the storage, and then gets it back
+- THEN both requests pass, and no file on the disk of the host holds the text
 
 Verify: `cargo nextest run --test acceptance -E 'test(=storage::write_is_stored_before_the_answer)'`

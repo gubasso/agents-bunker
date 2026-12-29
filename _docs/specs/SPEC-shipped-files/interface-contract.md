@@ -57,6 +57,15 @@ An action with "yes" in the column "Listed only" never passes on a project that 
 
 The actions of the storage file are in [the storage contract](../SPEC-storage/interface-contract.md#configuration-keys), because a storage service has no projects.
 
+### Addresses of Firecrawl
+
+These entries serve `shipped-files:forges-and-services-are-shipped`. The file `firecrawl` has rules for these addresses only, so `gateway:unmatched-request-is-refused` refuses each other one.
+
+| Address       | Methods | Action   |
+| ------------- | ------- | -------- |
+| `/v2/scrape`  | `POST`  | `scrape` |
+| `/v2/team/**` | `GET`   | `usage`  |
+
 ### Addresses of Jira
 
 These entries serve `shipped-files:forges-and-services-are-shipped`. The file `jira` has rules for these addresses only, so `gateway:unmatched-request-is-refused` refuses each other one, a read included.
@@ -106,11 +115,28 @@ These files serve `shipped-files:starting-set-of-tools`.
 
 The file `git-annex` sets two git settings of the session. `annex.security.allowed-ip-addresses` is `127.0.0.1`, because git-annex refuses a local server without it. `annex.cachecreds` is `false`, so git-annex stores no login in the clone. The user documentation says that git-annex in the shell of the user refuses the local address until the user sets the first one there.
 
+The files `uv`, `cargo`, `prek`, and `nix` give the sessions folders of their own below `$XDG_CACHE_HOME/agents-bunker/`, which stay for the next session. The folders of the host are read-only where a session needs them.
+
+| File    | Variables of the sessions     | Read-only from the host                                 |
+| ------- | ----------------------------- | ------------------------------------------------------- |
+| `uv`    | `UV_CACHE_DIR`, `UV_TOOL_DIR` | `~/.local/share/uv/python`, the interpreters            |
+| `cargo` | `CARGO_HOME`                  | `~/.cargo/bin`, `~/.cargo/config.toml`, and `~/.rustup` |
+| `prek`  | `PREK_HOME`                   | none                                                    |
+| `nix`   | `NIX_CACHE_HOME`              | `$XDG_CONFIG_HOME/nix/nix.conf`                         |
+
+A session uses the interpreters of uv from the host and installs none, because the environment of a project keeps the place of its interpreter. The file sets `UV_PYTHON_DOWNLOADS` to `never`, so uv says at once that one is missing. The user documentation names the step on the host, `uv python install <version>`, one time for all projects. The file never shows the whole folder `~/.local/share/uv`, because uv keeps its logins there as plain text. The cache of Nix holds results of earlier evaluations, and a changed one can possibly lead the host to another build. cargo reads `~/.cargo/config.toml` for each project below the home folder. The user documentation names the cost, which is a second download and more disk space, because each of these tools uses one cache only.
+
+The sessions of all projects share these caches. So a package that one session changed there can reach the environment of another project, which the user then starts on the host. The user documentation states this risk and its way out, which is that the user lets the host build its own environment.
+
+The file `nix` shows only `nix.conf`, and no other file of that folder. A token under `access-tokens` in it is visible in the jail. The user documentation says to keep tokens in a file of their own, which `nix.conf` names with `!include`, because Nix goes on where that file is missing. It also names `doctor.credential_paths` for that file. The jail shows `/etc`, so a session can also read `/etc/nix/netrc` and a file with a token that `/etc/nix/nix.conf` names, where the user can read them. The user documentation says to list such a file under `jail.hidden`, or to give it a mode that the user cannot read. A token that a user wrote into `~/.cargo/config.toml` is visible too. `cargo login` on the host keeps it in a file that the jail does not show, and in a session it writes to `CARGO_HOME`, which each session reads.
+
+On the host, uv can put a hard link to its cache into the environment of a project, where the file system cannot clone a file. A session that changes such a file then changes the cache of the host too. The user documentation names this limit, and `UV_LINK_MODE=copy` in the shell of the user as the way out.
+
 With the file `direnv`, the sessions have a cache of their own for the layouts of direnv. It stays for the next session, and it is apart from the cache of the host. The file does this with its own fields, and the direnv of the user stays as it is.
 
 ## The credential list
 
-The file `checks/credentials` serves `doctor:jail-shows-no-secret`. It lists the keys of SSH and GPG, the password stores, the key and the decrypted files of common secret managers, such as sops, the logins of the cloud tools, of the container registries, of the package registries, such as cargo, and of rclone, the login files `~/.git-credentials`, `$XDG_CONFIG_HOME/git/credentials`, and `~/.netrc`, the token folder of agents-bunker, the state of Syncthing in `$XDG_STATE_HOME/syncthing`, the logins of each shipped agent and tool, the client logins of each shipped service, and the sockets of the desktop, the key agents, the password stores, the container engines, the systemd user manager, the session bus, and each program that starts commands for a client, such as a terminal or a browser tool. Each entry is a default path, and the program searches for no other path.
+The file `checks/credentials` serves `doctor:jail-shows-no-secret`. It lists the keys of SSH and GPG, the password stores, the key and the decrypted files of common secret managers, such as sops, the logins of the cloud tools, of the container registries, of the package registries, such as cargo and uv, and of rclone, the login files `~/.git-credentials`, `$XDG_CONFIG_HOME/git/credentials`, and `~/.netrc`, the token folder of agents-bunker, the state of Syncthing in `$XDG_STATE_HOME/syncthing`, the logins of each shipped agent and tool, the client logins of each shipped service, and the sockets of the desktop, the key agents, the password stores, the container engines, the systemd user manager, the session bus, and each program that starts commands for a client, such as a terminal or a browser tool. Each entry is a default path, and the program searches for no other path.
 
 ## Agent files
 
@@ -128,6 +154,18 @@ The file `claude` masks the state folder of Claude Code, also where `CLAUDE_CONF
 - A key under `env` in `settings.json` is visible in the jail.
 - A session does not keep a new theme or a new setting, and does not have the MCP servers of the user.
 - When the host replaces one of these files, the next session shows the new one.
+
+## Facts about uv, cargo, and Nix
+
+These facts serve `shipped-files:starting-set-of-tools`. The first two come from measurements with uv 0.14.0 on Linux 7.3.10, and the others come from the public documentation.
+
+- With the cache and the project on one mount, uv clones a file into an environment on btrfs. On tmpfs, it makes a hard link, and a change in the environment reaches the cache.
+- With the cache and the project on two bind mounts, as in the jail, each file of an environment is a copy or a clone. Only the link mode `symlink` leads into the cache, and it is never the default.
+- uv writes its logins to `~/.local/share/uv/credentials/credentials.toml`.
+- An environment of uv keeps the place of its interpreter, also after a change of `UV_PYTHON_INSTALL_DIR`.
+- `access-tokens` in `nix.conf` holds tokens as plain text. A missing file is an error for `include` in `nix.conf`, and no error for `!include`. `netrc-file` holds logins too, and its default is `/etc/nix/netrc`.
+- `cargo login` writes a token to `credentials.toml` in `CARGO_HOME`, as plain text. By its documentation, a token belongs only there.
+- cargo reads `.cargo/config.toml` in the current folder and in each folder above it, and then `config.toml` in `CARGO_HOME`. The file can name programs that cargo starts, such as `build.rustc-wrapper`.
 
 ## Facts about gh
 

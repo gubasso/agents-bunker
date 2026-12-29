@@ -61,7 +61,7 @@ Where the folder of a secret file does not exist yet, inside a folder that the u
 
 Where the file, or the place behind its link, stands directly in a folder of the host that the session can write, or in a git repository that it can write, the start stops with exit code 78. A session in such a repository could otherwise record the absent file as deleted. The stop also holds when the file does not exist yet, except for a login file of git.
 
-The message names the file, and the folder or the repository, and says to move the file out of the repository where it stands in one, and out of the folder in each other case. For the login of an agent, it names two other ways out: an agent file that shows the login with its reason, or a token in a variable. It does not advise to log in first. Where a list that opens paths, such as `jail.read_only`, names the file itself, the start stops with exit code 78 too, and the message says to take the file out of that list.
+The message names the file, and the folder or the repository, and says to move the file out of the repository where it stands in one, and out of the folder in each other case. For the login of an agent, it names one other way out, which is an agent file that shows the login with its reason. It does not advise to log in first. Where a list that opens paths, such as `jail.read_only`, names the file itself, the start stops with exit code 78 too, and the message says to take the file out of that list.
 
 In a read-only folder, an entry that the host adds or replaces during the session does not have to appear in its new state.
 

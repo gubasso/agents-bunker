@@ -47,7 +47,7 @@ TEST_SERVER = "http://127.0.0.1:9000"
 
 ## Configuration keys
 
-A path can start with `~/`, `/`, or an environment variable such as `$XDG_DATA_HOME`.
+A path can start with `~/`, `/`, or an environment variable such as `$XDG_DATA_HOME`. Where `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`, `$XDG_STATE_HOME`, or `$XDG_CACHE_HOME` is unset or empty, its default counts, which is `~/.config`, `~/.local/share`, `~/.local/state`, or `~/.cache`. This holds in each text of the specs that names one of them. A relative value in one of the four counts as an error of the configuration, so a command that reads a path below it stops with exit code 78 and names the variable, by `jail:variables-can-name-folders`. For the hook of the git safeguard, it is a failed save, by `safeguard:failed-save-refuses-the-command`.
 
 | Key                                       | Type                  | Default                          | Allowed values                                                                                                                                   | Rule                                        |
 | ----------------------------------------- | --------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------- |

@@ -31,7 +31,7 @@ Where the configuration lives, how its levels combine, how a user reads it, and 
 
 ### `config:plain-files-on-standard-paths` — The configuration is plain files on standard paths
 
-The program MUST read its configuration from `config.toml` in `$XDG_CONFIG_HOME/agents-bunker/`, and from `~/.config/agents-bunker/` when that variable is unset.
+The program MUST read its configuration from `config.toml` in `$XDG_CONFIG_HOME/agents-bunker/`, and from `~/.config/agents-bunker/` when that variable is unset or empty. A relative value stops with exit code 78, by [the contract](./SPEC-config/interface-contract.md#configuration-keys).
 
 The file can be a link to a file that another tool generated. `AGENTS_BUNKER_CONFIG_FILE` names another file.
 

@@ -26,7 +26,7 @@ The public interface of `SPEC-gateway.md`.
 | `reason`            | string           | yes      | Why the rule exists, for a refusal and for `service list`                                                                                                                                                                                                            |
 | `source`            | string           | no       | The address of the documentation behind the rule                                                                                                                                                                                                                     |
 
-A pattern that ends in `/**` also matches the path without that end. The gateway decodes a path one time for the match, by `gateway:paths-match-after-decoding`, and capitals count as written. A request takes the action of each rule that matches it, and passes only when each of those actions is allowed.
+A pattern matches the whole path, from its start to its end, in a rule and in `upstreams`. A pattern that ends in `/**` also matches the path without that end. The gateway decodes a path one time for the match, by `gateway:paths-match-after-decoding`, and capitals count as written. A request takes the action of each rule that matches it, and passes only when each of those actions is allowed.
 
 ### What a rule reads
 

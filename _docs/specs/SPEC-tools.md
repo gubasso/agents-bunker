@@ -24,9 +24,9 @@ Where the configuration lists a tool under `tools`, the jail MUST open the paths
 
 #### Scenario: The package cache of a tool
 
-- GIVEN `tools` holds `uv`
+- GIVEN `tools` holds `uv`, and `XDG_CACHE_HOME` is unset
 - WHEN a session runs `uv sync` in a project
-- THEN it uses the package cache of the host, and the next session finds the new packages there
+- THEN it uses the package cache of the sessions, the next session finds the new packages there, and the package cache of the host is unchanged
 
 Verify: `cargo nextest run --test acceptance -E 'test(=tools::listed_tool_opens_in_each_session)'`
 

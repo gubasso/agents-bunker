@@ -115,6 +115,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::session_writes
 
 When a session starts in a git repository whose main checkout is strictly inside a projects folder, the write set MUST let it create an entry beside the main checkout, and keep each entry that is already there read-only, except the worktrees of that repository, each entry that a pattern of the user opens, and each symbolic link. A session can replace a link there, and the user documentation states this risk.
 
+The user documentation states one more risk. A tool that looks for its files in the folders above a project can take a new entry that a session created beside its own project. Such files are the settings of an agent such as OpenCode, `.cargo/config.toml`, and the instruction files of Claude Code, pi, and OpenCode. The first two can start a command on the host in each neighbor project. The instructions weigh more where an agent runs with bypassed permissions, because no question stands between the text and a command. A repository in a folder of its own, such as `~/Projects/foo.ws/foo`, keeps the new entries in that folder.
+
 #### Scenario: A new worktree
 
 - GIVEN `~/Projects` holds `foo` and `bar`, and a session starts in `foo`

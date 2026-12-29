@@ -76,7 +76,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=agents::profile_is_chosen
 
 Where an agent file names another one in `extends`, the program MUST take each field that the file does not set from the other one, and join the lists of both.
 
-It also joins the tables of both, such as `env`, and where both set the same key, the value of the file that extends wins.
+It also joins the tables of both, such as `env`, and where both set the same key, the value of the file that extends wins. A field that another one requires can come from either file, such as `login.pipe_env` with `login.token_env`.
 
 #### Scenario: A wrapper around an agent
 
@@ -106,7 +106,7 @@ Where an agent can use the login of the user with no login file in the jail, its
 
 A provider key in a variable is another login and does not count.
 
-The hidden file follows `tokens:secret-file-is-hidden-in-the-jail`.
+The hidden file follows `tokens:secret-file-is-hidden-in-the-jail`. The user documentation says that only an agent file in use hides its login file. Where the user opened a folder above another login file, a session sees that login. The check `no-credentials` of `agents-bunker doctor jail` finds the default places of common tools.
 
 A login in the same file as the state of its agent stays visible, and `agents:needed-login-is-an-accepted-risk` covers it.
 

@@ -130,11 +130,19 @@ Verify: reviewer confirms that the scenario passed with Claude Code, Codex, and 
 
 The program MUST ship a tool file for each of direnv, Nix, uv, cargo, prek, just, git-annex, DVC, and rclone.
 
+A shipped tool file opens only caches and data for writing, and never the settings or the programs that the host uses. The toolchains are read-only. Where the cache of a tool holds a program that the host starts, the file gives the sessions a cache of their own.
+
 #### Scenario: Read the set of tools
 
 - GIVEN a fresh installation
 - WHEN the user runs `agents-bunker catalog list tools`
 - THEN each of the nine names is in the output
+
+#### Scenario: A cache with programs
+
+- GIVEN `tools` holds `uv`, `cargo`, and `prek`
+- WHEN a session writes into the folder that `UV_CACHE_DIR`, `UV_TOOL_DIR`, `CARGO_HOME`, and `PREK_HOME` name, and then into `~/.cache/uv`, `~/.local/share/uv`, `~/.cargo`, and `~/.cache/prek`
+- THEN what it wrote to the first four is there in the next session, and nothing changed in the last four on the host
 
 Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::starting_set_of_tools)'`
 
@@ -249,6 +257,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::gitlab_com
 ### `shipped-files:push-covers-every-way-to-change-a-ref` — A push is each way to change a ref
 
 Each shipped forge file MUST decide by the setting `push` each request that writes a commit or moves a ref, through git, REST, or GraphQL, except a merge of a pull request.
+
+A push through git has two requests, the question for the refs and the upload. Both count as `push`, so `push = true` opens both.
 
 #### Scenario: A commit through the API
 
