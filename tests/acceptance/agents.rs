@@ -9,7 +9,7 @@ use crate::support::agent::{AGENTS, Agent, BIN};
 use crate::support::fixture::{Outcome, RAN, RUNS, program};
 use crate::support::forge::shipped_file;
 use crate::support::http::{Answer, Server};
-use crate::support::process::Session;
+use crate::support::process::{Session, own_processes};
 
 /// Sends a prompt to an agent in the jail.
 fn prompt(fx: &Fixture, folder: &Path, command: &str, text: &str) -> Outcome {
@@ -470,8 +470,9 @@ fn token_variable_is_handed_over() {
     // The agent keeps what the pipe gave, and a command of it searches the
     // environments. The guard reads the output for the token.
     let script = format!(
-        "!cat /dev/fd/\"${pipe}\" > {}/login; test -z \"${variable}\" && echo removed; cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n' | sort -u",
-        claude.state
+        "!cat /dev/fd/\"${pipe}\" > {}/login; test -z \"${variable}\" && echo removed; {}",
+        claude.state,
+        own_processes()
     );
     let outcome = fx
         .ab(&["run", "--", &claude.command, &script])

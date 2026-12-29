@@ -52,6 +52,7 @@ hyper = { version = "1.13.1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["aws_lc_rs", "use_pem"] }
 proptest = "1.12.0"
+rustix = { version = "1.1.7", features = ["process"] }
 tempfile = "3.27.0"
 tokio = { version = "1.55.1", features = ["net", "rt-multi-thread", "time"] }
 

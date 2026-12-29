@@ -15,7 +15,7 @@ use std::{env, thread};
 use serde_json::Value;
 use tempfile::TempDir;
 
-use super::process::{LIMIT, Running, Session, processes_with, signal, until};
+use super::process::{LIMIT, Running, Session, adopt_orphans, processes_with, signal, until};
 
 /// Answers for the user manager of systemd, and keeps a record of each call.
 const SYSTEMCTL: &str = r#"#!/bin/sh
@@ -335,6 +335,7 @@ impl Fixture {
     }
 
     fn with_folders(folders: Option<(PathBuf, PathBuf)>) -> Self {
+        adopt_orphans();
         let folder = tempfile::Builder::new()
             .prefix("ab-")
             .tempdir_in("/tmp")

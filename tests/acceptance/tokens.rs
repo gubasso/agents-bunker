@@ -17,7 +17,7 @@ use crate::support::fixture::{Change, Outcome, RAN, RUNS, changes};
 use crate::support::forge::{Forge, carries};
 use crate::support::http::{Answer, Server, get};
 use crate::support::issuer::{APP, Issuer, moment_after};
-use crate::support::process::{LIMIT, throughout, until};
+use crate::support::process::{LIMIT, descendants, process_file, throughout, until};
 use crate::support::service::{DEMO, demo_server, service, token_file};
 use crate::support::terminal::Terminal;
 
@@ -434,38 +434,20 @@ fn credential_is_in_no_process_list() {
     ));
 
     // Another process lists the processes for the whole time of the test: those
-    // of the program, and each process that one of them started, because it can
-    // start with a cleared environment.
+    // of the program, and each process that one of them started.
     let stop = Arc::new(AtomicBool::new(false));
     let watch = {
-        let (stop, mark) = (
-            Arc::clone(&stop),
-            format!("AB_FIXTURE={}", fx.root.display()),
-        );
+        let stop = Arc::clone(&stop);
+        let own = process_file(std::process::id(), "environ");
         thread::spawn(move || {
             let mut lists = BTreeSet::new();
-            let mut ours = BTreeSet::new();
             while !stop.load(Ordering::Relaxed) {
-                for entry in fs::read_dir("/proc").expect("/proc").flatten() {
-                    let read = |name: &str| {
-                        let bytes = fs::read(entry.path().join(name)).unwrap_or_default();
-                        String::from_utf8_lossy(&bytes).replace('\0', "\n")
-                    };
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    if !name.starts_with(|sign: char| sign.is_ascii_digit()) {
-                        continue;
-                    }
-                    let environment = read("environ");
-                    let status = read("status");
-                    let parent = status
-                        .lines()
-                        .find_map(|line| line.strip_prefix("PPid:"))
-                        .unwrap_or_default()
-                        .trim();
-                    if environment.contains(&mark) || ours.contains(parent) || ours.contains(&name)
-                    {
-                        ours.insert(name);
-                        lists.insert(format!("{}{environment}", read("cmdline")));
+                for pid in descendants() {
+                    let [line, environment] =
+                        ["cmdline", "environ"].map(|name| process_file(pid, name));
+                    // Before it starts its program, a child is a copy of the test.
+                    if environment != own {
+                        lists.insert(format!("{line}{environment}"));
                     }
                 }
             }

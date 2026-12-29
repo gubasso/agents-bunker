@@ -1,12 +1,14 @@
 //! The tests of `SPEC-program.md`.
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 
 use serde_json::{Value, json};
 
 use crate::support::Fixture;
 use crate::support::fixture::{Outcome, RAN, RUNS, changes, names_the_start};
 use crate::support::forge::Forge;
+use crate::support::process::own_processes;
 use crate::support::service::{demo, demo_server, token_file};
 use crate::support::terminal::Terminal;
 
@@ -54,15 +56,26 @@ fn agent_holds_no_credential() {
     let _gateway = fx.gateway(&[github.port]);
 
     // The output of the start function holds no planted secret, or it fails the
-    // test. The pattern of the search does not match its own text.
+    // test. The pattern of the search does not match its own text. The search
+    // opens no file where the jail shows a folder of the host, which can hold a
+    // secret of the user.
+    let host = ["/run", "/tmp"].map(|folder| {
+        let about = fs::metadata(folder).expect("the folder is on the host");
+        format!("{}:{}", about.dev(), about.ino())
+    });
     let outcome = fx
         .jail(
             &project,
-            "env; cat /proc/[0-9]*/environ /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' '\\n'
+            &format!(
+                "{}; env
              echo == fi''les
-             grep -rlsE 'plante[d]-' /etc /home /opt /root /run /srv /tmp /var \"$HOME\" | sort -u
+             for folder in /run /tmp; do case $(stat -c %d:%i $folder) in {}) echo open; exit 9 ;; esac; done
+             grep -rlsE 'plante[d]-' /run /tmp \"$HOME\" | sort -u
              echo == login
              gh api user --jq .login",
+                own_processes(),
+                host.join("|")
+            ),
         )
         .go()
         .exits(0);

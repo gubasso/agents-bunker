@@ -49,31 +49,76 @@ pub fn signal(name: &str, pid: u32) {
     assert!(status.success(), "cannot send {name} to {pid}");
 }
 
-/// The processes whose environment holds the entry, with their arguments.
-pub fn processes_with(entry: &str) -> Vec<(u32, String)> {
-    let text = |path: String| {
-        fs::read(path).map_or_else(
-            |_| String::new(),
-            |bytes| String::from_utf8_lossy(&bytes).replace('\0', "\n"),
-        )
-    };
-    fs::read_dir("/proc")
+/// Makes each process whose parent ended a child of the test, so that
+/// `descendants` finds it.
+pub fn adopt_orphans() {
+    rustix::process::set_child_subreaper(Some(rustix::process::getpid()))
+        .expect("the test adopts orphans");
+}
+
+/// The processes that the test started, and those that they started. No other
+/// process of the host is one of them, so a test can open their environment.
+pub fn descendants() -> Vec<u32> {
+    let parents: Vec<(u32, u32)> = fs::read_dir("/proc")
         .expect("/proc is readable")
         .filter_map(|item| item.ok()?.file_name().to_str()?.parse().ok())
-        .filter(|pid| {
-            text(format!("/proc/{pid}/environ"))
+        .filter_map(|pid| {
+            let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            // The name before the last `)` can hold any sign.
+            let parent = stat.rsplit_once(')')?.1.split_whitespace().nth(1)?;
+            Some((pid, parent.parse().ok()?))
+        })
+        .collect();
+    let mut found = vec![std::process::id()];
+    let mut next = 0;
+    while let Some(&parent) = found.get(next) {
+        next += 1;
+        let children = parents.iter().filter(|(_, of)| *of == parent);
+        found.extend(children.map(|(pid, _)| pid));
+    }
+    found.split_off(1)
+}
+
+/// The text of a file of a process, with a line for each entry. It is empty when
+/// the process is gone.
+pub fn process_file(pid: u32, name: &str) -> String {
+    fs::read(format!("/proc/{pid}/{name}")).map_or_else(
+        |_| String::new(),
+        |bytes| String::from_utf8_lossy(&bytes).replace('\0', "\n"),
+    )
+}
+
+/// The processes of the test whose environment holds the entry, with their
+/// arguments.
+pub fn processes_with(entry: &str) -> Vec<(u32, String)> {
+    descendants()
+        .into_iter()
+        .filter(|&pid| {
+            process_file(pid, "environ")
                 .lines()
                 .any(|line| line == entry)
         })
         .map(|pid| {
-            (
-                pid,
-                text(format!("/proc/{pid}/cmdline"))
-                    .trim_end()
-                    .replace('\n', " "),
-            )
+            let line = process_file(pid, "cmdline");
+            (pid, line.trim_end().replace('\n', " "))
         })
         .collect()
+}
+
+/// A script that prints the environment and the command line of each process of
+/// its own jail. The kernel refuses the environment of each other process. The
+/// script first compares the user namespaces. In a jail with no namespace of its
+/// own, it could open each process of the user, so it stops there.
+pub fn own_processes() -> String {
+    let host = fs::read_link("/proc/self/ns/user").expect("a user namespace");
+    format!(
+        "own=$(readlink /proc/self/ns/user); \
+         if [ -z \"$own\" ] || [ \"$own\" = '{}' ]; then echo 'no namespace of its own'; exit 9; fi; \
+         for process in /proc/[0-9]*; do \
+         if [ \"$(readlink \"$process/ns/user\" 2>/dev/null)\" = \"$own\" ]; \
+         then cat \"$process/environ\" \"$process/cmdline\" 2>/dev/null | tr '\\0' '\\n'; fi; done",
+        host.display()
+    )
 }
 
 /// The address and the port of each TCP socket on which the process listens.
