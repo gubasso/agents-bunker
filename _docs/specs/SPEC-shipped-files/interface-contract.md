@@ -116,13 +116,15 @@ The file `checks/credentials` serves `doctor:jail-shows-no-secret`. It lists the
 
 The names `claude`, `codex`, `pi`, and `opencode` serve `shipped-files:four-agents-are-shipped`.
 
-The file `opencode` names both `opencode.db` and `auth.json` under `login.files`, with the reason. OpenCode copies the logins of the second file into the first, so hiding only one of them protects nothing.
+The file `opencode` names both `opencode.db` and `auth.json` under `login.files`, with the reason. OpenCode copies the logins of the second file into the first, so hiding only one of them protects nothing. It names the path `$XDG_DATA_HOME/opencode` under `session.folders`, so both files are those of the sessions. It masks `$XDG_CONFIG_HOME/opencode`. A session reads `opencode.json`, `opencode.jsonc`, `cli.json`, `AGENTS.md`, `agents`, `commands`, `skills`, and `plugins` there and cannot change them, and a key in these files is visible in the jail. The `service.json` there comes from `session_files` and holds `disabled`, so each start has a private server. The state folder and the cache of OpenCode are private. No measurement covers this form yet, so a test in the jail proves it before the file ships.
+
+The file `codex` names `CODEX_HOME` under `session.folders`, and the file `pi` names `PI_CODING_AGENT_DIR` there. No session sees `~/.codex` or `~/.pi` of the host. The file `codex` masks `app-server-control` in the folder of the sessions, so no session reaches a server that another one started. The user documentation says that a caller who gives pi the option `--agent-dir` picks the folder, and that the jail still shows only the opened folders.
 
 The file `codex` shows the skill folder of the user, `~/.agents/skills`, read-only.
 
-The file `claude` masks the state folder of Claude Code. A session reads `settings.json`, `CLAUDE.md`, `skills`, `agents`, `commands`, `rules`, `plugins`, and `output-styles`, and cannot change them. It keeps `projects`, `plans`, `tasks`, and `history.jsonl`, so conversations, memory, plans, and tasks stay for the next session. It has its own `.claude.json`, and it does not see `file-history`. The user documentation states what follows:
+The file `claude` masks the state folder of Claude Code, also where `CLAUDE_CONFIG_DIR` names it. A session reads `settings.json`, `CLAUDE.md`, `skills`, `agents`, `commands`, `rules`, `plugins`, and `output-styles`, and cannot change them. It keeps `projects`, `plans`, `tasks`, and `history.jsonl`, so conversations, memory, plans, and tasks stay for the next session. It has its own `.claude.json`, and it does not see `file-history`. The user documentation states what follows:
 
-- A session can read and change the conversations and the memory of all projects, and a conversation can hold a secret. A later session, also one on the host, reads what this one wrote.
+- A session can read and change the conversations and the memory of all projects, and a conversation can hold a secret. A later session, also one on the host, reads what this one wrote. A resumed conversation also restores its scheduled prompts, which Claude Code then answers with no new word of the user.
 - A key under `env` in `settings.json` is visible in the jail.
 - A session does not keep a new theme or a new setting, and does not have the MCP servers of the user.
 - When the host replaces one of these files, the next session shows the new one.
@@ -134,7 +136,7 @@ These facts serve `shipped-files:gh-works-inside-a-clone`. They come from measur
 - `gh` finds the repository of the current folder from the address of a git remote. It reads the address that git gives after each `insteadOf` setting.
 - `gh` compares `GH_HOST` with the host of that address without a port. With a port in `GH_HOST`, it finds no repository in any clone.
 - `GH_REPO` in the form `<host>:<port>/<owner>/<repo>` works with a port. It names one repository, the same in every folder.
-- With the configuration key `http_unix_socket`, `gh` sends each API request as plain HTTP through that Unix socket, also where the address is `https`. The request keeps the host `api.github.com`. With a remote on `github.com` and no `insteadOf` setting for it, `gh` uses the repository of the current clone.
+- With the configuration key `http_unix_socket`, `gh` sends each API request as plain HTTP through that Unix socket, also where the address is `https`. The file `github` puts this key into `config.yml`, because `gh` takes it from no other file, and `gh` keeps its aliases there too. The request keeps the host `api.github.com`. With a remote on `github.com` and no `insteadOf` setting for it, `gh` uses the repository of the current clone.
 - With `GH_HOST=localhost` and `http_unix_socket`, `gh` uses the repository of the current clone where `insteadOf` gives an address on `localhost`. This holds for `https`, `ssh`, and short SSH remotes. `gh repo clone` needs an `insteadOf` entry for `https://localhost/` too.
 - A host without a port matches each service on that host. With `127.0.0.1`, `gh` in a clone of GitLab acted on the GitHub repository of the same name.
 - `gh` sends REST requests to `/api/v3/` and GraphQL requests to `/api/graphql` of `localhost`. Absolute addresses arrive on the socket with the host `api.github.com` or `uploads.github.com` and without `/api/v3`. A redirect to a storage host arrives there too.

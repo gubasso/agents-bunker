@@ -179,7 +179,7 @@ When a session starts, the jail MUST set the variables and show the client files
 
 The client files are apart from those of the user, and the variables hold a dummy in place of each credential.
 
-A session can write each folder of `session.folders`, and its files stay for the next session, except a file that `session.files` puts there. The program writes that file again at each start of a session, so an edit does not last. It replaces a link at that place, by `jail:links-stay-links`. The program creates the folder with the mode 0700 before the start. It is never the folder with the user's own login of that tool. The user documentation says that a session can change the settings that a later session uses there.
+A session can write each folder of `session.folders`, and its files stay for the next session, also a file that `session.files` puts there, with one limit. At each start of a session, the program leaves that file where each top-level key of `content` holds its value, and writes the whole file new in each other case. A missing file, a link, and a file that is too large or that the program cannot read count as the other case, by `jail:links-stay-links` for a link. The program never writes back content of a session. The user documentation says when a setting in such a file, for example an alias of `gh`, gets lost: a session changed a key of the program, or the value of the program changed. The program creates the folder with the mode 0700 before the start. It is never the folder with the user's own login of that tool. The user documentation says that a session can change the settings that a later session uses there.
 
 #### Scenario: Only one service
 

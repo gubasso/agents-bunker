@@ -80,7 +80,7 @@ The program MUST ship an agent file for each of Claude Code, Codex, pi, and Open
 
 #### Scenario: A first session of each agent
 
-- GIVEN the login of the agent works on the host
+- GIVEN the agent has a login, which is the one of the host for Claude Code and one made in an earlier session for each other agent
 - WHEN the user starts it with `agents-bunker run`
 - THEN the agent answers a prompt, edits a file of the project, and its state is still there in the next session
 

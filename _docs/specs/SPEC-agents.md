@@ -13,6 +13,8 @@
   - [`agents:token-variable-is-handed-over` — A login token leaves the environment](#agentstoken-variable-is-handed-over--a-login-token-leaves-the-environment)
   - [`agents:needed-login-is-an-accepted-risk` — A login that must be visible is a stated risk](#agentsneeded-login-is-an-accepted-risk--a-login-that-must-be-visible-is-a-stated-risk)
   - [`agents:agent-uses-no-server-outside` — An agent uses no server outside the jail](#agentsagent-uses-no-server-outside--an-agent-uses-no-server-outside-the-jail)
+  - [`agents:session-changes-no-code-of-its-agent` — A session changes no code of its agent on the host](#agentssession-changes-no-code-of-its-agent--a-session-changes-no-code-of-its-agent-on-the-host)
+  - [`agents:sessions-have-a-folder-of-their-own` — The sessions of an agent have a folder of their own](#agentssessions-have-a-folder-of-their-own--the-sessions-of-an-agent-have-a-folder-of-their-own)
   - [`agents:agent-project-files-are-protected` — The settings of the agent in a project are protected](#agentsagent-project-files-are-protected--the-settings-of-the-agent-in-a-project-are-protected)
   - [`agents:listed-agents-open-in-each-session` — A listed agent works in each session](#agentslisted-agents-open-in-each-session--a-listed-agent-works-in-each-session)
 
@@ -54,7 +56,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=agents::arguments_reach_t
 
 When the caller passes no `--profile`, `agents-bunker run` MUST use the agent file whose `command` is the base name of the command, and none when no file matches.
 
-The start of an agent puts its agent file in use for that session only.
+The start of an agent puts its agent file in use for that session only. Where several agent files name the same command, the one that has the name of the command counts. Where none has it, the start stops with exit code 78 and names the files and `--profile`. The user documentation says that `--profile` picks another file.
 
 #### Scenario: An unknown program
 
@@ -62,11 +64,19 @@ The start of an agent puts its agent file in use for that session only.
 - WHEN the user runs `agents-bunker run -- htop`
 - THEN `htop` runs in the jail with the default layout and no agent file
 
+#### Scenario: Two files with one command
+
+- GIVEN the user writes `agents/my-codex.toml`, which extends `codex` and keeps its command
+- WHEN the user runs `agents-bunker run -- codex`, and then `agents-bunker run --profile my-codex -- codex`
+- THEN the first session uses the file `codex`, and the second one uses `my-codex`
+
 Verify: `cargo nextest run --test acceptance -E 'test(=agents::profile_is_chosen_by_name_or_command)'`
 
 ### `agents:agent-file-extends-another` — An agent file can extend another
 
 Where an agent file names another one in `extends`, the program MUST take each field that the file does not set from the other one, and join the lists of both.
+
+It also joins the tables of both, such as `env`, and where both set the same key, the value of the file that extends wins.
 
 #### Scenario: A wrapper around an agent
 
@@ -124,11 +134,11 @@ Verify: `cargo nextest run --test acceptance -E 'test(=agents::token_variable_is
 
 Where an agent or a tool needs its login file in the jail, its catalog file MUST name the file and the reason, and `agents-bunker doctor agents` lists both as an accepted risk.
 
-The jail shows the login file of the host itself and never a copy, because a copy is out of date after the agent renews its login.
+The jail shows the login file itself and never a copy, because a copy is out of date after the agent renews its login. For an agent with a folder of `agents:sessions-have-a-folder-of-their-own`, it is the login file in that folder, which the user makes with one login in a session.
 
 #### Scenario: An agent that renews its own login
 
-- GIVEN Codex writes a new login into its file, and the old one stops working
+- GIVEN Codex has a login in the folder of its sessions and renews it there
 - WHEN the user runs `agents-bunker doctor agents`
 - THEN the output names the file and that reason, and the check passes
 
@@ -155,16 +165,60 @@ Such a server runs the tools of the agent, so its commands would run outside the
 #### Scenario: A server of Codex starts during the session
 
 - GIVEN a session of Codex runs in the jail
-- WHEN the shared server of Codex starts on the host and opens its socket
-- THEN the socket does not exist in the jail
+- WHEN a shared server of Codex starts on the host, and another one in a second session
+- THEN neither socket exists in the first session
 
 Verify: `cargo nextest run --test acceptance -E 'test(=agents::agent_uses_no_server_outside)'`
 
+### `agents:session-changes-no-code-of-its-agent` — A session changes no code of its agent on the host
+
+Where an agent on the host starts a command or loads code from a file, its shipped agent file MUST keep a session from each change of that file, and from the creation of a missing one.
+
+This covers settings, extensions, plugins, the scripts of hooks, and the program of the agent itself where it stands in the home folder. The agent file names the parts of the state that a session writes. Each other part is read-only, private, or not shown, and the whole folder of the agent on the host is never writable. A folder that the user opens by `agents:sessions-have-a-folder-of-their-own` is the exception.
+
+A failed write of the agent does not stop the session. Where an agent stops because it cannot write its settings, the jail shows a private copy of that file. The user documentation says that the user changes the settings of the host outside the jail.
+
+#### Scenario: A missing folder of the state
+
+- GIVEN `~/.claude` on the host has a `settings.json` and no folder `workflows`
+- WHEN a session of Claude Code writes to `settings.json`, and then creates `workflows` with a file in it
+- THEN the first write fails, and `~/.claude` on the host has the old `settings.json` and no `workflows`
+
+Verify: `cargo nextest run --test acceptance -E 'test(=agents::session_changes_no_code_of_its_agent)'`
+
+### `agents:sessions-have-a-folder-of-their-own` — The sessions of an agent have a folder of their own
+
+Where an agent file names a variable or a path under `session.folders`, the sessions of that agent MUST use a folder of their own, which an agent on the host does not use.
+
+The program sets the variable to that folder, creates the folder with the mode 0700 before the start, and shows it writable. Its files stay for the next session. In each path of the agent file, the variable stands for that folder. Where the agent file names a path, no variable is set, and the jail shows the folder at that path. The protected, hidden, and masked paths of the jail win over it, and the next paragraph does not apply. The folder belongs to the file that sets the field, so an agent file that extends it uses the same one. This holds for each agent file in use, a listed one included.
+
+Where the caller set the variable, the session uses the folder of the caller only where the configuration or an agent file of the user lists it as writable, for example with `writable = ["$CODEX_HOME"]`. In each other case, the start stops with exit code 78 before anything starts. The message names the variable and both ways, which are to unset it or to list it, and shows the line to add. A value that is empty, relative, or the home folder itself stops with 78 too. Protected and hidden paths win over that list. The user documentation says that a session can write such a folder, so an agent that reads it outside the jail can start a command from there.
+
+Where `agents-bunker run` starts the agent and its login file is missing in the folder, stderr shows `login.visible_reason` and the folder, and the start goes on. The reason says why the agent needs a login there although the one on the host works, and where the settings and the extensions of the sessions stand. The program asks nothing, copies nothing, and reads no login file.
+
+The user documentation says that a session of Codex or pi does not see the settings, the extensions, the MCP servers, and the older conversations of the host, that one of OpenCode does not see the older conversations, and that the user can copy files into the folder. It says never to start an agent on the host with the folder of the sessions, because a session can put a command there. A login of Codex in the key store of the desktop does not reach a session either, so this user also logs in once in a session. The next risk is true for Codex, pi, and OpenCode, and the user documentation names them. All sessions of that agent share the folder, so a command that one session plants there can run in a later session of another project, in the jail, with the variables of that project.
+
+#### Scenario: The first session
+
+- GIVEN the user has a login and settings of Codex on the host, and no session of Codex ran yet
+- WHEN the user runs `agents-bunker run -- codex`
+- THEN stderr shows the reason and the folder of the sessions, `CODEX_HOME` in the session names that folder, and `~/.codex` does not exist there
+
+#### Scenario: A variable of the caller
+
+- GIVEN an agent file of the user names `TOOL_HOME` under `session.folders`, and the caller sets it to `~/foo`
+- WHEN the user starts that agent, and then again with `writable = ["$TOOL_HOME"]` in that file
+- THEN the first exit code is 78, and stderr names `TOOL_HOME` and that line, and the second session can write `~/foo`
+
+Verify: `cargo nextest run --test acceptance -E 'test(=agents::sessions_have_a_folder_of_their_own)'`
+
 ### `agents:agent-project-files-are-protected` — The settings of the agent in a project are protected
 
-Each shipped agent file MUST list the project files through which its agent starts commands.
+Each shipped agent file MUST list the project files through which its agent starts commands or lets a command run with no question.
 
-The file `claude` lists `.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks`, and `.mcp.json`. `write-set:protected-files-join-the-guard` protects the listed files in each session.
+The file `claude` lists `.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks`, and `.mcp.json`. The file `codex` lists `.codex/config.toml`, `.codex/hooks.json`, `.codex/hooks`, and `.codex/rules`. The file `pi` lists `.pi/settings.json`, `.pi/mcp.json`, and `.pi/extensions`. The file `opencode` lists `opencode.json`, `opencode.jsonc`, and in `.opencode` the same two names and `plugins`. `write-set:protected-files-join-the-guard` protects the listed files in each session.
+
+The user documentation states two risks for each agent, beside the build scripts of a project, and names `protected_project_files` in the configuration for a user who wants more. A session can change the skills, the commands, and the subagents of a project, and one of them can start a command when the user later uses it outside the jail. The user sees such a change in git before a commit only where git tracks the folder. Codex and OpenCode also read such files in each folder from the root of the project down to the current folder, and the list covers only the root.
 
 #### Scenario: A planted hook of an agent
 
@@ -178,11 +232,11 @@ Verify: `cargo nextest run --test acceptance -E 'test(=agents::agent_project_fil
 
 Where the configuration lists an agent under `agents`, the jail MUST also open the paths of its agent file in each session, with each login file that has a `visible_reason`.
 
-An agent that starts another one needs this. The user documentation lists the risk that each session then sees those login files.
+An agent that starts another one needs this. The user documentation lists the risk that each session then sees those login files. A listed agent that gets its login from a variable is not logged in where another agent starts it, and the user documentation says so.
 
 #### Scenario: One agent starts another
 
-- GIVEN `agents` holds `codex`
+- GIVEN `agents` holds `codex`, and Codex has a login in the folder of its sessions
 - WHEN a session of Claude Code runs `agents-bunker run -- codex`
 - THEN Codex answers a prompt, and its state is still there in the next session
 

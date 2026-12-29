@@ -32,11 +32,19 @@ When the user runs `agents-bunker setup`, the program MUST create the missing fo
 
 The writable paths are those of the configuration, of each catalog file in use, and of each agent file whose command is on the host. The exit code is that of the diagnosis.
 
+Where `HOME` is unset or names no folder, `agents-bunker setup` stops with exit code 78, names it, and creates and changes nothing. A relative path counts as no folder. This holds for each option and each subcommand of `setup`.
+
 #### Scenario: A first installation
 
 - GIVEN a host with the program and a configuration that enables one service with a token source
 - WHEN the user runs `agents-bunker setup` and accepts
 - THEN `agents-bunker status` says that the gateway runs, and `agents-bunker service test` passes for that service
+
+#### Scenario: A typing error in the home folder
+
+- GIVEN `HOME` names a folder that does not exist
+- WHEN the user runs `agents-bunker setup --yes`, and then `agents-bunker setup --check`
+- THEN each exit code is 78, stderr names `HOME`, and the folder still does not exist
 
 Verify: `cargo nextest run --test acceptance -E 'test(=setup::setup_makes_a_host_ready)'`
 

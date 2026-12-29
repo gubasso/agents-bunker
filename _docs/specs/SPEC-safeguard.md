@@ -153,12 +153,22 @@ Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::force_push_has
 
 When the user runs `agents-bunker safeguard entry <agent>`, the program MUST print the file, the exact entry, and each step that the agent needs after it, and change nothing.
 
-The shipped files of Claude Code, Codex, and pi hold the entry. The one of OpenCode holds none on purpose, and the command then exits with 64 and says so. For Codex, a step and the user documentation say that no save exists until the user trusts the hook, and again after each change of the entry. The check `safeguard-entry` of `agents-bunker doctor agents` says for each of the three agents that `doctor:only-enabled-parts-are-checked` covers if its file holds the entry. Where the file of Codex holds it, the check also names the step to trust the hook.
+The shipped files of Claude Code, Codex, and pi hold the entry. The one of OpenCode holds none on purpose, and the command then exits with 64 and says so. For Codex, a step and the user documentation say that no save exists until the user trusts the hook, and again after each change of the entry. The user gives this trust in each of the two folders, and for the sessions inside a session. The check `safeguard-entry` of `agents-bunker doctor agents` says for each of the three agents that `doctor:only-enabled-parts-are-checked` covers if its file holds the entry. Where the file of Codex holds it, the check also names the step to trust the hook.
+
+A session of Codex or pi reads the entry only from the file in the folder of `agents:sessions-have-a-folder-of-their-own`. So the command also prints that file, and a step says to put the same entry there. On the host, the check covers both files, and in a session only the second one. As long as the file of the host holds the entry and the second one does not, each start of that agent with `agents-bunker run` prints one line on stderr that names this step. The start reads the two files only for this answer and prints nothing of them. In the folder of the sessions, the start and the check read only a regular file and follow no link. Anything else there, and each file that the program cannot read, counts as a missing entry and stops no start.
+
+The user documentation says that the safeguard protects from an accident, and not from a session that wants to get around it. A session can change its own folder, so it can also remove the hook there.
 
 #### Scenario: Set up one agent
 
 - GIVEN the commands of Claude Code and Codex are on the host, and the user puts the printed entry of Claude Code into the named file
 - WHEN the user runs `agents-bunker doctor agents`, and then `agents-bunker safeguard entry opencode`
 - THEN the first prints one check `safeguard-entry`, which says that Claude Code has the entry and Codex has none, and the second exits with 64
+
+#### Scenario: The sessions have no entry
+
+- GIVEN the file of Codex on the host holds the entry, and the folder of its sessions has no `hooks.json`
+- WHEN the user starts Codex with `agents-bunker run`, and then again after a session put a link to the file of the host in that place
+- THEN Codex starts both times, and each start prints one line on stderr that names the file in the folder of the sessions
 
 Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::agent_file_holds_the_hook_entry)'`
