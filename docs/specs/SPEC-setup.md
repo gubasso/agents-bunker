@@ -30,7 +30,7 @@ How the program gets onto a host and how the user starts and stops its backgroun
 
 When the user runs `agents-bunker setup`, the program MUST create the missing folders, each missing writable path of the jail, and the service files, start the gateway, run the diagnosis, and print each open step.
 
-The writable paths are the lines of `write` with no wildcard, those of the configuration, of each catalog file in use, and of each agent file whose command is on the host. The exit code is that of the diagnosis. An open step is one that the program cannot do itself and that the user must do before an enabled part works, such as to store the first token of a service. The output names the command for it or, for a system file, the correction.
+The writable paths are the lines of `write` with no wildcard, those of the configuration, of each catalog file in use, and of each agent file whose command is on the host. Where such a path is a link to nothing, or a link to nothing stands above it, setup creates nothing there and names the link. The exit code is that of the diagnosis. An open step is one that the program cannot do itself and that the user must do before an enabled part works, such as to store the first token of a service. The output names the command for it or, for a system file, the correction.
 
 Where `HOME` is unset or names no folder, `agents-bunker setup` stops with exit code 78, names it, and creates and changes nothing. A relative path counts as no folder. This holds for each option and each subcommand of `setup`.
 

@@ -100,11 +100,11 @@ The jail shows nothing else of `$XDG_STATE_HOME/agents-bunker/`. Before each sta
 
 A session can read, change, and delete the saves of other sessions. A save of the host can hold a tracked file that the jail hides. The user documentation states both.
 
-#### Scenario: A folder that does not exist yet
+#### Scenario: A folder that does not exist yet, below a protected one
 
-- GIVEN a service has a stored token, and `saves/` does not exist
-- WHEN a session starts, makes a save, and reads everything below `$XDG_STATE_HOME/agents-bunker/`
-- THEN the save is on the host, and the read shows no token
+- GIVEN a service has a stored token, `saves/` does not exist, `jail.write` holds `~/.local/`, and `jail.protected` holds `~/.local/state/` and `~/.local/share/`
+- WHEN a session of Codex starts, makes a save, writes one file into `$CODEX_HOME` and one into `~/.local/share`, and reads everything below `$XDG_STATE_HOME/agents-bunker/`
+- THEN the save and the first file are on the host, the second write fails, and the read shows no token
 
 #### Scenario: A home folder that a session writes
 

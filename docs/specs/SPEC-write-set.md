@@ -126,11 +126,11 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::session_writes
 
 When a session starts strictly inside a projects folder and in no git repository, the write set MUST hold the start folder and the matches of `jail.write` only.
 
-#### Scenario: Notes with no repository
+#### Scenario: Notes with no repository, and protected folders
 
-- GIVEN `~/Projects/notes` is not in a repository
-- WHEN a session starts there
-- THEN it writes there, and it cannot write in `~/Projects`
+- GIVEN `~/Projects/notes` is not in a repository, `~/Projects/foo` is one, and `jail.protected` holds `~/Projects/notes/old/` and `~/Projects/foo/hooks/`. `jail.write` holds `~/Projects/foo/hooks/sub/`, `jail.show` holds `!*.key`, and `sub` holds `a.key`
+- WHEN one session starts in `~/Projects/notes`, one in `~/Projects/notes/old`, and one in `~/Projects/foo/hooks/sub`
+- THEN the first one writes there, and it cannot write in `~/Projects`. The other two start and cannot write in their start folder, and the last one can write `~/Projects/foo/a` and cannot read the content of `a.key`
 
 Verify: `cargo nextest run --test acceptance -E 'test(=write_set::session_writes_its_folder)'`
 
@@ -214,13 +214,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::bad_pattern_st
 
 ### `write-set:git-hooks-stay-protected` — The git hooks and configuration stay protected
 
-The jail MUST show `.git/hooks` and `.git/config` of each main checkout in the write set read-only, and create `.git/hooks` when it is missing.
+The jail MUST show `.git/hooks` and `.git/config` of each main checkout in the write set read-only, and create `.git/hooks` when it is missing. The same holds for `hooks` and `config` of each bare repository in the write set that has a linked worktree.
 
 Outside the jail, the program starts no git command that can run a command, a filter, or a helper that the settings or the attributes of a repository name, where a session can write them. It reads these files itself, or runs that git inside the jail. This covers the saves, the restore, and the project of a context. Where neither way is possible, the program does not do the action and says so. A setting of the user in a place that no session can write stays as it is. The reviewer confirms this by reading the code.
 
 Where a part of such a path is a symbolic link, the jail does not protect it, because a command can replace the link. The session starts, and stderr names the path. The jail follows no link there, creates nothing, and shows no new file for the path.
 
-The user documentation says that this protection stops a direct change only, and that git and git-annex on the host are not safe in a project that a session can write. A plain `git status` there can start a command of the session, or bring a private file into the project. So it advises to run git inside the jail in such a project. It lists five limits. A command can replace a symbolic link in the path. A command can rename `.git` or a folder above it, and create a new one. A linked worktree has no such protection, because git could then not remove it. When a program of the host replaces `.git/config`, the new file is writable until the session ends. A command can create `.git/commondir`, which sends git to the hooks and the configuration of another folder. The user documentation also says that a session reads a token in the address of a remote, a password in `http.proxy`, and a header in `http.extraHeader` of `.git/config`, and the login of a direct address in `pyproject.toml` or `uv.lock`. It names two ways out for git: a credential helper, and a service of agents-bunker, where the session needs no login in the address.
+This protection covers only what this rule names, and it stops a direct change only. So in a project that a session can write, a session has other ways to make git on the host start a command. The user documentation says so, and that git and git-annex on the host are not safe there. A plain `git status` can start a command of the session, or bring a private file into the project. So it advises to run git inside the jail in such a project. It gives these examples. A command can replace a symbolic link in the path. A command can rename `.git` or a folder above it, and create a new one. A linked worktree has no such protection, because git could then not remove it. When a program of the host replaces `.git/config`, the new file is writable until the session ends. A command can create `.git/commondir`, which sends git to the hooks and the configuration of another folder. The git folder of a submodule has no protection, also where the session starts in the submodule. A repository nested in a checkout has it only where the session starts in it or a line of `jail.write` opens it. The file `config.worktree` has none, and git reads it where the repository turned on `extensions.worktreeConfig`, for example through `git sparse-checkout`. A session cannot turn this on where `.git/config` is protected. The search for main checkouts below a line of `jail.write` enters no `node_modules`, `target`, or `.direnv` folder, so a repository in such a folder has no such protection. The main checkout of the start folder has it wherever it stands. A session can write the `hooks` and the `config` of a bare repository in its write set that has no linked worktree, and git on the host then uses them. The user documentation also says that a session reads a token in the address of a remote, a password in `http.proxy`, and a header in `http.extraHeader` of `.git/config`, and the login of a direct address in `pyproject.toml` or `uv.lock`. It names two ways out for git: a credential helper, and a service of agents-bunker, where the session needs no login in the address.
 
 #### Scenario: A planted hook
 
@@ -230,9 +230,9 @@ The user documentation says that this protection stops a direct change only, and
 
 #### Scenario: A repository with no hooks folder
 
-- GIVEN a repository has no `.git/hooks`
-- WHEN a session starts there, and a command writes `.git/hooks/pre-commit`
-- THEN the write fails
+- GIVEN a repository has no `.git/hooks`, and a bare repository with the linked worktree `w` has no `hooks`
+- WHEN one session starts in the first repository and one in `w`, and a command in each writes `pre-commit` into that missing folder
+- THEN both writes fail
 
 Verify: `cargo nextest run --test acceptance -E 'test(=write_set::git_hooks_stay_protected)'`
 
