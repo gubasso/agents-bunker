@@ -319,6 +319,13 @@ fn json_is_versioned() {
             outcome.exits(0);
         }
     }
+
+    // These two print a TOML file.
+    for line in ["catalog view tools/hammer", "config migrate"] {
+        let args = words(line);
+        fx.ab(&args).go().exits(0);
+        fx.ab(&[&args[..], &["--json"]].concat()).go().exits(64);
+    }
 }
 
 /// VERIFIES program:json-errors-are-objects

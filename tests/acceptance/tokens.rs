@@ -151,6 +151,16 @@ fn secret_has_a_source() {
     *valid.lock().expect("the token") = next;
     get(port, "/api/a").is(401);
     get(port, "/api/a").is(200);
+
+    // The password manager is locked until the user unlocks it.
+    let unlocked = fx.path("unlocked");
+    let _gateway = source(&format!(
+        "command = \"test -e {} && {show}\"",
+        unlocked.display()
+    ));
+    get(demo.port, "/api/a").is(503);
+    fx.write(&unlocked, "");
+    get(demo.port, "/api/a").is(200);
 }
 
 /// VERIFIES tokens:secret-file-is-hidden-in-the-jail

@@ -99,6 +99,22 @@ fn plain_files_on_standard_paths() {
         fx.write("elsewhere.toml", &folder("three")),
     );
     shows("three");
+
+    fx.set_env("AGENTS_BUNKER_CONFIG_FILE", fx.path("missing.toml"));
+    fx.ab(&["config", "list"])
+        .go()
+        .exits(78)
+        .stderr_says(&["missing.toml"]);
+
+    // With no file, each value is the one of an empty configuration.
+    let fx = Fixture::new();
+    let value = || {
+        let get = fx.ab(&["config", "get", "personal_values.folder"]).go();
+        get.exits(0).stdout
+    };
+    let empty = value();
+    fs::remove_file(fx.path(FILE)).expect("the file goes");
+    assert_eq!(value(), empty);
 }
 
 /// VERIFIES config:program-never-writes-the-configuration

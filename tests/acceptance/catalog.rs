@@ -217,10 +217,12 @@ fn update_keeps_user_files() {
     let (_, token) = token_file(&fx, "github");
     fx.config(&format!("[services.github]\ntoken = {token}\n"));
     let mut file = shipped_file(&fx, "services/github");
-    assert!(
-        file.contains_key("shipped_version"),
-        "a copy names no version"
-    );
+    let other = shipped_file(&fx, "services/jira");
+    let checksum = |file: &Table| {
+        let checksum = file.get("shipped_checksum").and_then(toml::Value::as_str);
+        checksum.expect("a copy keeps a checksum").to_owned()
+    };
+    assert_ne!(checksum(&file), checksum(&other));
     let path = "~/.config/agents-bunker/services/github.toml";
     let status = || {
         let outcome = fx.ab(&["doctor", "config", "--json"]).go().exits(0);
@@ -232,15 +234,24 @@ fn update_keeps_user_files() {
         check.map(|check| check["status"].clone())
     };
 
-    fx.write(path, &toml::to_string(&file).expect("a file"));
-    assert!(
-        status().is_none_or(|status| status == "pass"),
-        "a copy of the current file warns"
-    );
+    let quiet = |file: &Table| {
+        fx.write(path, &toml::to_string(file).expect("a file"));
+        let status = status();
+        assert!(
+            status.as_ref().is_none_or(|status| status == "pass"),
+            "{status:?} for {file}"
+        );
+    };
 
-    // The copy comes from an earlier version of the program.
-    file.insert("shipped_version".to_owned(), "0.0.1".into());
+    // The user changed the copy, and the shipped file is still the same.
     file.insert("port".to_owned(), 29_999.into());
+    quiet(&file);
+    let mut unmarked = file.clone();
+    unmarked.remove("shipped_checksum");
+    quiet(&unmarked);
+
+    // The copy comes from another shipped file than the current one.
+    file.insert("shipped_checksum".to_owned(), checksum(&other).into());
     let text = toml::to_string(&file).expect("a file");
     fx.write(path, &text);
 
