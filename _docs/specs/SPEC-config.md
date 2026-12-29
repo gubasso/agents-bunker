@@ -127,7 +127,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=config::unknown_key_is_an
 
 If the configuration holds a credential as a plain string, then the program MUST reject the configuration and name the two forms of a secret source, `file` and `command`.
 
-A login in an address, such as `https://<user>:<password>@<host>`, and a parameter in the `remote` of a storage service count too.
+A login in an address, such as `https://<user>:<password>@<host>`, a `?` or `#` part in the address of a service, and a parameter in the `remote` of a storage service count too. The values under `env` and the text of `push_help` are visible by choice, so the program does not judge them.
 
 #### Scenario: A pasted token
 
@@ -193,7 +193,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=config::list_shows_values
 
 Where a command reads the configuration for a context, the program MUST use the project of the current folder, unless `--project` names another one or `--general` selects none.
 
-A value of `--project` that starts with `/`, `~`, or `.` is a folder. Each other value is the name of a repository, and the project tables of that name apply in every service. For a folder, those tables apply only in the service that has the address of its `origin`. A folder that does not exist, and `--project` together with `--general`, are usage errors.
+A value of `--project` that starts with `/`, `~`, or `.` is a folder. Each other value is the name of a repository, and the project tables of that name apply in every service. For a folder, those tables apply only in the service that has the address of its `origin`. A folder that does not exist, and `--project` together with `--general`, are usage errors. A folder whose repository git refuses to read is one too, such as one with a `.git` file that leads to nothing.
 
 #### Scenario: The same key in two contexts
 

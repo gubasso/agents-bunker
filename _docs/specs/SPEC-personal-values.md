@@ -90,6 +90,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=personal_values::file_nam
 
 The program MUST print the same path for the main checkout and for each linked worktree of a repository.
 
+A repository with no `origin` for which git names no main checkout is an exception, such as one with a separate git folder.
+
 #### Scenario: Two worktrees
 
 - GIVEN `foo` has the linked worktree `foo@fix`
@@ -124,13 +126,19 @@ Verify: `cargo nextest run --test acceptance -E 'test(=personal_values::any_tool
 
 ### `personal-values:secret-names-are-removed` — A secret of the shell does not enter the jail
 
-When a session starts, the jail MUST remove each variable that the secret file of the project names, whatever its value is.
+When a session starts, the jail MUST remove each variable that a file in the folder of the secret values names, whatever its value is.
 
-`agents-bunker run` reads the names on the host before the jail starts. If it cannot read the file, then the start stops with exit code 70.
+The files of all projects count, because an agent can change the `origin` that names the file of its project. A variable that the configuration sets stays. `agents-bunker run` reads the names on the host before the jail starts. If it cannot read a file, then the start stops with exit code 70.
 
 #### Scenario: A shell that already loaded the secret
 
 - GIVEN the secret file of `foo` names `API_KEY`, and the shell of the user loaded it
+- WHEN the user runs `agents-bunker run -- env` in `~/Projects/foo`
+- THEN no line of the output starts with `API_KEY=`
+
+#### Scenario: A changed origin
+
+- GIVEN the same shell, and an agent changed the `origin` of `foo` to another address
 - WHEN the user runs `agents-bunker run -- env` in `~/Projects/foo`
 - THEN no line of the output starts with `API_KEY=`
 
