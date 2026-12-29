@@ -174,15 +174,21 @@ Verify: reviewer confirms that the test of each shipped large file tool ran agai
 
 Where a project is listed and no setting refuses it, each shipped forge file MUST allow issues, comments, labels, reviews that do not approve, pull requests, and merges.
 
-The forge decides whether a merge is possible, by its own rules.
+The forge decides whether a merge is possible, by its own rules. The [interface contract](./SPEC-shipped-files/interface-contract.md#changes-through-graphql-on-github) lists each GraphQL change that the file `github` names. `gateway:unnamed-mutation-is-refused` refuses each other one.
 
 One case on GitHub is an exception, by `shipped-files:risky-actions-are-refused-by-default`: a review, and each GraphQL request, such as a comment of `gh pr comment` and the text of a pull request of `gh pr create`, is refused when its text quotes a word for an approval. A comment through REST passes. The user documentation says this in one sentence.
 
+#### Scenario: An issue for a project board
+
+- GIVEN the default configuration, a listed project on GitHub, and a project board of the user
+- WHEN an agent runs `gh issue create` with a title, a text, and `--project`
+- THEN one new issue exists, the board is unchanged, stderr says that only the board did not change and that the issue exists already, and the log of the gateway has no new line
+
 #### Scenario: A merge that the forge refuses
 
-- GIVEN `acme/foo` is listed, and the forge requires an approval
-- WHEN an agent merges a pull request that has none
-- THEN the request reaches the forge, and the agent sees the refusal of the forge
+- GIVEN `acme/foo` is listed, `acme/bar` is not, and the forge requires an approval
+- WHEN an agent merges a pull request that has none in `acme/foo`, through REST and through GraphQL, and then does the same in `acme/bar`
+- THEN the first two requests reach the forge, and the agent sees the refusal of the forge, and the other two get 403 from the gateway
 
 Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::daily_work_passes_by_default)'`
 
@@ -206,23 +212,17 @@ On GitHub, the gateway finds an approval by the word `APPROVE`, in capitals, any
 - WHEN a client approves with a REST review, in plain text and with JSON escapes, and then with GraphQL: the value in the query, in `variables`, in the default value of a variable, and with JSON escapes, and the mutation under an alias, in a fragment, and as the second one
 - THEN each answer is 403, and each reason names `approve`
 
-#### Scenario: A text that quotes an approval
+#### Scenario: A text that quotes an approval or a delete
 
 - GIVEN the default configuration and a listed project on GitHub
-- WHEN a client sends the text `APPROVE` as a comment through REST, as a comment through GraphQL, and in a review that does not approve
-- THEN the first reaches the forge, and the other two get 403 with a reason that names `approve`
+- WHEN a client sends the text `APPROVE` as a comment through REST, as a comment through GraphQL, and in a review that does not approve, and then the text `deleteIssue` as a comment through GraphQL
+- THEN the first and the last reach the forge, and the other two get 403 with a reason that names `approve`
 
 #### Scenario: Each form of a delete
 
 - GIVEN the default configuration and a listed project on GitHub
 - WHEN a client sends a REST `DELETE`, and then the mutation `deleteIssue` alone, under an alias, in a fragment, as the second mutation, and with JSON escapes
 - THEN each answer is 403, and each reason names `delete`
-
-#### Scenario: A text that quotes a delete
-
-- GIVEN the default configuration and a listed project on GitHub
-- WHEN a client sends a comment through GraphQL with the text `deleteIssue`
-- THEN the comment reaches the forge
 
 #### Scenario: A body with no clear action
 
@@ -260,11 +260,11 @@ Each shipped forge file MUST decide by the setting `push` each request that writ
 
 A push through git has two requests, the question for the refs and the upload. Both count as `push`, so `push = true` opens both.
 
-#### Scenario: A commit through the API
+#### Scenario: A commit through the API and an agent of the forge
 
-- GIVEN `push` is refused
-- WHEN an agent creates a file with the REST API of the forge, and then with a GraphQL mutation
-- THEN both answers are 403, and both reasons name `push`
+- GIVEN `push` is refused, and a project on GitHub is listed
+- WHEN a client creates a file with REST and then with GraphQL, gives an issue the assignee `copilot-swe-agent[bot]` in both ways, and then sends `createIssue` with `agentAssignment`
+- THEN each answer is 403, the first four reasons name `push`, and the last one names `agentAssignment` as the field to leave out
 
 Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::push_covers_every_way_to_change_a_ref)'`
 

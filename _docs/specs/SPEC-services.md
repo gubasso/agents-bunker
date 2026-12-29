@@ -95,6 +95,12 @@ A project name can end in `/*` to list every project of an owner. For each actio
 - WHEN an agent comments on an issue of `other/lib`
 - THEN the answer is 403, and the reason says that the project is not listed
 
+#### Scenario: A change that names two projects
+
+- GIVEN `acme/foo` is listed, `acme/bar` is not, and two rules of a service file name the change `linkItems`, one with the field `itemId` and one with `otherItemId`
+- WHEN a client sends that change for two items of `acme/foo`, then for one of each project, then one request with both changes under aliases, and then the first change again with the ids in its text
+- THEN only the first one reaches the service, the next two reasons say that `acme/bar` is not listed, and the last one names the field and `variables`
+
 Verify: `cargo nextest run --test acceptance -E 'test(=services::writes_need_a_listed_project)'`
 
 ### `services:setting-never-exceeds-the-credential` — A setting never exceeds the credential

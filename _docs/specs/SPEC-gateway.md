@@ -208,7 +208,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::new_credential_n
 
 ### `gateway:gateway-keeps-no-record-of-requests` — The gateway keeps no record of a request
 
-The gateway MUST log only its own start, stop, and errors, and write no header and no body of a request or an answer into any line of its log. This holds for each header name, for each level of a line, for the headers that the gateway adds itself, such as the credential of a service, and for the lines of a program that the gateway starts.
+The gateway MUST log only its own start, stop, and errors, and the line of `gateway:unnamed-mutation-is-refused`, and write no header and no body of a request or an answer into any line of its log. This holds for each header name, for each level of a line, for the headers that the gateway adds itself, such as the credential of a service, and for the lines of a program that the gateway starts. The one exception is the name of a mutation in that line.
 
 #### Scenario: Search the journal
 
@@ -280,7 +280,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::service_can_have
 
 ### `gateway:body-can-name-the-project` — A body can name the project
 
-Where a rule states how the body names its project, the gateway MUST take the project from the field of the body, or ask the service for the project of an id with the credential of the service. The same holds for an id in the path. The question is a read, and it is the only request that a decision can send.
+Where a rule states how the body names its project, the gateway MUST take the project from the field of the body, or ask the service for the project of an id with the credential of the service. The same holds for an id in the path. The question is a read, and it is the only request that a decision can send. Where the gateway does not find the field that a rule expects, it refuses the request, and the reason names the field.
 
 #### Scenario: A pull request through an internal id
 
@@ -292,13 +292,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::body_can_name_th
 
 ### `gateway:unnamed-mutation-is-refused` — A mutation that no rule names is refused
 
-If a GraphQL request holds a mutation that no rule names, then the gateway MUST refuse the request, also when a rule allows each query.
+If a GraphQL request holds a mutation that no rule names, then the gateway MUST refuse the request, also when a rule allows each query. For each such mutation, the gateway writes one line to its log, `unnamed mutation <service> <name>`, and the journal adds the time. The name is that of the mutation in the schema, and never an alias. It counts only in the form of a GraphQL name, and it is cut at 64 characters. The line holds nothing else of the request, and no other refusal and no probe writes one. The user documentation gives the command that lists the names with their counts, `journalctl --user -u agents-bunker -o cat | grep -o 'unnamed mutation .*' | sort | uniq -c`. It says how to allow one: the user adds the name to `graphql.mutations` of a rule in their own copy of the service file, and that copy gets no update.
 
 #### Scenario: A new mutation of a forge
 
 - GIVEN a rule allows each GraphQL query, and no rule names the mutation `archiveProject`
-- WHEN a client sends one request that holds a query and that mutation
-- THEN the answer is 403, and the reason names the mutation
+- WHEN a client sends one request that holds a query and that mutation, with the alias `note` and an argument
+- THEN the answer is 403, the reason names the mutation, and one new line in the log holds the service and `archiveProject`, and neither the alias nor the argument
 
 Verify: `cargo nextest run --test acceptance -E 'test(=gateway::unnamed_mutation_is_refused)'`
 
