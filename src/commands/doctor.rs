@@ -4,14 +4,19 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
+use super::config;
 use crate::cli::DoctorArgs;
 use crate::context::Context;
+use crate::domain::key::printable;
 use crate::error::{AppError, Exit};
 use crate::output;
-use crate::services::diagnosis::{Check, Report, Status, config};
+use crate::services::diagnosis::{self, Check, Report, Status};
+use crate::services::project::Project;
 
 pub fn doctor(context: &Context<'_>, arguments: &DoctorArgs) -> Result<Exit, AppError> {
-    let report = config(context);
+    let project = &arguments.project;
+    let project = Project::find(context, project.project.as_deref(), project.general)?;
+    let report = diagnosis::config(context, &project);
     if arguments.json {
         output::json(Body::from(&report))?;
     } else {
@@ -26,6 +31,12 @@ pub fn doctor(context: &Context<'_>, arguments: &DoctorArgs) -> Result<Exit, App
 fn plain(report: &Report) -> String {
     let mut text = String::new();
     // A write to a string never fails.
+    let names = ["project", "repository", "service"];
+    for (name, fact) in names.iter().zip(report.scope.facts()) {
+        let fact = fact.map(printable);
+        let _ = writeln!(text, "{name}: {}", fact.as_deref().unwrap_or("-"));
+    }
+    text.push_str(&config::plain(&report.values, false));
     for check in &report.checks {
         let status = match check.status {
             Status::Pass => "pass",
@@ -53,6 +64,8 @@ struct Body<'a> {
     status: Status,
     skipped: &'a [&'static str],
     checks: &'a [Check],
+    #[serde(flatten)]
+    values: config::Body<'a>,
     problems: Vec<Row<'a>>,
 }
 
@@ -72,6 +85,7 @@ impl<'a> From<&'a Report> for Body<'a> {
             status: report.status(),
             skipped: &report.skipped,
             checks: &report.checks,
+            values: config::Body::new(&report.scope, &report.values, false),
             problems: problems
                 .map(|problem| Row {
                     origin: &problem.origin,

@@ -2,6 +2,9 @@
 
 pub mod document;
 pub mod key;
+pub mod level;
 pub mod problem;
+pub mod project;
 pub mod schema;
 pub mod text;
+pub mod value;

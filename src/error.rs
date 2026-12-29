@@ -23,6 +23,10 @@ pub enum AppError {
     Usage { message: String, next: String },
     #[error("no catalog entry has the name {0}")]
     UnknownEntry(String),
+    #[error("no enabled service has the name {0}")]
+    UnknownService(String),
+    #[error("the host has no program `{0}`")]
+    NoProgram(&'static str),
     #[error("the configuration holds an error:{}", lines_of(.0))]
     InvalidConfig(Vec<Problem>),
     #[error("the output cannot be written: {0}")]
@@ -43,6 +47,8 @@ impl AppError {
         match self {
             Self::Usage { .. } => "usage",
             Self::UnknownEntry(_) => "unknown-entry",
+            Self::UnknownService(_) => "unknown-service",
+            Self::NoProgram(_) => "unsupported-system",
             Self::InvalidConfig(_) => "invalid-config",
             Self::Output(_) => "output-failed",
         }
@@ -50,9 +56,9 @@ impl AppError {
 
     pub const fn exit(&self) -> Exit {
         match self {
-            Self::Usage { .. } | Self::UnknownEntry(_) => Exit::Usage,
+            Self::Usage { .. } | Self::UnknownEntry(_) | Self::UnknownService(_) => Exit::Usage,
             Self::InvalidConfig(_) => Exit::Config,
-            Self::Output(_) => Exit::Unavailable,
+            Self::NoProgram(_) | Self::Output(_) => Exit::Unavailable,
         }
     }
 
@@ -61,6 +67,8 @@ impl AppError {
         match self {
             Self::Usage { next, .. } => next,
             Self::UnknownEntry(_) => "agents-bunker catalog list",
+            Self::UnknownService(_) => "agents-bunker service list",
+            Self::NoProgram(_) => "install the program, and put it on the PATH",
             Self::InvalidConfig(_) => "agents-bunker doctor config",
             Self::Output(_) => {
                 "make sure that the output can be written, and run the command again"

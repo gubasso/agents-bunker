@@ -2,3 +2,4 @@
 //! test uses a fake.
 
 pub mod files;
+pub mod git;

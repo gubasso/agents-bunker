@@ -130,7 +130,7 @@ impl<F: Form> JsonSchema for Text<F> {
 }
 
 /// A path starts at the home folder, at the root, or with a variable.
-fn is_path(text: &str) -> bool {
+pub fn is_path(text: &str) -> bool {
     text.starts_with("~/")
         || text.starts_with('/')
         || text.strip_prefix('$').is_some_and(|rest| {
@@ -207,12 +207,14 @@ pub struct OfAddress;
 
 impl Form for OfAddress {
     const NAME: &str = "address";
-    const ACCEPTED: &str =
-        "an `https://`, `http://`, or `ssh://` address with no login, except the user of `ssh://`";
+    const ACCEPTED: &str = "an `https://`, `http://`, or `ssh://` address with no `?`, no `#`, and no login, except the user of `ssh://`";
     const TEMPTS: bool = true;
 
+    /// A query and a fragment can hold a token.
     fn accepts(text: &str) -> bool {
-        if text.contains(|letter: char| letter.is_whitespace() || letter.is_control()) {
+        let is_wrong =
+            |letter: char| letter.is_whitespace() || letter.is_control() || "?#".contains(letter);
+        if text.contains(is_wrong) {
             return false;
         }
         let Some((scheme, rest)) = text.split_once("://") else {
@@ -241,11 +243,12 @@ pub struct OfRemote;
 impl Form for OfRemote {
     const NAME: &str = "remote";
     const TYPE: &str = "string";
-    const ACCEPTED: &str = "a remote name of the rclone configuration, `:`, and an optional path";
+    const ACCEPTED: &str = "a remote name of the rclone configuration, `:`, and an optional path that does not start with `//`";
     const TEMPTS: bool = true;
 
     /// The other forms of rclone take parameters, such as a password. The
-    /// documentation of rclone gives the characters of a name.
+    /// documentation of rclone gives the characters of a name. A path that starts
+    /// with `//` is the rest of an address, which can hold a login.
     fn accepts(text: &str) -> bool {
         text.split_once(':').is_some_and(|(name, path)| {
             !name.is_empty()
@@ -254,6 +257,7 @@ impl Form for OfRemote {
                 && name
                     .chars()
                     .all(|letter| letter.is_alphanumeric() || "_-.+@ ".contains(letter))
+                && !path.starts_with("//")
                 && !path.contains(char::is_control)
         })
     }
@@ -331,6 +335,11 @@ mod tests {
                 "https:///a",
                 "ftp://a",
                 "https://a b",
+                "https://ada:abc@a",
+                "https://a/x?token=abc",
+                "https://a?token=abc",
+                "https://a/x#abc",
+                "ssh://git@a/x?token=abc",
             ],
         );
         check::<OfRemote>(
@@ -339,6 +348,7 @@ mod tests {
                 "cloud-crypt:a/b",
                 "my cloud_1.a+b@c:",
                 "nuage\u{e9}:a:b",
+                "cloud:/a//b",
             ],
             &[
                 "",
@@ -351,6 +361,8 @@ mod tests {
                 " a:",
                 "a :",
                 "a:\n",
+                "https://ada:abc@h.example/x",
+                "sftp://h.example/x",
             ],
         );
         check::<OfVariableName>(&["A", "MY_KEY"], &["", "A=1", "A\n"]);

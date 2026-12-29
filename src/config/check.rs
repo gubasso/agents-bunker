@@ -10,6 +10,7 @@ use crate::catalog::types::{RenewalMethod, ServiceFile, ToolKind};
 use crate::domain::document::Document;
 use crate::domain::key::Key;
 use crate::domain::problem::{Fault, Problem, Quoted};
+use crate::domain::project::is_name;
 use crate::domain::text::PathText;
 
 /// Reads the catalog files that the configuration uses, and returns each mistake
@@ -42,8 +43,11 @@ pub fn check(
     found.ports(config, used.as_ref().ok());
     for (name, service) in &config.services {
         let file = used.as_ref().ok();
-        let file = file.and_then(|used| used.services.get(template(name, service)));
+        let file = file.and_then(|used| used.services.get(service.template(name)));
         found.credentials(name, service);
+        for project in service.projects.keys().filter(|project| !is_name(project)) {
+            found.add(&["services", name, "projects", project], Fault::NoProject);
+        }
         if let Some(file) = file {
             found.service(name, service, file);
         }
@@ -62,11 +66,6 @@ pub fn check(
     }
 }
 
-/// The name of the service file of a service.
-fn template<'a>(name: &'a str, service: &'a Service) -> &'a str {
-    service.template.as_deref().unwrap_or(name)
-}
-
 /// Each catalog file that the configuration names, with the path of its key.
 fn named_files(config: &Config) -> Vec<(Kind, &str, Vec<String>)> {
     let path = |parts: &[&str]| parts.iter().map(|&part| part.to_owned()).collect();
@@ -80,7 +79,7 @@ fn named_files(config: &Config) -> Vec<(Kind, &str, Vec<String>)> {
     for (name, service) in &config.services {
         let mut parts = vec!["services", name];
         parts.extend(service.template.as_ref().map(|_| "template"));
-        named.push((Kind::Services, template(name, service), path(&parts)));
+        named.push((Kind::Services, service.template(name), path(&parts)));
     }
     for (folder, project) in &config.projects {
         if let Some(tool) = &project.large_files.tool {
@@ -121,7 +120,7 @@ impl Found<'_> {
     fn ports(&mut self, config: &Config, used: Option<&InUse>) {
         let mut taken: BTreeMap<Port, &str> = BTreeMap::new();
         for (name, service) in &config.services {
-            let of_file = || Some(used?.services.get(template(name, service))?.port);
+            let of_file = || Some(used?.services.get(service.template(name))?.port);
             let Some(port) = service.port.or_else(of_file) else {
                 continue;
             };
@@ -172,7 +171,7 @@ impl Found<'_> {
         ] {
             let renewal = file.credential.renew.as_ref();
             if set && renewal.is_none_or(|renewal| renewal.method != method) {
-                let entry = Quoted::entry(Kind::Services.name(), template(name, service));
+                let entry = Quoted::entry(Kind::Services.name(), service.template(name));
                 let fault = Fault::NoRenewal {
                     method: text,
                     entry,

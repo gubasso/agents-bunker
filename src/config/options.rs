@@ -4,8 +4,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::types::Config;
-use crate::domain::key::{Key, quoted};
+use crate::domain::key::Key;
 use crate::domain::schema::{Node, Schema};
+use crate::domain::value::line_of;
 
 /// One available setting.
 #[derive(Debug, Serialize)]
@@ -108,7 +109,11 @@ impl Setting {
             Value::String(text) => text.clone(),
             other => other.to_string(),
         });
-        let default = self.default.as_ref().map(toml_of);
+        let default = self
+            .default
+            .as_ref()
+            .and_then(|default| toml::Value::try_from(default).ok())
+            .map(|default| line_of(&default));
         [
             &self.key,
             &self.type_name,
@@ -117,19 +122,6 @@ impl Setting {
             &self.description,
         ]
         .join("\t")
-    }
-}
-
-/// A value of TOML on one line.
-fn toml_of(value: &Value) -> String {
-    match value {
-        Value::String(text) => quoted(text),
-        Value::Array(list) => {
-            let list: Vec<String> = list.iter().map(toml_of).collect();
-            format!("[{}]", list.join(", "))
-        }
-        // No default is a table with entries.
-        other => other.to_string(),
     }
 }
 

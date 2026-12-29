@@ -4,6 +4,7 @@
   lib,
   rustPlatform,
   aws-lc,
+  git,
   pkg-config,
 }:
 
@@ -32,6 +33,8 @@ rustPlatform.buildRustPackage {
   buildInputs = [ aws-lc ];
 
   # The unit tests of the program. The acceptance tests have their own command.
+  # A unit test reads a repository with git.
+  nativeCheckInputs = [ git ];
   cargoTestFlags = [ "--bins" ];
 
   meta = {

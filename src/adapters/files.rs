@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Reads files and folders. No function changes one.
 pub trait Files {
@@ -14,6 +14,8 @@ pub trait Files {
     /// Tells whether nothing stands at a path. A link to nothing is something:
     /// its user wants the settings that it lost, such as a hidden folder.
     fn is_missing(&self, path: &Path) -> bool;
+    /// The absolute path of a folder, with each link followed.
+    fn real_folder(&self, path: &Path) -> io::Result<PathBuf>;
 }
 
 /// The files of the host.
@@ -38,6 +40,15 @@ impl Files for HostFiles {
         // The deepest part that is there can be a link to nothing.
         let there = path.ancestors().find(|path| !is_nothing(path));
         is_nothing(path) && there.is_none_or(Path::exists)
+    }
+
+    fn real_folder(&self, path: &Path) -> io::Result<PathBuf> {
+        let real = path.canonicalize()?;
+        if real.is_dir() {
+            Ok(real)
+        } else {
+            Err(io::ErrorKind::NotADirectory.into())
+        }
     }
 }
 
@@ -73,7 +84,6 @@ mod tests {
 #[cfg(test)]
 pub mod fake {
     use std::collections::BTreeMap;
-    use std::path::PathBuf;
 
     use super::*;
 
@@ -103,6 +113,11 @@ pub mod fake {
 
         fn is_missing(&self, path: &Path) -> bool {
             !self.0.keys().any(|file| file.starts_with(path))
+        }
+
+        /// Each folder exists, and no path is a link.
+        fn real_folder(&self, path: &Path) -> io::Result<PathBuf> {
+            Ok(path.to_owned())
         }
     }
 }

@@ -8,7 +8,8 @@ use std::fmt;
 use std::io;
 
 use super::key::{Key, printable, quoted};
-use super::text::{Form as _, OfPath, OfVariableName};
+use super::project::is_name;
+use super::text::{Form as _, OfPath, OfVariableName, is_path};
 
 /// The place of a file: its absolute path, or `<kind>/<name>` for a shipped one.
 pub type Origin = String;
@@ -66,6 +67,8 @@ pub enum Fault {
     NoAction,
     /// The name of the key is no path of a folder.
     NoFolder,
+    /// The name of the key is no name of a project.
+    NoProject,
     /// The name of the key is no name of a variable.
     NoVariable,
 }
@@ -116,9 +119,28 @@ impl Problem {
         }
     }
 
+    /// The key, with no wrong name of a project, because a user can write an
+    /// address with a login in its place.
+    /// SATISFIES config:secret-in-the-configuration-is-an-error
+    fn shown_key(&self) -> Key {
+        let mut key = self.key.clone();
+        match &mut key.0[..] {
+            [first, folder, ..] if first == "projects" && !is_path(folder) => {
+                "<folder>".clone_into(folder);
+            }
+            [first, _, table, project, ..]
+                if first == "services" && table == "projects" && !is_name(project) =>
+            {
+                "<project>".clone_into(project);
+            }
+            _ => {}
+        }
+        key
+    }
+
     /// What is wrong.
     pub fn message(&self) -> String {
-        let key = &self.key;
+        let key = self.shown_key();
         match &self.fault {
             Fault::Unreadable(why) => format!("the file cannot be read: {why}"),
             Fault::NoText => "the file is not in UTF-8".to_owned(),
@@ -152,6 +174,9 @@ impl Problem {
             }
             Fault::NoAction => format!("`{key}` names no action of the file"),
             Fault::NoFolder => format!("the last part of `{key}` must be {}", OfPath::ACCEPTED),
+            Fault::NoProject => {
+                format!("the last part of `{key}` must be the name of a project, with no `:`")
+            }
             Fault::NoVariable => format!(
                 "the last part of `{key}` must be {}",
                 OfVariableName::ACCEPTED
@@ -161,7 +186,7 @@ impl Problem {
 
     /// The next step of the user.
     pub fn next(&self) -> String {
-        let key = &self.key;
+        let key = self.shown_key();
         match &self.fault {
             Fault::Unreadable(_) | Fault::NoText | Fault::NoToml(_) | Fault::Refused => {
                 "correct the file".to_owned()
@@ -178,7 +203,9 @@ impl Problem {
             Fault::SecondCredential { .. } => format!("keep one of the two, or remove `{key}`"),
             Fault::NoRenewal { .. } => "use the key `token`".to_owned(),
             Fault::NoSsh => "use the key `token`, or an `ssh://` address".to_owned(),
-            Fault::NoFolder | Fault::NoVariable => format!("correct the name of `{key}`"),
+            Fault::NoFolder | Fault::NoProject | Fault::NoVariable => {
+                format!("correct the name of `{key}`")
+            }
             Fault::Wrong { .. }
             | Fault::ExtendsItself
             | Fault::WrongKind { .. }

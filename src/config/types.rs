@@ -14,7 +14,7 @@ use crate::domain::text::{
 };
 
 /// The whole configuration.
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     /// The format of the file.
@@ -42,7 +42,7 @@ pub struct Config {
 }
 
 /// The number of the current format, the only one so far.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 #[serde(try_from = "i64", into = "i64")]
 pub struct Format;
 
@@ -228,6 +228,13 @@ impl Default for Service {
             encrypted: true,
             permanent_delete: false,
         }
+    }
+}
+
+impl Service {
+    /// The name of the service file of the service `name`.
+    pub fn template<'a>(&'a self, name: &'a str) -> &'a str {
+        self.template.as_deref().unwrap_or(name)
     }
 }
 

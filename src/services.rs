@@ -2,3 +2,4 @@
 
 pub mod diagnosis;
 pub mod load;
+pub mod project;

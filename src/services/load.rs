@@ -4,6 +4,7 @@ use crate::catalog::check::InUse;
 use crate::catalog::entries::{Catalog, read};
 use crate::config::check::check;
 use crate::config::types::Config;
+use crate::config::values::{Scope, Values};
 use crate::context::Context;
 use crate::domain::document::Document;
 use crate::domain::problem::Problem;
@@ -15,8 +16,22 @@ const EMPTY: &str = "version = 1\n";
 #[derive(Debug)]
 pub struct Loaded {
     pub document: Document,
+    pub config: Config,
     pub catalog: Catalog,
     pub used: InUse,
+}
+
+impl Loaded {
+    /// The values in use for a project.
+    pub fn values(&self, scope: &Scope) -> Values {
+        Values::new(
+            &self.document,
+            &self.config,
+            &self.catalog,
+            &self.used,
+            scope,
+        )
+    }
 }
 
 /// Reads the configuration, or returns each mistake in it and in the catalog
@@ -28,6 +43,7 @@ pub fn load(context: &Context<'_>) -> Result<Loaded, Vec<Problem>> {
     let used = check(&document, &config, &catalog)?;
     Ok(Loaded {
         document,
+        config,
         catalog,
         used,
     })
@@ -40,7 +56,7 @@ pub fn catalog(context: &Context<'_>) -> Result<Catalog, Problem> {
 fn document(context: &Context<'_>) -> Result<Document, Problem> {
     if !context.file_is_named && context.files.is_missing(&context.file) {
         let origin = context.file.to_string_lossy().into_owned();
-        return Ok(Document::of_text(origin, EMPTY.to_owned()));
+        return Ok(Document::of_no_file(origin, EMPTY.to_owned()));
     }
     read(context.files, &context.file)
 }
@@ -54,6 +70,7 @@ mod tests {
     use super::*;
     use crate::adapters::files::HostFiles;
     use crate::adapters::files::fake::FakeFiles;
+    use crate::adapters::git::fake::FakeGit;
     use crate::catalog::entries::Kind;
     use crate::domain::problem::Fault;
 
@@ -66,12 +83,18 @@ mod tests {
         rules = []\n";
 
     fn load_files(files: &FakeFiles, is_named: bool) -> Result<Loaded, Vec<Problem>> {
-        load(&Context {
+        load(&context(files, is_named))
+    }
+
+    fn context(files: &FakeFiles, is_named: bool) -> Context<'_> {
+        Context {
             files,
+            git: &FakeGit(None),
+            variable: &|name| (name == "HOME").then(|| "/home/user".into()),
             folder: PathBuf::from(FOLDER),
             file: PathBuf::from(FILE),
             file_is_named: is_named,
-        })
+        }
     }
 
     /// The files of a user with this configuration.
@@ -110,6 +133,8 @@ mod tests {
             std::os::unix::fs::symlink(home.path().join("nothing"), place).expect("a link");
             let context = Context {
                 files: &HostFiles,
+                git: &FakeGit(None),
+                variable: &|_| None,
                 file: folder.join("config.toml"),
                 folder,
                 file_is_named: false,
@@ -233,8 +258,23 @@ mod tests {
                 "[jail.env]\n\"A=B\" = \"abc\"\n[projects.foo.env]\n\"\" = \"abc\"",
                 &[
                     "config.toml:3 the last part of `jail.env.\"A=B\"` must be a variable name with no `=`",
-                    "config.toml:4 the last part of `projects.foo` must be a path that starts with `~/`, `/`, or a variable such as `$HOME`",
-                    "config.toml:5 the last part of `projects.foo.env.\"\"` must be a variable name with no `=`",
+                    "config.toml:4 the last part of `projects.\"<folder>\"` must be a path that starts with `~/`, `/`, or a variable such as `$HOME`",
+                    "config.toml:5 the last part of `projects.\"<folder>\".env.\"\"` must be a variable name with no `=`",
+                ],
+            ),
+            (
+                "[projects.\"https://ada:abc@h.example/x\"]\n[services.github.projects.\"https://ada:abc@h.example/x\"]\n[services.github.projects.\"ada:abc@h.example/x\"]",
+                &[
+                    "config.toml:2 the last part of `projects.\"<folder>\"` must be a path that starts with `~/`, `/`, or a variable such as `$HOME`",
+                    "config.toml:3 the last part of `services.github.projects.\"<project>\"` must be the name of a project, with no `:`",
+                    "config.toml:4 the last part of `services.github.projects.\"<project>\"` must be the name of a project, with no `:`",
+                ],
+            ),
+            (
+                "[projects.\"https://ada:abc@h.example/x\"]\na = 1\n[services.github.projects.\"ada:abc@h.example/x\"]\nb = 1",
+                &[
+                    "config.toml:3 unknown key `projects.\"<folder>\".a`",
+                    "config.toml:5 unknown key `services.github.projects.\"<project>\".b`",
                 ],
             ),
             (
@@ -271,8 +311,10 @@ mod tests {
             ("services.github.key_created = 2026-01-31T10:00:00Z", format!("{service}key_created` is wrong: it must be a date, such as 2026-01-31")),
             ("services.github.allow = 2026-01-31", format!("{service}allow` is wrong: it must be a table of booleans")),
             ("services.github.settings.a = 1.5", format!("{service}settings.a` is wrong: it must be a string or integer")),
-            ("services.github.url = \"https://user:abc@github.example\"", format!("{service}url` is wrong: it must be an `https://`, `http://`, or `ssh://` address with no login, except the user of `ssh://`, and a secret comes from `{{ file = \"<path>\" }}` or `{{ command = \"<command>\" }}`")),
-            ("services.github.remote = \":webdav,pass=abc:\"", format!("{service}remote` is wrong: it must be a remote name of the rclone configuration, `:`, and an optional path, and a secret comes from `{{ file = \"<path>\" }}` or `{{ command = \"<command>\" }}`")),
+            ("services.github.url = \"https://user:abc@github.example\"", format!("{service}url` is wrong: it must be an `https://`, `http://`, or `ssh://` address with no `?`, no `#`, and no login, except the user of `ssh://`, and a secret comes from `{{ file = \"<path>\" }}` or `{{ command = \"<command>\" }}`")),
+            ("services.github.url = \"https://github.example/x?token=abc\"", format!("{service}url` is wrong: it must be an `https://`, `http://`, or `ssh://` address with no `?`, no `#`, and no login, except the user of `ssh://`, and a secret comes from `{{ file = \"<path>\" }}` or `{{ command = \"<command>\" }}`")),
+            ("services.github.remote = \":webdav,pass=abc:\"", format!("{service}remote` is wrong: it must be a remote name of the rclone configuration, `:`, and an optional path that does not start with `//`, and a secret comes from `{{ file = \"<path>\" }}` or `{{ command = \"<command>\" }}`")),
+            ("services.github.remote = \"https://user:abc@cloud.example/x\"", format!("{service}remote` is wrong: it must be a remote name of the rclone configuration, `:`, and an optional path that does not start with `//`, and a secret comes from `{{ file = \"<path>\" }}` or `{{ command = \"<command>\" }}`")),
         ] {
             assert_eq!(mistakes(&user(config)), [format!("config.toml:2 {expected}")]);
         }

@@ -4,6 +4,10 @@
 mod catalog;
 mod config;
 mod doctor;
+mod service;
+
+#[cfg(test)]
+pub use config::plain_and_json;
 
 use std::ffi::OsString;
 
@@ -11,7 +15,8 @@ use clap::Parser as _;
 use clap::error::ErrorKind;
 
 use crate::adapters::files::HostFiles;
-use crate::cli::{CatalogCommand, Cli, Command, ConfigCommand};
+use crate::adapters::git::HostGit;
+use crate::cli::{CatalogCommand, Cli, Command, ConfigCommand, ServiceCommand};
 use crate::context::Context;
 use crate::error::{AppError, Exit};
 use crate::output;
@@ -30,12 +35,16 @@ pub fn run(arguments: &[OsString]) -> Exit {
 }
 
 fn dispatch(command: &Command) -> Result<Exit, AppError> {
-    let context = || Context::new(&HostFiles, |name| std::env::var_os(name));
+    let variable = |name: &str| std::env::var_os(name);
+    let context = || Context::new(&HostFiles, &HostGit, &variable);
     match command {
+        Command::Config(ConfigCommand::List(arguments)) => config::list(&context()?, arguments),
+        Command::Config(ConfigCommand::Get(arguments)) => config::get(&context()?, arguments),
         Command::Config(ConfigCommand::Options(arguments)) => config::options(arguments),
         Command::Config(ConfigCommand::Migrate) => config::migrate(&context()?),
         Command::Catalog(CatalogCommand::List(arguments)) => catalog::list(&context()?, arguments),
         Command::Catalog(CatalogCommand::View(arguments)) => catalog::view(&context()?, arguments),
+        Command::Service(ServiceCommand::List(arguments)) => service::list(&context()?, arguments),
         Command::Doctor(arguments) => doctor::doctor(&context()?, arguments),
     }
 }

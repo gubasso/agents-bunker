@@ -56,7 +56,7 @@ impl Document {
                 let end = why.utf8_error().valid_up_to();
                 Err(Problem {
                     origin,
-                    line: Some(line_at(why.as_bytes(), end)),
+                    line: Some(LineEnds::of(why.as_bytes()).line(end)),
                     key: Key::default(),
                     fault: Fault::NoText,
                 })
@@ -66,16 +66,17 @@ impl Document {
 
     /// Takes the text of a file. A text that is no TOML still has its place.
     pub fn of_text(origin: Origin, text: String) -> Self {
+        let ends = LineEnds::of(text.as_bytes());
         let content = match DeTable::parse(&text) {
             Ok(table) => {
                 let mut lines = BTreeMap::new();
                 let table = DeValue::Table(table.into_inner());
-                let value = content(&table, &text, &[], &mut lines);
+                let value = content(&table, &ends, &[], &mut lines);
                 Ok(Content { value, lines })
             }
             Err(why) => Err(Problem {
                 origin: origin.clone(),
-                line: why.span().map(|span| line_at(text.as_bytes(), span.start)),
+                line: why.span().map(|span| ends.line(span.start)),
                 key: Key::default(),
                 // The parser puts no text of the file into its message. The
                 // message of a later step can hold a value.
@@ -87,6 +88,16 @@ impl Document {
             text,
             content,
         }
+    }
+
+    /// Takes the text that stands for a missing file. No file sets its keys, so
+    /// none of them has a line.
+    pub fn of_no_file(origin: Origin, text: String) -> Self {
+        let mut document = Self::of_text(origin, text);
+        if let Ok(content) = &mut document.content {
+            content.lines.clear();
+        }
+        document
     }
 
     /// Reads the document as the type `T`, or returns each mistake in it.
@@ -111,6 +122,13 @@ impl Document {
     /// The text of a key at the top level.
     pub fn text_of(&self, key: &str) -> Option<&str> {
         self.content.as_ref().ok()?.value.get(key)?.as_str()
+    }
+
+    /// The line of a key, or nothing where the file does not set it.
+    pub fn line<S: AsRef<str>>(&self, path: &[S]) -> Option<usize> {
+        let path: Vec<String> = path.iter().map(|part| part.as_ref().to_owned()).collect();
+        let line = self.content.as_ref().ok()?.lines.get(&path)?;
+        Some(line.key)
     }
 
     /// The mistake of the value at `path`. A part of the path is a name or the
@@ -166,21 +184,21 @@ impl Content {
 /// The form of a value for the schema, with the line of each part of it.
 fn content(
     value: &DeValue<'_>,
-    text: &str,
+    ends: &LineEnds,
     path: &[String],
     lines: &mut BTreeMap<Vec<String>, Line>,
 ) -> Value {
     let mut inside = |name: String, key: usize, inner: &toml::Spanned<DeValue<'_>>| {
         let path = [path, &[name]].concat();
         let line = Line {
-            key: line_at(text.as_bytes(), key),
+            key: ends.line(key),
             table: inner
                 .get_ref()
                 .is_table()
-                .then(|| line_at(text.as_bytes(), inner.span().start)),
+                .then(|| ends.line(inner.span().start)),
         };
         lines.insert(path.clone(), line);
-        content(inner.get_ref(), text, &path, lines)
+        content(inner.get_ref(), ends, &path, lines)
     };
     match value {
         DeValue::String(text) => text.as_ref().into(),
@@ -208,13 +226,25 @@ fn integer(number: &DeInteger<'_>) -> Option<i64> {
     i64::from_str_radix(number.as_str(), number.radix()).ok()
 }
 
-/// The number of the line that holds the byte `offset`.
-fn line_at(bytes: &[u8], offset: usize) -> usize {
-    1 + bytes
-        .iter()
-        .take(offset)
-        .filter(|&&byte| byte == b'\n')
-        .count()
+/// The place of each line end of a text. One search in it gives the line of a
+/// key, and no key reads the text from its start.
+struct LineEnds(Vec<usize>);
+
+impl LineEnds {
+    fn of(bytes: &[u8]) -> Self {
+        let places = bytes.iter().enumerate();
+        Self(
+            places
+                .filter(|&(_, &byte)| byte == b'\n')
+                .map(|(place, _)| place)
+                .collect(),
+        )
+    }
+
+    /// The number of the line that holds the byte `offset`.
+    fn line(&self, offset: usize) -> usize {
+        1 + self.0.partition_point(|&end| end < offset)
+    }
 }
 
 #[cfg(test)]
