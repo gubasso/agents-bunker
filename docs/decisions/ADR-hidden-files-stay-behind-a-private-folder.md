@@ -14,7 +14,7 @@ The jail hides files such as a login. A process of the host can create or replac
 
 Chosen option: `a private folder` — nothing that the host does to an entry reaches it.
 
-A masked folder is a `--tmpfs` over the folder, mounted after the folder that holds it. The program creates a missing one on the host with mode 0700 first. Its kept parts are binds on top. To hide one file in a read-only folder, the private folder gets a bind for each other entry and then `--remount-ro`. Enforced by `jail:masked-folder-keeps-named-parts`, `tokens:secret-file-is-hidden-in-the-jail`, and `agents:agent-uses-no-server-outside`.
+A masked folder is a `--tmpfs` over the folder, mounted after the folder that holds it. The program creates a missing one on the host with mode 0700 first. Its kept parts are binds on top. To hide one file in a read-only folder, the private folder gets a bind for each other entry and then `--remount-ro`. Enforced by `jail:user-extends-the-layout`, `tokens:secret-file-is-hidden-in-the-jail`, and `agents:agent-uses-no-server-outside`.
 
 Measured on 2026-12-28 with bubblewrap 0.13.1 and Linux 7.3.10, inside a read-only folder and a writable one:
 

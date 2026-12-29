@@ -21,7 +21,7 @@ Chosen option: `a masked folder` — it hides the login for each caller.
 - Private: `.claude.json`, a file from `--file`, because Claude Code replaces it with a rename.
 - Left out: `file-history`, which can hold copies of hidden files.
 
-Enforced by `agents:login-is-hidden-where-possible` and `jail:masked-folder-keeps-named-parts`.
+Enforced by `agents:login-is-hidden-where-possible` and `jail:user-extends-the-layout`.
 
 Measured on 2026-12-28 with Claude Code 2.1.358 and bubblewrap 0.13.1, against a fake API with planted logins, with and without `CLAUDE_CONFIG_DIR`:
 
