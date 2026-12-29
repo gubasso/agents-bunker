@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use super::lists::place;
 use super::load::load;
-use super::session::{add_agent, open_places, place};
-use crate::config::types::WritablePath;
+use super::session::{add_agent, open_places};
 use crate::context::Context;
 use crate::domain::layout::Node;
 use crate::error::AppError;
@@ -30,15 +30,16 @@ pub fn missing_paths(context: &Context<'_>) -> Result<BTreeMap<PathBuf, Missing>
     }
     let open = open_places(context, &loaded)?;
     let mut missing = BTreeMap::new();
-    for listed in loaded.writable() {
-        let Some(path) = place(context, listed.text().as_str())? else {
+    for line in loaded.written().filter(|line| line.rest.is_none()) {
+        let Some(path) = place(context, &line.fixed)? else {
             continue;
         };
         let (real, node, link) = open.real(&path, &|it| context.files.node(it));
         if node == Node::Missing {
-            let kind = match listed {
-                WritablePath::Folder(_) => Node::Folder,
-                WritablePath::File(_) => Node::File,
+            let kind = if line.is_folder {
+                Node::Folder
+            } else {
+                Node::File
             };
             let path = if link.is_some() { path } else { real };
             missing.insert(path, Missing { kind, link });
@@ -60,13 +61,13 @@ mod tests {
         let agent = |name: &str| {
             format!(
                 "version = 1\ndescription = \"made up\"\ncommand = {name:?}\n\
-                 writable = [\"~/.{name}\", {{ path = \"~/.{name}.log\", kind = \"file\" }}]\n"
+                 write = [\"~/.{name}/\", \"~/.{name}.log\"]\n"
             )
         };
         let tool =
-            "version = 1\ndescription = \"made up\"\nkind = \"tool\"\nwritable = [\"~/.tool\"]\n";
+            "version = 1\ndescription = \"made up\"\nkind = \"tool\"\nwrite = [\"~/.tool/\"]\n";
         let config = "version = 1\nagents = [\"listed\"]\ntools = [\"tool\"]\n\
-            [jail]\nwritable = [\"~/own\", \"~/there\", \"$NOT_SET/a\"]\n";
+            [jail]\nwrite = [\"~/own/\", \"~/there/\", \"$NOT_SET/a/\"]\n";
         let files = FakeFiles::default()
             .with(&format!("{folder}/config.toml"), config)
             .with(&format!("{folder}/tools/tool.toml"), tool)

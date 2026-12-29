@@ -450,7 +450,7 @@ env = { EDITOR = "hammer", HAMMER = "{gateway_url}" }
             ("~/.d/k/l", false),
         ] {
             let config = format!(
-                "version = 1\njail.masked = [{{ path = \"~/.d\", keep = [\"k\"] }}]\n[projects.\"{table}\".env]\nA = \"1\"\n"
+                "version = 1\njail.write = [\"~/.d/k/\"]\n[projects.\"{table}\".env]\nA = \"1\"\n"
             );
             let files = files(&config)
                 .with("/disk/P/foo/file", "")

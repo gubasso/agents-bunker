@@ -1,9 +1,15 @@
 //! The file system of the host.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
+
+use rustix::fs::{
+    Access, AtFlags, CWD, Dir, FileType, Mode, OFlags, ResolveFlags, accessat, openat2, statat,
+};
+use rustix::io::Errno;
 
 use crate::domain::layout::Node;
 
@@ -16,6 +22,10 @@ pub trait Files {
     fn line(&self, path: &Path) -> Option<String>;
     /// The names in a folder.
     fn names(&self, folder: &Path) -> io::Result<Vec<OsString>>;
+    /// Each entry of a folder, and whether it is a folder itself. No link on the way
+    /// counts. A folder that is gone has no entry, and one that the user cannot see
+    /// whole is an error.
+    fn entries(&self, folder: &Path) -> io::Result<Vec<(OsString, bool)>>;
     /// Tells whether nothing stands at a path. A link to nothing is something:
     /// its user wants the settings that it lost, such as a hidden folder.
     fn is_missing(&self, path: &Path) -> bool;
@@ -42,6 +52,37 @@ impl Files for HostFiles {
         fs::read_dir(folder)?
             .map(|entry| Ok(entry?.file_name()))
             .collect()
+    }
+
+    /// SATISFIES jail:links-stay-links
+    fn entries(&self, folder: &Path) -> io::Result<Vec<(OsString, bool)>> {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let open = openat2(CWD, folder, flags, Mode::empty(), ResolveFlags::NO_SYMLINKS);
+        let open = match open {
+            Err(Errno::NOENT | Errno::NOTDIR) => return Ok(Vec::new()),
+            open => open?,
+        };
+        // A folder with no right to enter still lists its names.
+        accessat(&open, ".", Access::EXEC_OK, AtFlags::empty())?;
+        let mut names = Vec::new();
+        for entry in Dir::read_from(&open)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if [c".", c".."].contains(&name) {
+                continue;
+            }
+            let kind = match entry.file_type() {
+                // Some file systems do not tell the kind here.
+                FileType::Unknown => {
+                    let found = statat(&open, name, AtFlags::SYMLINK_NOFOLLOW)?;
+                    FileType::from_raw_mode(found.st_mode)
+                }
+                kind => kind,
+            };
+            let name = OsStr::from_bytes(name.to_bytes()).to_owned();
+            names.push((name, kind == FileType::Directory));
+        }
+        Ok(names)
     }
 
     fn is_missing(&self, path: &Path) -> bool {
@@ -77,9 +118,44 @@ impl Files for HostFiles {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
 
     use super::*;
+
+    /// VERIFIES jail:user-extends-the-layout
+    /// VERIFIES jail:links-stay-links
+    #[test]
+    fn a_folder_gives_each_entry_or_an_error() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = folder.path().canonicalize().expect("a real folder");
+        let path = |name: &str| root.join(name);
+        fs::create_dir_all(path("a/deep")).expect("a folder");
+        fs::write(path("a/file"), "").expect("a file");
+        symlink(path("a/deep"), path("a/link")).expect("a link");
+        symlink(path("a"), path("link")).expect("a link");
+
+        let mut found = HostFiles.entries(&path("a")).expect("the entries");
+        found.sort();
+        let expected = [("deep", true), ("file", false), ("link", false)];
+        assert_eq!(
+            found,
+            expected.map(|(name, is_folder)| (name.into(), is_folder))
+        );
+        // A folder that is gone during the search closes nothing.
+        for gone in ["none", "a/file"] {
+            assert_eq!(HostFiles.entries(&path(gone)).expect(gone), []);
+        }
+        assert!(HostFiles.entries(&path("link")).is_err());
+        assert!(HostFiles.entries(&path("link/deep")).is_err());
+        // The right to list is missing, and then the right to enter.
+        for mode in [0o300, 0o600, 0o000] {
+            let set = |mode| fs::set_permissions(path("a"), fs::Permissions::from_mode(mode));
+            set(mode).expect("the mode");
+            let is_error = HostFiles.entries(&path("a")).is_err();
+            set(0o700).expect("the mode");
+            assert!(is_error, "{mode:o}");
+        }
+    }
 
     #[test]
     fn a_link_to_nothing_is_not_missing() {
@@ -106,7 +182,7 @@ mod tests {
 
 #[cfg(test)]
 pub mod fake {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use super::*;
 
@@ -146,6 +222,15 @@ pub mod fake {
             Ok(inside
                 .filter_map(|path| Some(path.file_name()?.to_owned()))
                 .collect())
+        }
+
+        fn entries(&self, folder: &Path) -> io::Result<Vec<(OsString, bool)>> {
+            let paths = self.0.keys().chain(self.1.keys());
+            let below = paths.filter_map(|path| path.strip_prefix(folder).ok()?.iter().next());
+            let names: BTreeSet<_> = below.collect();
+            let is_folder = |name: &OsStr| self.node(&folder.join(name)) == Node::Folder;
+            let names = names.into_iter();
+            Ok(names.map(|it| (it.to_owned(), is_folder(it))).collect())
         }
 
         fn is_missing(&self, path: &Path) -> bool {

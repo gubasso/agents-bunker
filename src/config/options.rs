@@ -140,10 +140,10 @@ mod tests {
     #[test]
     fn a_prefix_selects_whole_parts() {
         for (prefix, expected) in [
-            ("jail.hidden", &["jail.hidden"][..]),
+            ("jail.show", &["jail.show"][..]),
             ("jail.env.FOO", &["jail.env"]),
             ("jail.env.FOO.more", &[]),
-            ("jail.hidden.more", &[]),
+            ("jail.show.more", &[]),
             ("jai", &[]),
             ("services.github.port", &["services.<name>.port"]),
             (

@@ -3,45 +3,60 @@ description = "Claude Code"
 command = "claude"
 skills = "~/.claude/skills"
 protected_project_files = [".claude/settings.json", ".claude/settings.local.json", ".claude/hooks", ".mcp.json"]
-read_only = [
+show = [
+  "!~/.claude/",
   "~/.claude/settings.json",
   "~/.claude/CLAUDE.md",
-  "~/.claude/skills",
-  "~/.claude/agents",
-  "~/.claude/commands",
-  "~/.claude/rules",
-  "~/.claude/plugins/cache",
-  "~/.claude/plugins/marketplaces",
+  "~/.claude/skills/",
+  "~/.claude/agents/",
+  "~/.claude/commands/",
+  "~/.claude/rules/",
+  "~/.claude/plugins/cache/",
+  "~/.claude/plugins/marketplaces/",
   "~/.claude/plugins/installed_plugins.json",
   "~/.claude/plugins/known_marketplaces.json",
-  "~/.claude/output-styles",
-  "~/.claude/hooks",
+  "~/.claude/output-styles/",
+  "~/.claude/hooks/",
   "~/.claude/statusline-command.sh",
   "~/.claude/statusline.sh",
+  "~/.claude/projects/",
+  "~/.claude/plans/",
+  "~/.claude/tasks/",
+  "~/.claude/history.jsonl",
+  # The address of a remote can hold a token.
+  "!~/.claude/plugins/**/.git/",
+  "!$CLAUDE_CONFIG_DIR/",
   "$CLAUDE_CONFIG_DIR/settings.json",
   "$CLAUDE_CONFIG_DIR/CLAUDE.md",
-  "$CLAUDE_CONFIG_DIR/skills",
-  "$CLAUDE_CONFIG_DIR/agents",
-  "$CLAUDE_CONFIG_DIR/commands",
-  "$CLAUDE_CONFIG_DIR/rules",
-  "$CLAUDE_CONFIG_DIR/plugins/cache",
-  "$CLAUDE_CONFIG_DIR/plugins/marketplaces",
+  "$CLAUDE_CONFIG_DIR/skills/",
+  "$CLAUDE_CONFIG_DIR/agents/",
+  "$CLAUDE_CONFIG_DIR/commands/",
+  "$CLAUDE_CONFIG_DIR/rules/",
+  "$CLAUDE_CONFIG_DIR/plugins/cache/",
+  "$CLAUDE_CONFIG_DIR/plugins/marketplaces/",
   "$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json",
   "$CLAUDE_CONFIG_DIR/plugins/known_marketplaces.json",
-  "$CLAUDE_CONFIG_DIR/output-styles",
-  "$CLAUDE_CONFIG_DIR/hooks",
+  "$CLAUDE_CONFIG_DIR/output-styles/",
+  "$CLAUDE_CONFIG_DIR/hooks/",
   "$CLAUDE_CONFIG_DIR/statusline-command.sh",
   "$CLAUDE_CONFIG_DIR/statusline.sh",
-]
-masked = [
-  { path = "~/.claude", keep = ["projects", "plans", "tasks"] },
-  { path = "$CLAUDE_CONFIG_DIR", keep = ["projects", "plans", "tasks"] },
+  "$CLAUDE_CONFIG_DIR/projects/",
+  "$CLAUDE_CONFIG_DIR/plans/",
+  "$CLAUDE_CONFIG_DIR/tasks/",
+  "$CLAUDE_CONFIG_DIR/history.jsonl",
+  "!$CLAUDE_CONFIG_DIR/plugins/**/.git/",
 ]
 # The logins of a Console account, by https://code.claude.com/docs/en/authentication.
 hidden_folders = ["$XDG_CONFIG_HOME/anthropic/credentials", "$ANTHROPIC_CONFIG_DIR/credentials"]
-writable = [
-  { path = "~/.claude/history.jsonl", kind = "file" },
-  { path = "$CLAUDE_CONFIG_DIR/history.jsonl", kind = "file" },
+write = [
+  "~/.claude/projects/",
+  "~/.claude/plans/",
+  "~/.claude/tasks/",
+  "~/.claude/history.jsonl",
+  "$CLAUDE_CONFIG_DIR/projects/",
+  "$CLAUDE_CONFIG_DIR/plans/",
+  "$CLAUDE_CONFIG_DIR/tasks/",
+  "$CLAUDE_CONFIG_DIR/history.jsonl",
 ]
 
 # Its own file, because the one of the user holds the keys of MCP servers.

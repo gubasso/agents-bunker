@@ -18,8 +18,10 @@ use schemars::generate::SchemaSettings;
 use schemars::transform::{RecursiveTransform, Transform};
 use serde_json::Value;
 
+use super::key::printable;
+use super::lines::Line;
 use super::problem::{Fault, Quoted};
-use super::text::FORMS;
+use super::text::{FORMS, Form as _, OfListLine};
 
 /// The form of a date for the schema. A file never gives this number, because
 /// each other fraction has the form below.
@@ -177,6 +179,12 @@ impl<'a> Node<'a> {
 
     /// The mistake of a value that the schema refuses here.
     fn wrong(self, value: &Value) -> Fault {
+        let line = value.as_str();
+        let line = line.filter(|_| self.text("format") == Some(OfListLine::NAME));
+        if let Some((line, Err(why))) = line.map(|line| (line, Line::read(line))) {
+            let (line, why) = (Quoted::path_or_pattern(line), printable(&why));
+            return Fault::BadLine { line, why };
+        }
         let accepted = self.accepted().map(|accepted| match accepted {
             Value::Array(list) => list
                 .iter()

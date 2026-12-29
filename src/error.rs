@@ -144,7 +144,7 @@ impl AppError {
             Self::NoProgram(_) => "install the program, and put it on the PATH",
             Self::InvalidConfig(_) => "agents-bunker doctor config",
             Self::NoCommand(_) => {
-                "correct the name, or show the folder of the program with `jail.read_only`"
+                "correct the name, or show the folder of the program with `jail.show`"
             }
             Self::NotExecutable(_) => "make the file executable",
             Self::ChangeableLink { .. } => {

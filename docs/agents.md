@@ -37,10 +37,10 @@ version = 1
 description = "Claude Code with one more folder"
 extends = "claude"
 command = "claude-work"
-read_only = ["~/Documents/manuals"]
+show = ["~/Documents/manuals/"]
 ```
 
-- The lists of both files join. The arguments of the extended file come first.
+- The lists of both files join, and the lines and the arguments of the extended file come first. The lines of both files count as one file, so a later line of `show` can open again what the extended file closes. [The jail](./jail.md#open-and-close-paths) states the form of a line.
 - The variables under `env` join by name. The file that extends wins.
 - In `args`, `{$NAME}` stands for the real folder of the variable `NAME` of `session.folders`. Write the quotes around it that the agent needs. If the path holds a quote, a control character, or one of `\*?[]{}`, the start stops with exit code 78. An argument with this folder does not cover a login file in another folder.
 - For each other field, the file that extends wins. A required field, such as `command`, can come from either file.
@@ -77,7 +77,7 @@ If your shell sets `CODEX_HOME` or `PI_CODING_AGENT_DIR`, the start stops with e
 
 ```toml
 [jail]
-writable = ["$CODEX_HOME"]
+write = ["$CODEX_HOME/"]
 ```
 
 A session can then write in that folder. If you also use the folder outside the jail, a session can put a command there that the agent starts on the host.
@@ -103,13 +103,13 @@ MY_AGENT_HOME = "data"
 "$XDG_DATA_HOME/my-agent" = "state"
 ```
 
-The program sets the variable to the folder. In each path of the agent file, the variable stands for that folder. With a path, the jail shows the folder at that path and sets no variable. A path of `jail.protected`, `jail.hidden`, or `jail.masked` wins over it.
+The program sets the variable to the folder. In each path of the agent file, the variable stands for that folder. With a path, the jail shows the folder at that path and sets no variable. A path of `jail.protected` and a `!` line win over it. To hide a file in this folder, name its path in the jail, such as `!~/.tool/private`. A line with the place of the folder on the host does not hide it.
 
 ## Hidden folders of the host
 
 `hidden_folders` names the folders that lead to a server of an agent on the host or hold its login. Each session hides them, whichever agent runs, also if you open a folder above them. So a session of another agent does not see the settings and the logins of OpenCode, Codex, and pi on the host.
 
-- In a session of the agent itself, the folder is empty, except for what the agent file or your configuration opens inside it.
+- In a session of the agent itself, the folder is empty, except for what the agent file or your configuration opens inside it. A line of the configuration opens a path there only with no wildcard, and no line opens the whole folder.
 - If you name the folder of a server inside a hidden folder, or a file in it, a session of that agent reaches the server on the host. That server runs its tools outside the jail.
 - If you open a folder above a missing one, the program creates it empty on the host. For example, the home folder gets a new `~/.codex`.
 - A copy of a shipped agent file replaces it. If the copy has no `hidden_folders`, it hides nothing.
@@ -149,7 +149,7 @@ In a session of another agent, the command that starts a named Codex can read th
 A command of Codex cannot read the folder of the sessions, and its network is open. This has limits:
 
 - Do not start Codex with `--sandbox`, with `--dangerously-bypass-approvals-and-sandbox`, or with your own `default_permissions` or `permissions`. Its commands can then read the login of the sessions. The same holds for such a value in `args` of your own agent file.
-- In the menu `/permissions`, stay on the entry `agents-bunker`. Each other entry, also "Read Only", opens the login of the sessions to the commands of Codex from the next `/new` on. If you go back to `agents-bunker` or start Codex again, the login is closed again.
+- In the menu `/permissions`, stay on the entry `agents-bunker`. Each other entry, also "Read Only", opens the login of the sessions to the commands of Codex from the next `/new` on. If you go back to `agents-bunker` or start Codex again, the login is closed again. No message warns you when you pick another entry. If you want a question before each command and a closed login, tell Codex [not to trust the project](#a-server-that-a-command-writes).
 - Do not turn the copy of the shell state on again with `features.shell_snapshot=true`. Codex makes this copy outside its sandbox. A startup file that a command wrote in the home folder can then read the login.
 - The rule covers only the folder of the sessions. It does not cover a login file in another folder. If you chose another folder of the host with `CODEX_HOME`, these options open its login in the same way.
 - Codex lists the skills in this folder, also those of a plugin, but no command can read their files or run their scripts. Put a skill with scripts into `~/.agents/skills` on the host.
@@ -186,7 +186,7 @@ The argument has a price:
 
 - The terminal shows "Open restricted" at each start, and you press Enter.
 - With the default approval, Codex asks before each command.
-- Codex reads no settings, hooks, or rules of the project from `.codex`.
+- Codex reads no settings, hooks, or rules of the project from `.codex`. It still loads the skills of the project.
 
 If your `config.toml` of the sessions trusts a folder inside the project, that line wins there.
 
@@ -196,7 +196,7 @@ All of this also holds for the folder that `CLAUDE_CONFIG_DIR` names.
 
 - The configuration of Claude Code in `~/.claude` is read-only. A new theme or a new setting does not stay. Change it outside the jail. If you replace a file there during a session, the next session shows the new one.
 - A key under `env` in `settings.json` is visible to each command of a session.
-- A script that `settings.json` names runs only where the jail shows its file. The jail shows `hooks`, `statusline-command.sh`, and `statusline.sh`. Name a script in another place under `jail.read_only`. Without that line, a hook that must stop a command stops nothing.
+- A script that `settings.json` names runs only where the jail shows its file. The jail shows `hooks`, `statusline-command.sh`, and `statusline.sh`. Name a script in another place under `jail.show`. Without that line, a hook that must stop a command stops nothing.
 - Your own `~/.claude.json` is not visible, because it can hold the keys of MCP servers. The MCP servers of that file do not run in a session.
 - Of `~/.claude`, only `projects`, `plans`, `tasks`, and `history.jsonl` stay after the session. Copies of changed files in `file-history` do not stay.
 - A session can read and change the conversations and the memory of all projects, and a conversation can hold a secret. A later session reads the change, also one on the host. If you resume a conversation, Claude Code also restores its scheduled prompts and answers them with no new word from you.
@@ -212,12 +212,12 @@ A session reads the installed plugins of the host and cannot change them. Each p
 
 ```toml
 [jail]
-read_only = ["~/.claude/plugins/data/my-plugin"]
+show = ["~/.claude/plugins/data/my-plugin/"]
 ```
 
-To keep what a session writes there, use `writable` in place of `read_only`. A session can then change files that the plugin uses on the host.
+To keep what a session writes there, use `write` in place of `show`. A plugin on the host can then start a command that a session put there. If you set `CLAUDE_CONFIG_DIR`, write that folder in place of `~/.claude`.
 
-A token in the address or in the headers of a marketplace is visible in each session. Use an address with no token, and a credential helper of git.
+The jail hides each `.git` folder below `plugins`, because the address of a remote in it can hold a token. A token in the address or in the headers of a marketplace is still visible in each session, because `settings.json` and `known_marketplaces.json` hold it. If `~/.claude`, the folder that `CLAUDE_CONFIG_DIR` names, `plugins`, or `marketplaces` is a link, the `.git` folder is visible too, because a line with a wildcard follows no link. Use an address with no token, and a credential helper of git.
 
 ## The server of OpenCode
 

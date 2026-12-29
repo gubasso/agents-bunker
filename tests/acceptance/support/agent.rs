@@ -6,7 +6,13 @@ use super::Fixture;
 use super::forge::shipped_file;
 
 /// The configuration that shows the stand-in programs in the jail.
-pub const BIN: &str = "[jail]\nread_only = [\"{bin}\"]\n";
+pub const BIN: &str = "[jail]\nshow = [\"{bin}/\"]\n";
+
+/// The same configuration with more lines of `show`.
+pub fn bin_and(lines: &[&str]) -> String {
+    let all = [&["{bin}/"], lines].concat().join("\", \"");
+    format!("[jail]\nshow = [\"{all}\"]\n")
+}
 
 /// The names of the shipped agent files.
 pub const AGENTS: [&str; 4] = ["claude", "codex", "pi", "opencode"];
@@ -135,27 +141,11 @@ fn session_folders(file: &Table, name: &str) -> Vec<[String; 3]> {
         .collect()
 }
 
-/// A folder of the home folder that keeps the state of the agent: a writable one,
-/// or a part that a masked folder keeps.
+/// The first folder of the home folder that the agent file opens for writing. A
+/// line that ends in `/` names a folder.
 fn state_folder(file: &Table) -> Option<String> {
-    let list = |key: &str| {
-        file.get(key)
-            .and_then(toml::Value::as_array)
-            .into_iter()
-            .flatten()
-    };
-    let home = |path: &str| path.starts_with("~/").then(|| path.to_owned());
-    let writable = |entry: &toml::Value| {
-        let kind = entry.get("kind").and_then(toml::Value::as_str);
-        let path = entry.as_str().or_else(|| entry.get("path")?.as_str())?;
-        home(path).filter(|_| kind != Some("file"))
-    };
-    let masked = |entry: &toml::Value| {
-        let path = home(entry.get("path")?.as_str()?)?;
-        let part = entry.get("keep")?.as_array()?.first()?.as_str()?;
-        Some(format!("{}/{part}", path.trim_end_matches('/')))
-    };
-    list("writable")
-        .find_map(writable)
-        .or_else(|| list("masked").find_map(masked))
+    let lines = file.get("write").and_then(toml::Value::as_array);
+    let mut lines = lines.into_iter().flatten().filter_map(toml::Value::as_str);
+    let folder = lines.find(|line| line.starts_with("~/") && line.ends_with('/'));
+    folder.map(|line| line.trim_end_matches('/').to_owned())
 }

@@ -158,7 +158,7 @@ fn program_never_writes_the_configuration() {
 /// VERIFIES config:project-files-change-nothing
 #[test]
 fn project_files_change_nothing() {
-    const OPEN: &str = "[jail]\nread_only = [\"~/private\"]\nwritable = [\"~/private\"]\n";
+    const OPEN: &str = "[jail]\nshow = [\"~/private/\"]\nwrite = [\"~/private/\"]\n";
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
     fx.write("~/private/note", "private\n");
@@ -266,7 +266,7 @@ fn folder_of_the_configuration_stays() {
     let project = fx.repository("~/Projects/dots");
     let open = fx.mkdir("~/open");
     let closed = fx.mkdir("~/closed");
-    fx.config("[jail]\nwritable = [\"~/open\"]\n");
+    fx.config("[jail]\nwrite = [\"~/open/\"]\n");
     let text = fx.read(FILE);
     let target = fx.write(project.join("conf/config.toml"), &text);
     fx.link(&target, FILE);
@@ -326,7 +326,7 @@ fn unknown_key_is_an_error() {
     let github = format!("[services.github]\ntoken = {token}\n");
 
     fx.config(&format!(
-        "tools = [\"uv\"]\n\n[jail]\nread_only = [\"~/docs\"]\n\n[services.github]\ntoken = {token}\n\n[services.github.allow]\nmerge = false\nisues = false\n"
+        "tools = [\"uv\"]\n\n[jail]\nshow = [\"~/docs/\"]\n\n[services.github]\ntoken = {token}\n\n[services.github.allow]\nmerge = false\nisues = false\n"
     ));
     assert_eq!(line_of(&fx, "isues"), 12);
     for command in [&["config", "list"][..], &["service", "list"]] {
@@ -368,9 +368,9 @@ fn unknown_key_is_an_error() {
             format!("[services.github]\nport = 80\ntoken = {token}\n"),
         ),
         (
-            "write_projects",
+            "write =",
             "docs/relative",
-            "[jail]\nwrite_projects = [\"docs/relative\"]\n".to_owned(),
+            "[jail]\nwrite = [\"docs/relative\"]\n".to_owned(),
         ),
         (
             "tools",
@@ -546,7 +546,7 @@ fn broken_change_keeps_the_last_good() {
     let decisions = || [note(demo.port, "acme/foo"), note(demo.port, "acme/bar")];
     assert_eq!(decisions(), [200, 403]);
 
-    let broken = fx.config(&format!("{good}[jail]\nhidden = [\"~/open\n"));
+    let broken = fx.config(&format!("{good}[jail]\nshow = [\"!~/open\n"));
 
     // A change needs up to 5 seconds, so a wrong one shows after that time.
     throughout(
@@ -571,7 +571,7 @@ fn jail_change_applies_to_the_next_session() {
     let mut session = fx.session(&project);
     assert!(!session.can(write));
 
-    fx.config("[jail]\nwritable = [\"~/notes\"]\n");
+    fx.config("[jail]\nwrite = [\"~/notes/\"]\n");
 
     let mut next = fx.session(&project);
     assert!(next.can(write), "the next session cannot write");
@@ -1021,7 +1021,7 @@ pub fn changed_link_gives_no_variables(name: &str, by_session: bool) {
     fx.mkdir("~/w");
     let table = |folder: &str| {
         let table = server_table(folder, "of-the-table");
-        fx.config(&format!("[jail]\nwritable = [\"~/w\"]\n{table}"));
+        fx.config(&format!("[jail]\nwrite = [\"~/w/\"]\n{table}"));
     };
     table("~/Projects/foo");
     assert_eq!(server_in(&fx, &foo), "of-the-table");
@@ -1173,17 +1173,14 @@ fn get_shows_replaced_values() {
 /// VERIFIES config:options-lists-every-setting
 #[test]
 fn options_lists_every_setting() {
-    const JAIL: [&str; 10] = [
+    const JAIL: [&str; 7] = [
         "jail.env",
-        "jail.hidden",
-        "jail.masked",
         "jail.projects",
         "jail.protected",
         "jail.protected_project_files",
-        "jail.read_only",
         "jail.remove_env",
-        "jail.writable",
-        "jail.write_projects",
+        "jail.show",
+        "jail.write",
     ];
     const OTHERS: [&str; 26] = [
         "version",
@@ -1239,7 +1236,8 @@ fn options_lists_every_setting() {
         assert!(line.iter().all(|field| !field.is_empty()), "{line:?}");
         assert!(line[1] != "-" && line[4] != "-", "{line:?}");
     }
-    let projects = &jail[3];
+    let projects = jail.iter().find(|line| line[0] == "jail.projects");
+    let projects = projects.expect("the key is in the list");
     assert_eq!(projects[3], "[\"~/Projects\"]");
 
     let object = fx.ab(&["config", "options", "--json"]).go().exits(0).json();
@@ -1315,7 +1313,7 @@ fn migrate_prints_the_current_format() {
     let fx = Fixture::new();
     let (_, token) = token_file(&fx, "github");
     fx.config(&format!(
-        "tools = [\"uv\"]\n[jail]\nhidden = [\"~/docs\"]\n[services.github]\ntoken = {token}\n\
+        "tools = [\"uv\"]\n[jail]\nshow = [\"!~/docs/\"]\n[services.github]\ntoken = {token}\n\
          [services.github.projects.\"acme/foo\".allow]\npush = true\n"
     ));
     let text = fx.read(FILE);

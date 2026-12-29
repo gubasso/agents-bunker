@@ -124,7 +124,7 @@ fn storage_secrets_stay_on_the_host() {
 
     // Another list opens the folders.
     fx.config(&format!(
-        "[jail]\nread_only = [\"~/keys\", \"~/.config/rclone\"]\n{}{other}",
+        "[jail]\nshow = [\"~/keys/\", \"~/.config/rclone/\"]\n{}{other}",
         storage.table
     ));
     assert_eq!(fx.can(&project, &search)[1..], [false, false, true, false]);

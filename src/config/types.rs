@@ -9,7 +9,7 @@ use toml::value::Datetime;
 
 use crate::domain::schema::{DATE, SECRET_FORMS};
 use crate::domain::text::{
-    Address, FilePattern, InnerPath, Line, PathText, Pattern, Remote, SecretPath, Text,
+    Address, FilePattern, InnerPath, Line, ListLine, PathText, Remote, SecretPath, Text,
     VariableName,
 };
 
@@ -83,21 +83,16 @@ pub struct Jail {
     /// The folders that hold the projects, which the jail shows read-only.
     #[schemars(extend("x-accepted" = "folders"))]
     pub projects: Vec<PathText>,
-    /// The patterns of more project folders that each session can write.
-    pub write_projects: Vec<Pattern>,
     /// The files of a main checkout that a session cannot change.
     pub protected_project_files: Vec<InnerPath>,
-    /// More paths that the jail shows read-only.
-    pub read_only: Vec<PathText>,
-    /// More paths outside the projects that the jail shows writable.
-    pub writable: Vec<WritablePath>,
-    /// The paths that the jail hides, also inside an open folder.
-    pub hidden: Vec<PathText>,
+    /// The paths that the jail shows, and with `!` the ones that it hides.
+    #[schemars(extend("x-accepted" = "lines"))]
+    pub show: Vec<ListLine>,
+    /// The paths that a session can write, and with `!` the ones that stay read-only.
+    #[schemars(extend("x-accepted" = "lines"))]
+    pub write: Vec<ListLine>,
     /// The folders inside a writable path that stay read-only.
     pub protected: Vec<PathText>,
-    /// The folders that the jail shows empty, except for the parts that an entry keeps.
-    #[schemars(extend("x-accepted" = "tables `{ path, keep }`, where `keep` lists subfolders"))]
-    pub masked: Vec<MaskedPath>,
     /// The variables of the caller that do not reach the jail.
     pub remove_env: Vec<VariableName>,
     /// The variables that each session gets.
@@ -109,62 +104,14 @@ impl Default for Jail {
     fn default() -> Self {
         Self {
             projects: Text::new("~/Projects").into_iter().collect(),
-            write_projects: Vec::new(),
             protected_project_files: Vec::new(),
-            read_only: Vec::new(),
-            writable: Vec::new(),
-            hidden: Vec::new(),
+            show: Vec::new(),
+            write: Vec::new(),
             protected: Vec::new(),
-            masked: Vec::new(),
             remove_env: Vec::new(),
             env: BTreeMap::new(),
         }
     }
-}
-
-/// A writable folder, or a writable file.
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(untagged)]
-#[schemars(
-    title = "path",
-    extend(
-        "x-accepted" = "a path that starts with `~/`, `/`, or a variable such as `$HOME`, or `{ path, kind = \"file\" }` for a file",
-        "x-quoted" = true
-    )
-)]
-pub enum WritablePath {
-    Folder(PathText),
-    File(WritableFile),
-}
-
-impl WritablePath {
-    pub const fn text(&self) -> &PathText {
-        match self {
-            Self::Folder(path) => path,
-            Self::File(file) => &file.path,
-        }
-    }
-}
-
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct WritableFile {
-    pub path: PathText,
-    pub kind: FileKind,
-}
-
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum FileKind {
-    File,
-}
-
-/// A folder that the jail shows empty, with the parts that it keeps.
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct MaskedPath {
-    pub path: PathText,
-    pub keep: Vec<InnerPath>,
 }
 
 /// The table `services.<name>`.

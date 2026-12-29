@@ -7,10 +7,9 @@ description = "Codex"
 command = "codex"
 skills = "~/.agents/skills"
 protected_project_files = [".codex/config.toml", ".codex/hooks.json", ".codex/hooks", ".codex/rules"]
-read_only = ["~/.agents/skills"]
-hidden_folders = ["~/.codex"]
 # No session reaches the shared server that another one started.
-masked = [{ path = "$CODEX_HOME/app-server-control", keep = [] }]
+show = ["~/.agents/skills/", "!$CODEX_HOME/app-server-control/"]
+hidden_folders = ["~/.codex"]
 
 # The commands of Codex cannot read the folder with its login.
 args = [

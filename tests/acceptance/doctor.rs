@@ -9,17 +9,18 @@ use serde_json::{Value, json};
 
 use crate::config::{server_in, server_table};
 use crate::support::agent::{Agent, BIN};
-use crate::support::fixture::{Fixture, Outcome, host_with_other_etc, names_the_start};
+use crate::support::fixture::{Fixture, Outcome, host_tool, host_with_other_etc, names_the_start};
 use crate::support::forge::shipped_file;
 use crate::support::service::{demo, demo_server, token_file};
 use crate::support::storage::Storage;
 use crate::support::x_server::beside_x_server;
 
 /// Each check with its category and its kind.
-const CHECKS: [(&str, &str, &str); 34] = [
+const CHECKS: [(&str, &str, &str); 35] = [
     ("system-supported", "host", "hard"),
     ("setup-complete", "host", "hard"),
     ("protocols-file", "host", "soft"),
+    ("nix-trusted-user", "host", "soft"),
     ("config-valid", "config", "hard"),
     ("permissions-opened", "config", "note"),
     ("project-tables", "config", "soft"),
@@ -180,6 +181,62 @@ fn check_names_its_next_step() {
     is(&doctor(&fx, &["network"]), "gateway-running", "pass", &[]);
 }
 
+/// VERIFIES doctor:trusted-nix-user-warns
+#[test]
+fn trusted_nix_user_warns() {
+    let fx = Fixture::new();
+    // The stub takes the place of `nix`, and keeps the arguments of each call.
+    let calls = fx.path("calls");
+    let answers = |script: &str| {
+        let _ = fs::remove_file(&calls);
+        let log = calls.display();
+        fx.script(
+            "bin/nix",
+            &format!("#!/bin/sh\necho \"$*\" >> '{log}'\n{script}\n"),
+        );
+        let report = doctor(&fx, &["host"]);
+        // Without this option, Nix also says yes for a store with no daemon.
+        let asked = fx.read(&calls);
+        for call in asked.lines() {
+            assert!(call.contains("store info --store daemon --json"), "{call}");
+        }
+        report
+    };
+    let says = |answer: &str| format!("echo '{answer}'");
+    let yes = says(r#"{"trusted":true,"url":"daemon","version":"2.28.3"}"#);
+
+    for script in [
+        yes.clone(),
+        says(r#"{"trusted":1,"url":"daemon"}"#),
+        // The program waits for a slow answer.
+        format!("sleep 2; {yes}"),
+    ] {
+        let texts = ["trusted-users", "root", "group"];
+        is(&answers(&script), "nix-trusted-user", "warn", &texts);
+    }
+    for script in [
+        says(r#"{"trusted":false,"url":"daemon"}"#),
+        says(r#"{"trusted":0,"url":"daemon"}"#),
+        says(r#"{"url":"daemon","version":"2.28.3"}"#),
+        says("trusted: yes"),
+        "echo 'error: cannot connect to the daemon' >&2; exit 1".to_owned(),
+        // This answer comes too late.
+        format!("sleep 8; {yes}"),
+    ] {
+        is(&answers(&script), "nix-trusted-user", "pass", &[]);
+    }
+
+    // A host with no `nix` has only these programs.
+    let few = fx.mkdir("few");
+    for name in ["env", "bash", "git", "bwrap"] {
+        fx.link(host_tool(name), few.join(name));
+    }
+    fx.link(host_tool("bash"), few.join("sh"));
+    fx.link(fx.path("bin/systemctl"), few.join("systemctl"));
+    fx.set_env("PATH", &few);
+    is(&doctor(&fx, &["host"]), "nix-trusted-user", "pass", &[]);
+}
+
 /// VERIFIES doctor:doctor-changes-nothing
 #[test]
 fn doctor_changes_nothing() {
@@ -188,7 +245,7 @@ fn doctor_changes_nothing() {
     let server = demo_server();
     let demo = demo(&fx, &server);
     fx.config(&format!(
-        "[jail]\nwritable = [\"~/.missing\"]\n{}",
+        "[jail]\nwrite = [\"~/.missing/\"]\n{}",
         demo.table
     ));
     let store = fx.mkdir("~/.local/state/agents-bunker/tokens");
@@ -207,7 +264,7 @@ fn doctor_changes_nothing() {
     let jail = doctor_in_the_jail(&fx, &project, "");
     assert_eq!(jail["scope"], "jail");
     fx.config(&format!(
-        "[jail]\nwritable = [\"~/.missing\"]\n{}",
+        "[jail]\nwrite = [\"~/.missing/\"]\n{}",
         demo.table
     ));
 
@@ -472,6 +529,97 @@ os.execvp(sys.argv[1], sys.argv[1:])";
     );
 }
 
+/// Whether a line of the output names a pattern and the number of its paths.
+fn counts(text: &str, pattern: &str, count: &str) -> bool {
+    text.lines().any(|line| {
+        line.split_once(pattern).is_some_and(|(before, after)| {
+            format!("{before} {after}")
+                .split(|letter: char| !letter.is_ascii_alphanumeric())
+                .any(|word| word == count)
+        })
+    })
+}
+
+/// VERIFIES doctor:write-patterns-are-counted
+#[test]
+fn lines_of_both_lists_are_counted() {
+    let fx = Fixture::new();
+    for file in [
+        "~/work/a.key",
+        "~/work/one.toml",
+        "~/work/two.toml",
+        "~/work/testdata/b.key",
+        "~/Projects/foo/c.key",
+        "~/.tool/d.key",
+    ] {
+        fx.write(file, "content\n");
+    }
+    fx.catalog(
+        "tools/demo",
+        "description = \"A tool\"\nkind = \"tool\"\nwrite = [\"~/.tool/\"]\n",
+    );
+    let run = |lists: &str| {
+        fx.config(&format!("tools = [\"demo\"]\n[jail]\n{lists}\n"));
+        let text = fx.ab(&["doctor", "jail"]).go().stdout;
+        let report = doctor(&fx, &["jail"]);
+        let message = find(&report, "write-patterns")["message"].to_string();
+        (text, message, report)
+    };
+    let work = "write = [\"~/work/\"]";
+
+    // A place outside the projects with no wildcard has no number.
+    let (_, message, report) = run(work);
+    is(&report, "write-patterns", "pass", &[]);
+    assert!(!message.contains("/work"), "{message}");
+
+    // A line with no start names each folder where it acts.
+    let (text, message, report) = run(&format!("{work}\nshow = [\"!*.key\"]"));
+    assert!(counts(&text, "!*.key", "3"), "{text}");
+    is(&report, "write-patterns", "pass", &[]);
+    for output in [&text, &message] {
+        for folder in ["/Projects", "/work"] {
+            assert!(output.contains(folder), "no {folder}: {output}");
+        }
+        assert!(!output.contains("/.tool"), "{output}");
+    }
+
+    // The number leaves out what a later line takes back.
+    for (lists, numbers) in [
+        (
+            format!("{work}\nshow = [\"!*.key\", \"testdata/\"]"),
+            &[("!*.key", "2"), ("testdata/", "1")][..],
+        ),
+        (
+            "show = [\"~/work/*.toml\", \"!~/work/two.toml\"]".to_owned(),
+            &[("~/work/*.toml", "1"), ("!~/work/two.toml", "1")],
+        ),
+        (
+            "show = [\"~/Projects/foo/\"]".to_owned(),
+            &[("~/Projects/foo/", "1")],
+        ),
+    ] {
+        let (text, _, report) = run(&lists);
+        for (line, number) in numbers {
+            assert!(counts(&text, line, number), "{line}: {text}");
+        }
+        is(&report, "write-patterns", "pass", &[]);
+    }
+
+    // A line that matches nothing warns, in each list.
+    for (lists, line) in [
+        (
+            "write = [\"~/work/\", \"~/Projects/old.ws/\"]",
+            "~/Projects/old.ws/",
+        ),
+        ("show = [\"~/work/*.none\"]", "~/work/*.none"),
+        ("show = [\"!*.none\"]", "!*.none"),
+    ] {
+        let (text, _, report) = run(lists);
+        assert!(counts(&text, line, "0"), "{line}: {text}");
+        is(&report, "write-patterns", "warn", &[line]);
+    }
+}
+
 /// VERIFIES doctor:write-patterns-are-counted
 #[test]
 fn write_patterns_are_counted() {
@@ -480,21 +628,10 @@ fn write_patterns_are_counted() {
         fx.mkdir(format!("~/Projects/{name}"));
     }
     let run = |patterns: &str| {
-        fx.config(&format!("[jail]\nwrite_projects = [{patterns}]\n"));
+        fx.config(&format!("[jail]\nwrite = [{patterns}]\n"));
         let text = fx.ab(&["doctor", "jail"]).go().stdout;
         (text, doctor(&fx, &["jail"]))
     };
-    // A line names the pattern and the number of its paths.
-    let counts = |text: &str, pattern: &str, count: &str| {
-        text.lines().any(|line| {
-            line.split_once(pattern).is_some_and(|(before, after)| {
-                format!("{before} {after}")
-                    .split(|letter: char| !letter.is_ascii_alphanumeric())
-                    .any(|word| word == count)
-            })
-        })
-    };
-
     let (text, report) = run("\"~/Projects/**/*.ws\"");
     assert!(counts(&text, "~/Projects/**/*.ws", "3"), "{text}");
     is(&report, "write-patterns", "pass", &[]);
@@ -576,10 +713,19 @@ fn jail_shows_no_secret() {
             "{credentials:?}"
         );
     }
-    assert!(
-        sockets.iter().any(|path| path.contains("docker")),
-        "{sockets:?}"
-    );
+    for name in [
+        "docker",
+        "/git/credential/socket",
+        "/.git-credential-cache/socket",
+        "/var/lib/incus/unix.socket",
+        "/var/lib/lxd/unix.socket",
+        "/var/snap/lxd/common/lxd/unix.socket",
+    ] {
+        assert!(
+            sockets.iter().any(|path| path.contains(name)),
+            "no {name}: {sockets:?}"
+        );
+    }
     let jail = || doctor_in_the_jail(&fx, &project, "jail");
 
     let sealed = jail();
@@ -593,7 +739,7 @@ fn jail_shows_no_secret() {
         .find(|path| path.contains("/gh/"))
         .expect("the login of gh");
     fx.write(login, "a login\n");
-    fx.config("[jail]\nread_only = [\"~/.config\"]\n");
+    fx.config("[jail]\nshow = [\"~/.config/\"]\n");
     is(
         &jail(),
         "no-credentials",
@@ -605,7 +751,7 @@ fn jail_shows_no_secret() {
     fx.write("~/.aws/credentials", "a login\n");
     fx.write("~/.config/foo-secrets/key", "a key\n");
     fx.config(
-        "[jail]\nread_only = [\"~/.aws\", \"~/.config/foo-secrets\"]\n\
+        "[jail]\nshow = [\"~/.aws/\", \"~/.config/foo-secrets/\"]\n\
          [doctor]\ncredential_paths = [\"~/.config/foo-secrets\"]\n",
     );
     is(
@@ -618,7 +764,7 @@ fn jail_shows_no_secret() {
     // The user adds a path and a socket.
     fx.write("~/.docs/key", "a key\n");
     let _socket = UnixListener::bind(fx.path("~/.docs/socket")).expect("a socket");
-    let open = "[jail]\nread_only = [\"~/.docs\"]\n";
+    let open = "[jail]\nshow = [\"~/.docs/\"]\n";
     fx.config(open);
     let report = jail();
     is(&report, "no-credentials", "pass", &[]);
@@ -656,6 +802,44 @@ fn jail_shows_no_secret() {
     is(&jail(), "no-credentials", "pass", &[]);
 }
 
+/// VERIFIES doctor:jail-shows-no-secret
+#[test]
+fn socket_counts_where_the_user_can_connect() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    // The program gets a folder of the test in the place of this one of the host.
+    let system = fx.mkdir("system");
+    let jail = || {
+        let outer = ["bwrap", "--dev-bind", "/", "/", "--bind"].map(str::to_owned);
+        let place = [system.display().to_string(), "/var/tmp".to_owned()];
+        let outer = [&outer[..], &place, &["--".to_owned()]].concat();
+        let start = fx.jail(&project, "\"$AB\" doctor jail --json");
+        report(&start.own_network().under(outer).go())
+    };
+    let [first, second] = ["first", "second"].map(|name| {
+        let socket = fx.mkdir(system.join(name)).join("socket");
+        let listener = UnixListener::bind(socket).expect("a socket");
+        listener.set_nonblocking(true).expect("no wait");
+        listener
+    });
+    set_mode(system.join("second/socket"), 0o400);
+    let both = "[doctor]\nsocket_paths = [\"/var/tmp/first/socket\", \"/var/tmp/second/socket\"]\n";
+    fx.config(both);
+
+    let report = jail();
+
+    let texts = ["jail.show", "!/var/tmp/first"];
+    is(&report, "no-host-sockets", "fail", &texts);
+    let check = find(&report, "no-host-sockets").to_string();
+    assert!(!check.contains("/var/tmp/second"), "{check}");
+    for listener in [first, second] {
+        assert!(listener.accept().is_err(), "the check opened a connection");
+    }
+    // The check passes with that line.
+    fx.config(&format!("[jail]\nshow = [\"!/var/tmp/first/\"]\n{both}"));
+    is(&jail(), "no-host-sockets", "pass", &[]);
+}
+
 /// VERIFIES jail:unlisted-path-is-absent
 #[test]
 fn layout_that_does_not_hold_is_named() {
@@ -664,10 +848,8 @@ fn layout_that_does_not_hold_is_named() {
     for name in ["open", "closed"] {
         fx.mkdir(format!("~/{name}"));
     }
-    let lists = |projects: &str, writable: &str, read_only: &str| {
-        format!(
-            "[jail]\nprojects = [{projects}]\nwritable = [\"{writable}\"]\nread_only = [\"{read_only}\"]\n"
-        )
+    let lists = |projects: &str, write: &str, show: &str| {
+        format!("[jail]\nprojects = [{projects}]\nwrite = [\"{write}/\"]\nshow = [\"{show}/\"]\n")
     };
     let own = "\"~/Projects\"";
     fx.config(&lists(own, "~/open", "~/closed"));
@@ -868,7 +1050,7 @@ fn config_check_survives_a_broken_file() {
     no_values(&outcome, &report);
 
     // A file that does not parse gives its own error and no other one.
-    fx.config("nope = 1\n[jail]\nprojects = [\"~/work\"]\nhidden = [\"~/open\n");
+    fx.config("nope = 1\n[jail]\nprojects = [\"~/work\"]\nshow = [\"!~/open\n");
     let outcome = fx.ab(&["doctor", "config"]).go().exits(78);
     let outcome = outcome.says(&["config.toml"]).names_line(5);
     more_follows(&outcome);
@@ -1016,7 +1198,8 @@ fn secret_names_in_projects_warn() {
     fx.ab(&["doctor", "secrets"]).go().exits(0).says(&[
         file.to_str().unwrap(),
         "agent",
-        "jail.hidden",
+        "!.env.local",
+        "jail.show",
     ]);
     is(
         &doctor(&fx, &["secrets"]),

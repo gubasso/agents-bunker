@@ -3,8 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use super::lists::place;
 use super::load::Loaded;
-use super::session::{end_of, failed, open_places, place, shown};
+use super::session::{end_of, failed, open_places, shown};
 use crate::adapters::bubblewrap::{Variables, create};
 use crate::catalog::check::Agent;
 use crate::context::Context;
@@ -73,9 +74,8 @@ impl Folders {
             let refused = link.map(|link| Err(AppError::ChangeableLink { path, link }));
             refused.unwrap_or(Ok(real))
         };
-        let listed = loaded
-            .writable()
-            .map(|it| place(context, it.text().as_str()));
+        let listed = loaded.written().filter(|line| line.rest.is_none());
+        let listed = listed.map(|line| place(context, &line.fixed));
         let listed: Vec<PathBuf> = listed.filter_map(|it| it.ok().flatten()).collect();
         let folder = |path: PathBuf| context.files.real_folder(&path).ok();
         let home = context.path("~").and_then(folder);
@@ -106,7 +106,7 @@ impl Folders {
                         );
                         let next = format!(
                             "unset {key}, or set it to the full path of another folder and add \
-                             `writable = [\"${key}\"]` to your agent file or to `jail` in the \
+                             `write = [\"${key}/\"]` to your agent file or to `jail` in the \
                              configuration"
                         );
                         return Err(AppError::Refused { message, next });

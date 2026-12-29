@@ -497,8 +497,8 @@ mod tests {
             ("jail.env.A", true, "jail.env", true),
             ("jail.env.A", true, "jail", false),
             ("jail.env.A", true, "jail.env.B", false),
-            ("jail.hidden", false, "jail", false),
-            ("jail.hidden", false, "jail.hidden", true),
+            ("jail.show", false, "jail", false),
+            ("jail.show", false, "jail.show", true),
         ] {
             let entry = entry(key, is_free, &[]);
             let asked = Key::parse(asked).expect("a key");

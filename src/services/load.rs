@@ -3,10 +3,11 @@
 use crate::catalog::check::InUse;
 use crate::catalog::entries::{Catalog, Kind, read};
 use crate::config::check::check;
-use crate::config::types::{Config, WritablePath};
+use crate::config::types::Config;
 use crate::config::values::{Scope, Values};
 use crate::context::Context;
 use crate::domain::document::Document;
+use crate::domain::lines::Line;
 use crate::domain::problem::{Mistakes, Problem};
 
 /// The text of a configuration that sets nothing.
@@ -31,11 +32,14 @@ impl Loaded {
         agents.map(|(_, name, _)| name.to_owned()).collect()
     }
 
-    /// The writable paths of the configuration and of each file in use.
-    pub fn writable(&self) -> impl Iterator<Item = &WritablePath> {
-        let tools = self.used.tools.values().flat_map(|file| &file.writable);
-        let agents = self.used.agents.values().flat_map(|file| &file.writable);
-        self.config.jail.writable.iter().chain(tools).chain(agents)
+    /// Each line of `write` in the configuration and in each file in use that opens a
+    /// path, up to its wildcard.
+    pub fn written(&self) -> impl Iterator<Item = Line> {
+        let tools = self.used.tools.values().flat_map(|file| &file.write);
+        let agents = self.used.agents.values().flat_map(|file| &file.write);
+        let lines = self.config.jail.write.iter().chain(tools).chain(agents);
+        let lines = lines.filter_map(|line| Line::read(line.as_str()).ok());
+        lines.filter(|line| line.opens && !line.fixed.is_empty())
     }
 
     /// The values in use for a project.
@@ -180,9 +184,9 @@ mod tests {
                 ],
             ),
             (
-                "[jail]\nhidden = [\n\"~/a\",\n\"docs\",\n]",
+                "[jail]\nshow = [\n\"~/a\",\n\"docs/x\",\n]",
                 &[
-                    "config.toml:5 the value of `jail.hidden` is wrong: it must be a path that starts with `~/`, `/`, or a variable such as `$HOME`, and not \"docs\"",
+                    "config.toml:5 the line \"docs/x\" of `jail.show` is wrong: a path needs a start, so write `~/docs/x` for one place, or `**/docs/x` for each depth",
                 ],
             ),
             (
@@ -214,9 +218,9 @@ mod tests {
                 &["config.toml:3 unknown key `services.github.projects.\"acme/foo\".allow.isues`"],
             ),
             (
-                "[jail]\nwritable = [{ path = \"~/a\", kind = \"abc\" }]",
+                "[jail]\nwrite = [{ path = \"~/a\" }]",
                 &[
-                    "config.toml:3 the value of `jail.writable` is wrong: it must be a path that starts with `~/`, `/`, or a variable such as `$HOME`, or `{ path, kind = \"file\" }` for a file",
+                    "config.toml:3 the value of `jail.write` is wrong: it must be a line such as `~/a/` or `!*.key`",
                 ],
             ),
             (

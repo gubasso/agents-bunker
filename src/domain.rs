@@ -5,6 +5,7 @@ pub mod key;
 pub mod key_store;
 pub mod layout;
 pub mod level;
+pub mod lines;
 pub mod problem;
 pub mod project;
 pub mod schema;

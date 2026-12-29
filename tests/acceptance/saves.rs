@@ -207,7 +207,7 @@ fn state_folder_stays_closed_in_a_writable_home() {
     assert!(fx.exists("~/.gitconfig") && fx.exists("~/.config/git"));
     // With an opened home folder, this login of git stops the start.
     fs::remove_file(fx.path("~/.config/git/credentials")).expect("no login of git");
-    fx.config("[jail]\nwritable = [\"~/\"]\n");
+    fx.config("[jail]\nwrite = [\"~/\"]\n");
     assert!(!fx.exists("~/.local/state"));
     let mut session = fx.session(&project);
 

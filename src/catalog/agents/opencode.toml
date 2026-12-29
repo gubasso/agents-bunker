@@ -11,15 +11,16 @@ protected_project_files = [
   ".opencode/opencode.jsonc",
   ".opencode/plugins",
 ]
-read_only = [
+show = [
+  "!$XDG_CONFIG_HOME/opencode/",
   "$XDG_CONFIG_HOME/opencode/opencode.json",
   "$XDG_CONFIG_HOME/opencode/opencode.jsonc",
   "$XDG_CONFIG_HOME/opencode/cli.json",
   "$XDG_CONFIG_HOME/opencode/AGENTS.md",
-  "$XDG_CONFIG_HOME/opencode/agents",
-  "$XDG_CONFIG_HOME/opencode/commands",
-  "$XDG_CONFIG_HOME/opencode/skills",
-  "$XDG_CONFIG_HOME/opencode/plugins",
+  "$XDG_CONFIG_HOME/opencode/agents/",
+  "$XDG_CONFIG_HOME/opencode/commands/",
+  "$XDG_CONFIG_HOME/opencode/skills/",
+  "$XDG_CONFIG_HOME/opencode/plugins/",
 ]
 # They hold the logins of the host and the password of the shared server.
 hidden_folders = [

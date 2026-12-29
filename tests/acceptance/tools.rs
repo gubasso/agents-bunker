@@ -29,8 +29,8 @@ fn listed_tool_opens_in_each_session() {
     let project = fx.repository("~/Projects/foo");
     fx.catalog(
         "tools/hammer",
-        "description = \"A tool\"\nkind = \"tool\"\nread_only = [\"~/.hammer.conf\"]\n\
-         writable = [\"~/.hammer\", { path = \"~/.hammer.log\", kind = \"file\" }]\n\
+        "description = \"A tool\"\nkind = \"tool\"\nshow = [\"~/.hammer.conf\"]\n\
+         write = [\"~/.hammer/\", \"~/.hammer.log\"]\n\
          env = { HAMMER = \"steel\" }\ngit_config = { \"hammer.weight\" = \"2\" }\n\
          session_files = [{ path = \"~/.hammer.client\", content = \"of the tool\\n\" }, { path = \"~/.hammer.new\", content = \"of the tool\\n\" }]\n",
     );

@@ -29,7 +29,7 @@ fn projects_are_read_only() {
 
 /// An agent file that opens `~/x` for writing, and one that opens nothing.
 fn agents_with_a_folder(fx: &Fixture) {
-    for (name, list) in [("open", "writable = [\"~/x\"]\n"), ("closed", "")] {
+    for (name, list) in [("open", "write = [\"~/x/\"]\n"), ("closed", "")] {
         fx.catalog(
             &format!("agents/{name}"),
             &format!("description = \"An agent\"\ncommand = \"{name}\"\n{list}"),
@@ -78,7 +78,7 @@ fn projects_folder_behind_a_changeable_link_stops_the_start() {
 
     // A place that the configuration opens, and the folder of the session.
     fx.link(fx.path("~/private"), "~/y/ext");
-    projects(&fx, "~/y/ext", "writable = [\"~/y\"]\n");
+    projects(&fx, "~/y/ext", "write = [\"~/y/\"]\n");
     link_stops_the_start(&fx, &foo, &[], ["~/y/ext", "~/private"]);
     fx.link(fx.path("~/private"), foo.join("ext"));
     projects(&fx, "~/Projects/foo/ext", "");
@@ -108,6 +108,28 @@ fn link_that_no_list_names_stops_nothing() {
     ];
     let outcome = fx.ab(&args).dir(&foo).go().exits(0);
     assert_eq!(outcome.stdout, "a file\n");
+}
+
+/// VERIFIES write-set:projects-are-read-only
+/// VERIFIES jail:read-only-inside-writable
+#[test]
+fn linked_projects_folder_that_no_list_names_shows_its_line() {
+    let fx = Fixture::new();
+    fs::remove_file(fx.path("~/.config/git/credentials")).expect("no login of git");
+    assert!(fx.exists("~/.gitconfig") && fx.exists("~/.config/git"));
+    let real = fx.mkdir("data/projects");
+    fs::remove_dir(fx.path("~/Projects")).expect("an empty folder");
+    fx.link(&real, "~/Projects");
+    let foo = fx.repository("data/projects/foo");
+    fx.config("[jail]\nwrite = [\"~/\"]\n");
+
+    let outcome = fx.jail(&foo, RUNS).go().exits(78).never_says(&[RAN]);
+
+    let line = format!("jail.projects = [\"{}\"]", real.display());
+    outcome.stderr_says(&["/Projects", &line]);
+    // The start passes with that line.
+    fx.config(&format!("{line}\njail.write = [\"~/\"]\n"));
+    fx.jail(&foo, RUNS).go().exits(0).says(&[RAN]);
 }
 
 /// VERIFIES write-set:projects-are-read-only
@@ -168,7 +190,7 @@ fn projects_folder_behind_a_link_in_an_opened_neighbor_stops_the_start() {
     let fx = Fixture::new();
     fx.repository("~/Projects/foo");
     fx.mkdir("~/Projects/open.ws");
-    let lines = "write_projects = [\"~/Projects/*.ws\"]\n";
+    let lines = "write = [\"~/Projects/*.ws/\"]\n";
     link_near_the_checkout_stops_the_start(&fx, "~/Projects/open.ws/ext", lines);
 }
 
@@ -247,6 +269,34 @@ fn session_writes_its_repository() {
     changed_names_open_no_neighbor(&fx, &foo);
 }
 
+/// VERIFIES write-set:session-writes-its-repository
+/// VERIFIES jail:user-extends-the-layout
+#[test]
+fn file_that_a_line_shows_stays_read_only_in_the_repository() {
+    let fx = Fixture::new();
+    let foo = fx.repository("~/Projects/foo");
+    let script = foo.join("deploy.sh");
+    fx.write(&script, "content\n");
+    for list in ["show", "write"] {
+        let mark = if list == "show" { "" } else { "!" };
+        fx.config(&format!(
+            "[jail]\n{list} = [\"{mark}~/Projects/foo/deploy.sh\"]\n"
+        ));
+        let outcome = fx.jail(&foo, RUNS).go().exits(0).says(&[RAN]);
+        outcome.never_says(&["deploy.sh"]);
+        let commands = [
+            "echo x > deploy.sh".to_owned(),
+            "mv --no-copy deploy.sh other.sh".to_owned(),
+            "echo x > new.sh && mv --no-copy new.sh deploy.sh".to_owned(),
+            format!("echo x > beside-{list}"),
+        ];
+        let can = fx.can(&foo, &commands.each_ref().map(String::as_str));
+        assert_eq!(can, [false, false, false, true], "{list}");
+        assert_eq!(fx.read(&script), "content\n", "{list}");
+        assert_eq!(fx.read(foo.join(format!("beside-{list}"))), "x\n");
+    }
+}
+
 /// A projects folder can be a link, or have a link above it.
 fn linked_projects_folder_is_normal(fx: &Fixture) {
     for (projects, link, disk) in [
@@ -315,7 +365,7 @@ fn changed_names_open_no_neighbor(fx: &Fixture, foo: &Path) {
     }
 
     // A pattern can still open the place.
-    fx.config("[jail]\nwrite_projects = [\"~/Projects/bar\"]\n");
+    fx.config("[jail]\nwrite = [\"~/Projects/bar/\"]\n");
     let commands = [
         "echo a > ~/Projects/bar/a",
         "echo a > ~/Projects/bar/.git/a",
@@ -381,7 +431,7 @@ fn session_writes_its_folder() {
     let fx = Fixture::new();
     let notes = fx.mkdir("~/Projects/notes");
     fx.mkdir("~/Projects/open.ws");
-    fx.config("[jail]\nwrite_projects = [\"~/Projects/*.ws\"]\n");
+    fx.config("[jail]\nwrite = [\"~/Projects/*.ws/\"]\n");
 
     let commands = [
         "echo a > a",
@@ -452,13 +502,53 @@ fn sibling_worktree_can_be_created() {
 
     // A pattern of the user opens an entry that is already there.
     fx.mkdir("~/Projects/baz.ws");
-    fx.config("[jail]\nwrite_projects = [\"~/Projects/*.ws\"]\n");
+    fx.config("[jail]\nwrite = [\"~/Projects/*.ws/\"]\n");
     let commands = [
         "echo a > ../baz.ws/a",
         "echo a > ../bar/a",
         "mkdir ../new && echo a > ../new/a",
     ];
     assert_eq!(fx.can(&foo, &commands), [true, false, true]);
+}
+
+/// VERIFIES write-set:sibling-worktree-can-be-created
+/// VERIFIES write-set:patterns-open-more-folders
+/// VERIFIES jail:read-only-inside-writable
+#[test]
+fn line_through_a_link_beside_the_project_stops_the_start() {
+    let fx = Fixture::new();
+    let foo = fx.repository("~/Projects/foo");
+    let real = fx.mkdir("data/ext");
+    let file = fx.write(real.join("a/file"), "content\n");
+    fx.link(&real, "~/Projects/ext");
+    let line = "~/Projects/ext/a/";
+    for (list, line) in [
+        ("show", line.to_owned()),
+        ("show", format!("!{line}")),
+        ("write", format!("!{line}")),
+    ] {
+        fx.config(&format!("[jail]\n{list} = [\"{line}\"]\n"));
+        let outcome = fx.jail(&foo, RUNS).go().exits(78).never_says(&[RAN]);
+        // The line holds the name of the link too.
+        let rest = outcome.stderr.replace(&line, "");
+        assert_ne!(rest, outcome.stderr, "no line {line}: {outcome:#?}");
+        let place = real.display().to_string();
+        for name in ["/Projects/ext", &place] {
+            assert!(rest.contains(name), "no {name}: {outcome:#?}");
+        }
+    }
+
+    // A line that opens such a path opens nothing, and stops nothing.
+    fx.config(&format!("[jail]\nwrite = [\"{line}\"]\n"));
+    fx.jail(&foo, RUNS).go().exits(0).says(&[RAN]);
+    let behind = format!("grep -q content {}", file.display());
+    let commands = [
+        "echo x > ~/Projects/ext/a/file",
+        "grep -q content ~/Projects/ext/a/file",
+        &behind,
+    ];
+    assert_eq!(fx.can(&foo, &commands), [false; 3]);
+    assert_eq!(fx.read(&file), "content\n");
 }
 
 /// VERIFIES write-set:patterns-open-more-folders
@@ -475,7 +565,7 @@ fn patterns_open_more_folders() {
     ] {
         fx.mkdir(format!("~/Projects/{folder}"));
     }
-    fx.config("[jail]\nwrite_projects = [\"~/Projects/**/*.ws\", \"!~/Projects/work/**\"]\n");
+    fx.config("[jail]\nwrite = [\"~/Projects/**/*.ws/\", \"!~/Projects/work/\"]\n");
 
     let commands = [
         "echo a > ~/Projects/a.ws/a/a",
@@ -496,15 +586,15 @@ fn patterns_open_more_folders() {
     fx.link(fx.path("~/Projects/bar"), "~/Projects/evil.ws");
     fx.link(fx.path("~/private"), "~/Projects/a.ws/evil.ws");
     fx.link(fx.path("~/Projects/deep/er"), "~/Projects/way");
-    for (pattern, closed) in [
-        ("~/Projects/**/*.ws", "~/Projects/bar"),
-        ("~/Projects/*/*.ws", "~/Projects/deep/er/c.ws"),
-        ("~/Projects/evil.ws", "~/Projects/bar"),
-        ("~/Projects/way/c.ws", "~/Projects/deep/er/c.ws"),
-        ("~/Projects/a.ws/evil.ws", "~/private"),
+    for (line, closed) in [
+        ("~/Projects/**/*.ws/", "~/Projects/bar"),
+        ("~/Projects/*/*.ws/", "~/Projects/deep/er/c.ws"),
+        ("~/Projects/evil.ws/", "~/Projects/bar"),
+        ("~/Projects/way/c.ws/", "~/Projects/deep/er/c.ws"),
+        ("~/Projects/a.ws/evil.ws/", "~/private"),
     ] {
         fx.config(&format!(
-            "[jail]\nwrite_projects = [\"~/Projects/b.ws\", \"{pattern}\"]\n"
+            "[jail]\nwrite = [\"~/Projects/b.ws/\", \"{line}\"]\n"
         ));
         let write = format!("echo a > {closed}/b");
         let commands = [
@@ -516,14 +606,14 @@ fn patterns_open_more_folders() {
             "echo a > ~/Projects/a.ws/evil.ws/b",
         ];
         let expected = [true, false, false, false, false, false];
-        assert_eq!(fx.can(&start, &commands), expected, "{pattern}");
-        assert!(!fx.exists("~/private/b"), "{pattern}");
+        assert_eq!(fx.can(&start, &commands), expected, "{line}");
+        assert!(!fx.exists("~/private/b"), "{line}");
     }
 
     // A later pattern opens a part of what an earlier one removed.
     fx.mkdir("~/Projects/work/a1.ws");
     fx.config(
-        "[jail]\nwrite_projects = [\"~/Projects/**/*.ws\", \"!~/Projects/work/**\", \"~/Projects/work/a*.ws\"]\n",
+        "[jail]\nwrite = [\"~/Projects/**/*.ws/\", \"!~/Projects/work/\", \"~/Projects/work/a*.ws/\"]\n",
     );
     let commands = [
         "echo a > ~/Projects/work/a1.ws/a",
@@ -534,25 +624,20 @@ fn patterns_open_more_folders() {
 
     // A pattern with no match and a closed folder stop nothing and say nothing.
     let closed = fx.mkdir("~/Projects/closed");
-    fx.config("[jail]\nwrite_projects = [\"~/Projects/old.ws\", \"~/Projects/**/*.ws\"]\n");
+    fx.config("[jail]\nwrite = [\"~/Projects/old.ws/\", \"~/Projects/**/*.ws/\"]\n");
     fs::set_permissions(&closed, Permissions::from_mode(0o000)).expect("a mode");
     let outcome = fx.jail(&start, "echo a > ~/Projects/b.ws/d").go();
     fs::set_permissions(&closed, Permissions::from_mode(0o700)).expect("a mode");
     outcome.exits(0).never_says(&["old.ws", "closed"]);
-
-    // The grammar has no tab.
-    fx.config("[jail]\nwrite_projects = [\"~/Projects/a\\tb.ws\"]\n");
-    let outcome = fx.jail(&start, RUNS).go().exits(78).never_says(&[RAN]);
-    outcome.stderr_says(&["jail.write_projects"]);
 }
 
-/// VERIFIES write-set:patterns-expand-once
+/// VERIFIES write-set:patterns-open-more-folders
 #[test]
-fn patterns_expand_once() {
+fn lines_match_once_at_the_start() {
     let fx = Fixture::new();
     let foo = fx.mkdir("~/Projects/foo");
     fx.mkdir("~/Projects/old.ws");
-    fx.config("[jail]\nwrite_projects = [\"~/Projects/*.ws\"]\n");
+    fx.config("[jail]\nwrite = [\"~/Projects/*.ws/\"]\n");
 
     let mut running = fx.session(&foo);
     fx.mkdir("~/Projects/new.ws");
@@ -577,34 +662,68 @@ fn patterns_expand_once() {
 fn bad_pattern_stops_the_start() {
     let fx = Fixture::new();
     let foo = fx.repository("~/Projects/foo");
+    // Each form outside the grammar, as it stands in a list, with its fault.
     let bad = [
-        "!~/Projects/[work]/**",
-        "~/Projects/?.ws",
-        "Projects/*.ws",
-        "~/Projects/../other",
-        "~/Projects/a**/b",
-        "~/Projects/**/**/b",
-        "~/Projects//b",
-        "~/",
-        "/",
+        ("docs/a.key", "no start"),
+        ("docs/*.key", "no start"),
+        ("~/a//b", "empty segment"),
+        ("~/a/./b", "dot"),
+        ("~/a/../b", "two dots"),
+        ("~/a**/b", "stars in a segment"),
+        ("~/a/**b", "stars in a segment"),
+        ("/", "root"),
+        ("~/a\tb/", "tab"),
     ];
-    let mut reasons = Vec::new();
-    for pattern in bad {
-        fx.config(&format!("[jail]\nwrite_projects = [\"{pattern}\"]\n"));
-        let outcome = fx
-            .jail(&foo, "touch ran")
-            .go()
-            .exits(78)
-            .stderr_says(&[pattern]);
-        assert!(!foo.join("ran").exists(), "the command ran with {pattern}");
-        reasons.push(outcome.stderr.replace(pattern, ""));
-    }
-    // The specification gives no words for a reason. The patterns have different
-    // faults, so one text for all of them names none: a class of characters, a
-    // relative path, the segment `..`, an empty segment, and the home folder.
-    let faults = [0, 2, 3, 6, 7].map(|index| &reasons[index]);
-    for (index, reason) in faults.iter().enumerate() {
-        assert!(!faults[..index].contains(reason), "no own reason: {reason}");
+    for list in ["show", "write"] {
+        let mut reasons: Vec<(&str, String)> = Vec::new();
+        for (form, fault) in bad {
+            for line in [form.to_owned(), format!("!{form}")] {
+                // JSON and a TOML string write a tab in the same way.
+                let quoted = serde_json::to_string(&line).expect("a string");
+                let lists = format!("{list} = [{quoted}]\n");
+                let own = format!("[jail]\n{lists}");
+                fx.catalog(
+                    "tools/demo",
+                    &format!("description = \"A tool\"\nkind = \"tool\"\n{lists}"),
+                );
+                for config in [own.as_str(), "tools = [\"demo\"]\n"] {
+                    fx.config(config);
+                    let case = format!("{line:?} in {list}, {config:?}");
+                    let outcome = fx.jail(&foo, "touch ran").go();
+                    assert!(!foo.join("ran").exists(), "{case}: the command ran");
+                    let outcome = outcome.exits(78);
+                    let shown = [line.as_str(), quoted.trim_matches('"')];
+                    let named = shown.iter().find(|text| outcome.stderr.contains(**text));
+                    let named = named.unwrap_or_else(|| panic!("{case}: no line: {outcome:#?}"));
+                    if config == own && !line.starts_with('!') {
+                        let reason = outcome.stderr.replace(named, "");
+                        if reasons.iter().all(|(other, _)| *other != fault) {
+                            reasons.push((fault, reason));
+                        }
+                    }
+                    // The message shows both correct forms.
+                    if fault == "no start" {
+                        let start = if line.starts_with('!') { "!" } else { "" };
+                        let forms = ["~", "**"].map(|way| format!("{start}{way}/{form}"));
+                        outcome.stderr_says(&forms.each_ref().map(String::as_str));
+                    }
+                }
+            }
+        }
+        // The specification gives no words for a reason. These lines have different
+        // faults, so one text for two of them names none.
+        let faults = [
+            "no start",
+            "empty segment",
+            "two dots",
+            "stars in a segment",
+        ];
+        reasons.retain(|(fault, _)| faults.contains(fault));
+        assert_eq!(reasons.len(), faults.len());
+        for (index, (fault, reason)) in reasons.iter().enumerate() {
+            let same = reasons[..index].iter().find(|(_, other)| other == reason);
+            assert_eq!(same, None, "{fault} has no reason of its own");
+        }
     }
 }
 
@@ -617,7 +736,7 @@ fn git_hooks_stay_protected() {
     for repository in [&start, &other] {
         fx.mkdir(repository.join(".git/hooks"));
     }
-    fx.config("[jail]\nwrite_projects = [\"~/Projects/*.ws\"]\n");
+    fx.config("[jail]\nwrite = [\"~/Projects/*.ws/\"]\n");
 
     let commands = [
         "echo x > .git/hooks/pre-commit",
@@ -704,9 +823,7 @@ fn protected_files_join_the_guard() {
     ] {
         fx.write(foo.join(file), "old\n");
     }
-    fx.config(
-        "[jail]\nread_only = [\"{bin}\"]\nprotected_project_files = [\".envrc\", \"absent\"]\n",
-    );
+    fx.config("[jail]\nshow = [\"{bin}/\"]\nprotected_project_files = [\".envrc\", \"absent\"]\n");
     fx.catalog(
         "agents/demo",
         "description = \"A demo\"\ncommand = \"demo\"\nprotected_project_files = [\".demo/settings.json\"]\n",
@@ -796,9 +913,8 @@ fn start_folder_is_inside_the_projects() {
     let shown = fx.mkdir("~/shown");
     fx.config(
         r#"[jail]
-write_projects = ["~/Projects/*.ws"]
-read_only = ["~/shown"]
-writable = ["~/open"]
+show = ["~/shown/"]
+write = ["~/open/", "~/Projects/*.ws/"]
 "#,
     );
 
@@ -808,7 +924,7 @@ writable = ["~/open"]
         let folder = outside.to_str().unwrap();
         let outcome = outcome.never_says(&[RAN]);
         let text = outcome.stderr_says(&[folder, "jail.projects"]).stderr;
-        let opens = ["configuration", "jail.read_only", "jail.writable"];
+        let opens = ["configuration", "jail.show", "jail.write"];
         assert!(opens.iter().any(|way| text.contains(way)), "{text}");
         text.replace(folder, "<folder>")
     });
@@ -837,7 +953,7 @@ fn git_folders_stay_inside_the_projects() {
     let git_file = format!("gitdir: {}/.git/worktrees/far\n", outside.display());
     fs::write(fix.join(".git"), git_file).expect("a changed git file");
     // A list shows the folder, so that only the write set can open it.
-    fx.config("[jail]\nread_only = [\"{root}/srv\"]\n");
+    fx.config("[jail]\nshow = [\"{root}/srv/\"]\n");
 
     let write = |path: &str| format!("echo a > {}/srv/{path}", fx.root.display());
     let commands = [

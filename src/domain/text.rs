@@ -8,6 +8,8 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use super::lines;
+
 /// One form of a text.
 pub trait Form {
     /// The name of the form in a schema.
@@ -38,8 +40,8 @@ pub struct Text<F> {
 pub type PathText = Text<OfPath>;
 /// The path of a file that is a secret or holds one.
 pub type SecretPath = Text<OfSecretPath>;
-/// A pattern of `jail.write_projects`.
-pub type Pattern = Text<OfPattern>;
+/// A line of the lists `show` and `write`.
+pub type ListLine = Text<OfListLine>;
 /// A path inside a project.
 pub type InnerPath = Text<OfInnerPath>;
 /// The name of a file, with `*`.
@@ -61,7 +63,7 @@ type Judge = (&'static str, fn(&str) -> bool);
 pub const FORMS: [Judge; 9] = [
     of::<OfPath>(),
     of::<OfSecretPath>(),
-    of::<OfPattern>(),
+    of::<OfListLine>(),
     of::<OfInnerPath>(),
     of::<OfFilePattern>(),
     of::<OfAddress>(),
@@ -166,17 +168,16 @@ impl Form for OfSecretPath {
     }
 }
 
-pub struct OfPattern;
+pub struct OfListLine;
 
-impl Form for OfPattern {
-    const NAME: &str = "pattern";
-    const ACCEPTED: &str =
-        "a pattern with no tab that starts with `~/` or `/`, after an optional `!`";
+impl Form for OfListLine {
+    const NAME: &str = "list line";
+    const TYPE: &str = "string";
+    const ACCEPTED: &str = "a line such as `~/a/` or `!*.key`";
     const QUOTED: bool = true;
 
     fn accepts(text: &str) -> bool {
-        let path = text.strip_prefix('!').unwrap_or(text);
-        !path.contains('\t') && (path.starts_with("~/") || path.starts_with('/'))
+        lines::Line::read(text).is_ok()
     }
 }
 
@@ -313,10 +314,6 @@ mod tests {
         check::<OfPath>(
             &["~/a", "/a", "$HOME", "$XDG_DATA_HOME/a"],
             &["", "a", "~", "~ada/a", "$", "$/a", "$1", "$A-B/c", "./a"],
-        );
-        check::<OfPattern>(
-            &["~/a/**", "/a", "!~/a", "!/a"],
-            &["", "!", "docs/relative", "$HOME/a", "!!~/a", "~/a\tb"],
         );
         check::<OfInnerPath>(
             &[".envrc", ".tool/settings.json", "a..b"],

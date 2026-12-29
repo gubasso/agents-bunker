@@ -61,6 +61,8 @@ pub struct Start<'a> {
     pub variables: &'a Variables,
     pub command: &'a [OsString],
     pub token: Option<&'a Token>,
+    /// The empty file that covers each hidden one.
+    pub empty: &'a Path,
     /// The command has its own terminal session, so the kernel does not tell it
     /// about a new size of the window.
     pub forwards_size: bool,
@@ -205,8 +207,8 @@ fn command(
     start: &Start<'_>,
     status: Option<&PipeWriter>,
 ) -> Result<(std::process::Command, Vec<OwnedFd>), Failure> {
-    for folder in &start.layout.create {
-        create(folder, &Node::Folder)?;
+    for (path, kind) in &start.layout.create {
+        create(path, kind)?;
     }
     let missing = || io::Error::from(io::ErrorKind::NotFound);
     let mut command = std::process::Command::new(program().ok_or_else(missing)?);
@@ -239,6 +241,9 @@ fn command(
                 let file = open(path, OFlags::PATH)?;
                 command.arg(file.as_raw_fd().to_string());
                 open_files.push(file);
+            }
+            Argument::Empty => {
+                command.arg(start.empty);
             }
             Argument::Data(text) => {
                 let mut file = File::from(memfd_create("client-file", MemfdFlags::empty())?);
@@ -596,7 +601,7 @@ mod tests {
         assert!(!root.join("a/new").exists() && !root.join("a/b/new").exists());
     }
 
-    /// VERIFIES jail:masked-folder-keeps-named-parts
+    /// VERIFIES jail:missing-path-is-handled-by-its-kind
     #[test]
     fn a_new_folder_belongs_to_the_user_only() {
         let folder = tempfile::tempdir().expect("a folder");

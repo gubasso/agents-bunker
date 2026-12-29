@@ -16,9 +16,9 @@ The command can write in that folder and reads the other projects. The rest of t
 These parts of the configuration have no effect on a session yet:
 
 - `protected_project_files` of an agent file, and `jail.protected_project_files`. A session can change these files.
-- `services`, except the variables that a service sets, `jail.write_projects`, and `large_files` of a project.
+- `services`, except the variables that a service sets, and `large_files` of a project. A session does not know the file of a service token, so keep such a file outside each folder that a session sees.
 - `checks/credentials` and `doctor.credential_paths`. The check `no-credentials` of `agents-bunker doctor jail`, which finds a login that a session sees at the default place of a common tool, is not there yet.
-- Each part of a tool file except `env`. `setup --yes` creates the paths under `writable`, and `doctor agents` lists the login, but no session opens them.
+- `git_config`, `session_files`, and `login` of a tool file. `doctor agents` lists the login, but no session opens or hides it.
 
 These commands read the configuration in `~/.config/agents-bunker/config.toml`:
 

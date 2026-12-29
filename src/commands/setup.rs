@@ -80,7 +80,7 @@ mod tests {
             ("Projects/foo/link", "there", "Projects/foo/link/x", None),
             // The link is on the way.
             ("w/a/link", "there", "w/a/link/b/c", None),
-            // A masked folder keeps `k`, and not the link beside it.
+            // A line opens `k`, and not the link beside it.
             ("m/k/link", "there", "m/k/link/x", None),
             ("m/link", "there", "m/link/x", Some("there/x")),
             // No session can write the link.
@@ -100,13 +100,9 @@ mod tests {
                 fs::create_dir_all(above.parent().expect("a folder")).expect("a folder");
                 symlink(home.join(target), above).expect("a link");
                 let kind = if is_file { "file" } else { "folder" };
+                let end = if is_file { "" } else { "/" };
                 let text = format!(
-                    "version = 1\n[jail]\nmasked = [{{ path = \"~/m\", keep = [\"k\"] }}]\nwritable = [\"~/w\", {}]\n",
-                    if is_file {
-                        format!("{{ path = \"~/{listed}\", kind = \"file\" }}")
-                    } else {
-                        format!("\"~/{listed}\"")
-                    }
+                    "version = 1\n[jail]\nwrite = [\"~/m/k/\", \"~/w/\", \"~/{listed}{end}\"]\n"
                 );
                 fs::write(config, text).expect("a file");
 
@@ -202,7 +198,7 @@ mod tests {
         let root = folder.path().canonicalize().expect("a real folder");
         let config = root.join("config/agents-bunker");
         fs::create_dir_all(&config).expect("a folder");
-        let text = "version = 1\n[jail]\nwritable = [\"~/x\"]\n";
+        let text = "version = 1\n[jail]\nwrite = [\"~/x/\"]\n";
         fs::write(config.join("config.toml"), text).expect("a file");
         fs::write(root.join("file"), "").expect("a file");
         let path = |name: &str| Some(root.join(name).into_os_string());

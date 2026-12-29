@@ -274,7 +274,7 @@ fn new_entry_needs_no_new_program() {
     let forgejo = service(&fx, "forgejo", &server.url, "", DEMO);
     fx.catalog(
         "tools/hammer",
-        "description = \"A tool\"\nkind = \"tool\"\nread_only = [\"~/.hammer\"]\nenv = { HAMMER = \"steel\" }\n",
+        "description = \"A tool\"\nkind = \"tool\"\nshow = [\"~/.hammer/\"]\nenv = { HAMMER = \"steel\" }\n",
     );
     fx.write("~/.hammer/head", "heavy\n");
     fx.catalog(
@@ -283,7 +283,7 @@ fn new_entry_needs_no_new_program() {
     );
     fx.script("bin/robot", "#!/bin/sh\necho \"robot $* $ROBOT\"\n");
     fx.config(&format!(
-        "tools = [\"hammer\"]\n[jail]\nread_only = [\"{{bin}}\"]\n{}[services.forgejo.projects.\"acme/foo\"]\n",
+        "tools = [\"hammer\"]\n[jail]\nshow = [\"{{bin}}/\"]\n{}[services.forgejo.projects.\"acme/foo\"]\n",
         forgejo.table
     ));
 

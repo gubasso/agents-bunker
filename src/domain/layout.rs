@@ -35,9 +35,15 @@ pub enum Role {
     /// The process table of the host.
     Processes,
     ReadOnly,
-    /// A read-only folder that a variable names. The folder behind a link counts.
-    OfVariable,
+    /// A read-only path. The place behind a link counts.
+    Followed,
+    /// A path that a list shows. It is writable only where the place around it is.
+    Shown,
+    /// Read-only inside a writable folder, and nothing elsewhere.
+    Unwritable,
     Writable,
+    /// A writable path that the program creates where it is missing.
+    State(Node),
     /// A writable place that shows another folder of the host.
     Moved,
     /// Read-only inside a writable folder, and created when it is missing.
@@ -66,9 +72,14 @@ pub enum Role {
     Covered(Vec<PathBuf>),
     /// The file of the name servers, whose link can lead into `/run`.
     NameServers,
-    /// An empty private folder that holds only these parts of the host.
-    Masked(Vec<PathBuf>),
-    /// A masked folder that keeps no part and takes no new entry. Where a link
+    /// A path that a list hides: an empty private folder, or an empty file.
+    Masked {
+        /// The folders in which a command can move the path with its folder.
+        free: Vec<PathBuf>,
+        /// The program creates a missing folder where the session sees its place.
+        is_created: bool,
+    },
+    /// A masked folder that takes no new entry. Where a link
     /// leads to it and the session sees its place, it is only read-only.
     Sealed,
     /// A folder that each session hides, also where it is missing. It is empty where
@@ -76,8 +87,6 @@ pub enum Role {
     Closed {
         in_use: bool,
     },
-    /// A part that a masked folder keeps.
-    Kept,
     Hidden,
 }
 
@@ -87,7 +96,7 @@ impl Role {
     const fn follows(&self) -> bool {
         !matches!(
             self,
-            Self::ReadOnly | Self::Secret | Self::Client(_) | Self::Covered(_)
+            Self::ReadOnly | Self::Shown | Self::Secret | Self::Client(_) | Self::Covered(_)
         )
     }
 }
@@ -136,6 +145,8 @@ pub enum Refusal {
     NoFolder(PathBuf),
     /// A writable path does not exist.
     Missing(PathBuf),
+    /// The lists hide more files than `bwrap` can take.
+    TooMany,
     /// The next session trusts a path where nothing stands, and a command can
     /// create it.
     Creatable(&'static str, PathBuf),
@@ -150,13 +161,16 @@ pub enum Argument {
     Open(PathBuf),
     /// The number of a descriptor that gives this text.
     Data(String),
+    /// The empty file of the program, by its path. No session can change that path,
+    /// and an open file for each hidden one reaches the limit of a process.
+    Empty,
 }
 
 /// The start of a jail.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Layout {
-    /// The folders to create on the host first.
-    pub create: Vec<PathBuf>,
+    /// The folders and the files to create on the host first.
+    pub create: Vec<(PathBuf, Node)>,
     /// The arguments of `bwrap`, up to the command.
     pub arguments: Vec<Argument>,
 }
@@ -170,11 +184,12 @@ pub const MARK: &str = "/run/agents-bunker";
 /// SATISFIES jail:network-and-processes-are-shared
 pub fn layout(
     entries: &[Entry],
-    start: &Path,
+    start: &Start<'_>,
     new_terminal_session: bool,
     host: &Host<'_>,
 ) -> Result<Layout, Refusal> {
-    let views = views(entries, start, host)?;
+    let (ways, mut views) = views(entries, start, host);
+    judge(&ways, &mut views, start, host)?;
     let mut layout = Layout::default();
     // The user namespace also closes the files of each host process in `/proc`.
     layout.add(["--unshare-user", "--unshare-ipc", "--die-with-parent"]);
@@ -183,14 +198,38 @@ pub fn layout(
     }
     layout.mount(views, host);
     layout.add(["--dir", MARK, "--chdir"]);
-    layout.add([start, Path::new("--")]);
+    layout.add([start.folder, Path::new("--")]);
+    if layout.arguments.len() > MOST_ARGUMENTS {
+        return Err(Refusal::TooMany);
+    }
     Ok(layout)
 }
 
+/// The arguments of `bwrap` for a layout. It takes 9000, and the rest is for the
+/// command and for the files that each start opens.
+const MOST_ARGUMENTS: usize = 8900;
+
+/// The folder in which a session starts.
+pub struct Start<'a> {
+    /// The real folder.
+    pub folder: &'a Path,
+    /// The folder of the main checkout, in which a session can replace a link.
+    pub beside: Option<&'a Path>,
+}
+
 /// Decides the view of each place.
-fn views(entries: &[Entry], start: &Path, host: &Host<'_>) -> Result<Views, Refusal> {
-    let ways: Vec<Way> = entries.iter().flat_map(|entry| ways(entry, host)).collect();
-    let depends = |way: &&Way| matches!(way.role, Role::Protected | Role::Sealed);
+fn views(entries: &[Entry], start: &Start<'_>, host: &Host<'_>) -> (Vec<Way>, Views) {
+    let start = start.folder;
+    let ways = entries
+        .iter()
+        .map(|entry| follow(&entry.path, entry.role.clone(), host));
+    let ways: Vec<Way> = ways.collect();
+    let depends = |way: &&Way| {
+        matches!(
+            way.role,
+            Role::Protected | Role::Sealed | Role::Shown | Role::Unwritable
+        )
+    };
 
     let mut views = Views::default();
     for way in ways.iter().filter(|way| !depends(way)) {
@@ -199,16 +238,31 @@ fn views(entries: &[Entry], start: &Path, host: &Host<'_>) -> Result<Views, Refu
     // SATISFIES write-set:projects-are-read-only
     let is_project =
         |way: &Way| way.role == Role::Projects && start != way.end && start.starts_with(&way.end);
-    if ways.iter().any(is_project) {
+    let is_hidden = matches!(views.at(start), Some(View::Masked | View::Hidden));
+    if ways.iter().any(is_project) && !is_hidden {
         views.set(start, View::Writable);
     }
-    for way in ways.iter().filter(depends) {
-        if way.role == Role::Sealed || views.is_writable(&way.end) {
-            views.add(way);
+    // A folder comes before each path in it.
+    let mut others: Vec<&Way> = ways.iter().filter(depends).collect();
+    others.sort_by_key(|way| &way.end);
+    for way in others {
+        match way.role {
+            Role::Shown => views.show(way),
+            Role::Protected | Role::Unwritable if !views.is_writable(&way.end) => {}
+            _ => views.add(way),
         }
     }
     views.close_hidden();
+    (ways, views)
+}
 
+/// Refuses a layout that lets a session reach or change more than its lists say.
+fn judge(
+    ways: &[Way],
+    views: &mut Views,
+    start: &Start<'_>,
+    host: &Host<'_>,
+) -> Result<(), Refusal> {
     // A mask over the file alone can end when the host replaces the file.
     // SATISFIES jail:layout-has-safe-defaults
     let is_seen = |way: &&Way| {
@@ -222,7 +276,9 @@ fn views(entries: &[Entry], start: &Path, host: &Host<'_>) -> Result<Views, Refu
     }
 
     let mut judged = ways.iter();
-    if let Some((way, link)) = judged.find_map(|way| Some((way, views.changeable_link(way)?))) {
+    if let Some((way, link)) =
+        judged.find_map(|way| Some((way, views.changeable_link(way, start.beside)?)))
+    {
         return Err(Refusal::ChangeableLink {
             path: way.path.clone(),
             link: link.to_owned(),
@@ -242,23 +298,23 @@ fn views(entries: &[Entry], start: &Path, host: &Host<'_>) -> Result<Views, Refu
         let kind = if is_file { "file" } else { "folder" };
         return Err(Refusal::Creatable(kind, way.path.clone()));
     }
-    // The program creates a missing part of a masked folder, but nothing behind a link.
+    // The program creates a missing state, but nothing behind a link.
     let is_needed = |way: &Way| match way.role {
         Role::Writable => true,
-        Role::Kept => !way.links.is_empty(),
+        Role::State(_) => !way.links.is_empty(),
         _ => false,
     };
     let is_missing = |way: &&Way| way.node == Node::Missing && is_needed(way);
     if let Some(way) = ways.iter().find(is_missing) {
         return Err(Refusal::Missing(way.path.clone()));
     }
-    for way in &ways {
+    for way in ways {
         views.judge(way, host)?;
     }
-    for way in &ways {
-        views.cover(way, &ways, host);
+    for way in ways {
+        views.cover(way, ways, host);
     }
-    Ok(views)
+    Ok(())
 }
 
 /// The places in which some session can write.
@@ -278,7 +334,7 @@ impl Open {
     /// SATISFIES jail:links-stay-links
     pub fn real(&self, path: &Path, host: &Host<'_>) -> (PathBuf, Node, Option<PathBuf>) {
         let way = follow(path, Role::Writable, host);
-        let link = self.0.changeable_link(&way).map(Path::to_owned);
+        let link = self.0.changeable_link(&way, None).map(Path::to_owned);
         (way.end, way.node, link)
     }
 }
@@ -291,20 +347,6 @@ struct Way {
     links: Vec<(PathBuf, PathBuf)>,
     end: PathBuf,
     node: Node,
-}
-
-/// The way of an entry, and of each part that it keeps.
-fn ways(entry: &Entry, host: &Host<'_>) -> Vec<Way> {
-    let way = follow(&entry.path, entry.role.clone(), host);
-    let parts: &[PathBuf] = match &entry.role {
-        Role::Masked(parts) => parts,
-        _ => &[],
-    };
-    let kept = parts
-        .iter()
-        .map(|part| follow(&way.end.join(part), Role::Kept, host));
-    let kept: Vec<Way> = kept.collect();
-    std::iter::once(way).chain(kept).collect()
 }
 
 /// The most links on one way, as in Linux.
@@ -345,9 +387,18 @@ fn follow(path: &Path, role: Role, host: &Host<'_>) -> Way {
     }
 }
 
+/// The real place of a path, and what stands there. Where `follows` is not set, a link
+/// at the path itself stays.
+/// SATISFIES jail:links-stay-links
+pub fn real(path: &Path, follows: bool, host: &Host<'_>) -> (PathBuf, Node) {
+    let role = if follows { Role::Writable } else { Role::Shown };
+    let way = follow(path, role, host);
+    (way.end, way.node)
+}
+
 /// What stands at the end of each link of a path.
 pub fn behind_links(path: &Path, host: &Host<'_>) -> Node {
-    follow(path, Role::Hidden, host).node
+    real(path, true, host).1
 }
 
 /// Each place of a file: its own one, and the one behind each link that stands
@@ -393,15 +444,22 @@ fn parts(path: &Path) -> VecDeque<OsString> {
 }
 
 /// The view of each place. The order of the paths puts a folder before each
-/// path in it, which is the order of the mounts. The second part names each place
-/// of a [`Role::Moved`] and of a [`Role::Closed`].
+/// path in it, which is the order of the mounts.
 #[derive(Default)]
-struct Views(BTreeMap<PathBuf, View>, BTreeSet<PathBuf>);
+struct Views {
+    at: BTreeMap<PathBuf, View>,
+    /// Each place of a [`Role::Moved`] and of a [`Role::Closed`].
+    marked: BTreeSet<PathBuf>,
+    /// Each place of a missing [`Role::State`] that is a file.
+    files: BTreeSet<PathBuf>,
+    /// The folders in which a [`Role::Masked`] can move.
+    free: BTreeMap<PathBuf, Vec<PathBuf>>,
+}
 
 impl Views {
     /// The one place that decides which of two views wins.
     fn set(&mut self, place: &Path, view: View) {
-        let known = self.0.entry(place.to_owned());
+        let known = self.at.entry(place.to_owned());
         let known = known.or_insert_with(|| view.clone());
         if *known < view {
             *known = view;
@@ -430,8 +488,15 @@ impl Views {
             (Role::Devices, _) => View::Devices,
             (Role::Processes, _) => View::Processes,
             (Role::Protected, Node::Missing) => View::ReadOnly,
-            (Role::Kept, Node::Missing) => View::Writable,
-            (Role::Masked(_) | Role::Closed { in_use: true }, _) => View::Masked,
+            (Role::State(_), Node::Missing) => View::Writable,
+            (
+                Role::Masked {
+                    is_created: true, ..
+                },
+                Node::Missing,
+            )
+            | (Role::Closed { in_use: true }, _)
+            | (Role::Masked { .. }, Node::Folder) => View::Masked,
             (Role::Closed { .. }, _) => View::Hidden,
             (Role::Client(text), _) => View::Client(text.clone()),
             (Role::Login | Role::Secret | Role::GitOf(_) | Role::Covered(_), _)
@@ -439,11 +504,13 @@ impl Views {
             (Role::Sealed, _) if !way.links.is_empty() && self.shows(&way.end) => View::ReadOnly,
             (Role::Sealed, _) => View::Sealed,
             (_, Node::Link(target)) => View::Link(target.clone()),
-            (Role::Hidden, _) => View::Hidden,
-            (Role::Writable | Role::Moved | Role::Kept, _) => View::Writable,
+            (Role::Hidden | Role::Masked { .. }, _) => View::Hidden,
+            (Role::Writable | Role::Moved | Role::State(_), _) => View::Writable,
             (
                 Role::ReadOnly
-                | Role::OfVariable
+                | Role::Followed
+                | Role::Shown
+                | Role::Unwritable
                 | Role::Protected
                 | Role::Projects
                 | Role::Configuration
@@ -454,8 +521,30 @@ impl Views {
             ) => View::ReadOnly,
         };
         self.set(&way.end, view);
+        match &way.role {
+            Role::Masked { free, .. } => {
+                self.free.insert(way.end.clone(), free.clone());
+            }
+            Role::State(Node::File) => {
+                self.files.insert(way.end.clone());
+            }
+            _ => {}
+        }
         if matches!(way.role, Role::Moved | Role::Closed { .. }) {
-            self.1.insert(way.end.clone());
+            self.marked.insert(way.end.clone());
+        }
+    }
+
+    /// Shows a path as the closest visible place above it. A hidden folder between them
+    /// changes nothing for writing.
+    /// SATISFIES jail:user-extends-the-layout
+    fn show(&mut self, way: &Way) {
+        let above = way.end.ancestors().filter_map(|place| self.at.get(place));
+        let mut above = above.filter(|view| !matches!(view, View::Masked | View::Hidden));
+        if above.next() == Some(&View::Writable) && !matches!(way.node, Node::Link(_)) {
+            self.set(&way.end, View::Writable);
+        } else {
+            self.add(way);
         }
     }
 
@@ -463,12 +552,12 @@ impl Views {
     fn around(&self, path: &Path) -> Option<&View> {
         path.ancestors()
             .skip(1)
-            .find_map(|folder| self.0.get(folder))
+            .find_map(|folder| self.at.get(folder))
     }
 
     /// The view that decides at a path.
     fn at(&self, path: &Path) -> Option<&View> {
-        self.0.get(path).or_else(|| self.around(path))
+        self.at.get(path).or_else(|| self.around(path))
     }
 
     /// Tells whether a command can write at a path.
@@ -504,7 +593,7 @@ impl Views {
         if way.role != Role::Secret {
             return Ok(());
         }
-        if let Some(View::ReadOnly | View::Writable) = self.0.get(&way.end) {
+        if let Some(View::ReadOnly | View::Writable) = self.at.get(&way.end) {
             return Err(Refusal::ListedSecret(path));
         }
         let mut above = folder.ancestors();
@@ -541,7 +630,7 @@ impl Views {
         self.set(&way.end, View::Sealed);
         for place in names.iter().map(|name| way.end.join(name)) {
             let is_secret = |way: &Way| way.role == Role::Secret && way.end == place;
-            if self.0.contains_key(&place) || ways.iter().any(is_secret) {
+            if self.at.contains_key(&place) || ways.iter().any(is_secret) {
                 continue;
             }
             match host(&place) {
@@ -555,7 +644,7 @@ impl Views {
     /// Tells whether the session sees a path, or the folder that holds it. The
     /// private folder over a folder of the host does not count.
     fn shows(&self, path: &Path) -> bool {
-        let view = |place| self.0.get(place).filter(|view| **view != View::Sealed);
+        let view = |place| self.at.get(place).filter(|view| **view != View::Sealed);
         let above = path.ancestors().skip(1).find_map(view);
         let mut views = [view(path), above].into_iter().flatten();
         views.any(|view| matches!(view, View::ReadOnly | View::Writable))
@@ -566,26 +655,27 @@ impl Views {
     fn close_hidden(&mut self) {
         let is_hidden =
             |(place, view): (&PathBuf, &View)| (*view == View::Hidden).then(|| place.clone());
-        let hidden: Vec<PathBuf> = self.0.iter().filter_map(is_hidden).collect();
-        self.0.retain(|place, _| {
-            !hidden
-                .iter()
-                .any(|top| place != top && place.starts_with(top))
-        });
+        let hidden: BTreeSet<PathBuf> = self.at.iter().filter_map(is_hidden).collect();
+        self.at
+            .retain(|place, _| !place.ancestors().skip(1).any(|top| hidden.contains(top)));
     }
 
-    /// A link on the way that stands in a writable folder of the host. A masked folder
-    /// around the link protects it in this session only, so it does not count.
+    /// A link on the way that stands in a writable folder of the host, or beside the
+    /// main checkout. A masked folder around the link protects it in this session only,
+    /// so it does not count. No line stops for a link that only its wildcard matches.
     /// SATISFIES jail:read-only-inside-writable
-    fn changeable_link<'a>(&self, way: &'a Way) -> Option<&'a Path> {
-        let is_link = matches!(way.node, Node::Link(_));
+    fn changeable_link<'a>(&self, way: &'a Way, beside: Option<&Path>) -> Option<&'a Path> {
+        let is_link = matches!(way.node, Node::Link(_)) && way.role != Role::Shown;
         let links = way.links.iter().map(|(link, _)| link.as_path());
         let mut links = links.chain(is_link.then_some(way.end.as_path()));
         let is_open = |folder: &Path| {
-            let view = self.0.get(folder).filter(|view| **view != View::Masked)?;
+            let view = self.at.get(folder).filter(|view| **view != View::Masked)?;
             Some(*view == View::Writable)
         };
-        links.find(|link| link.ancestors().skip(1).find_map(is_open) == Some(true))
+        links.find(|link| {
+            let is_beside = beside.is_some() && link.parent() == beside;
+            is_beside || link.ancestors().skip(1).find_map(is_open) == Some(true)
+        })
     }
 }
 
@@ -607,38 +697,48 @@ impl Layout {
         let mut mounted = Views::default();
         let mut held = BTreeSet::new();
         let mut sealed = Vec::new();
-        for (place, view) in views.0 {
+        for (place, view) in views.at {
             let is_missing = host(&place) == Node::Missing;
-            let parent_is_there = || place.parent().is_some_and(|it| host(it) == Node::Folder);
             let around = mounted.around(&place);
             let shows_host = matches!(around, Some(View::ReadOnly | View::Writable));
-            let is_marked = views.1.contains(&place);
+            let is_marked = views.marked.contains(&place);
             let needs_mount = match view {
-                // A missing part of a masked folder, which can be missing too.
-                View::Writable if is_missing => around == Some(&View::Masked),
                 View::ReadOnly | View::Writable => around != Some(&view) || is_marked,
                 View::Link(_) => !shows_host,
                 View::Hidden => shows_host,
                 // A folder that the host creates later must stay closed too.
                 View::Masked if is_marked => shows_host,
-                View::Masked if is_missing => shows_host && parent_is_there(),
+                View::Masked if is_missing => shows_host,
                 _ => true,
             };
+            let is_created = match view {
+                View::Writable => is_missing,
+                View::ReadOnly | View::Masked => is_missing && needs_mount,
+                _ => false,
+            };
+            if is_created || needs_mount && shows_host && is_marked {
+                let is_file = views.files.contains(&place);
+                let kind = if is_file { Node::File } else { Node::Folder };
+                self.create.push((place.clone(), kind));
+            }
             if !needs_mount {
                 continue;
             }
-            if around == Some(&View::Writable) {
+            let free = views.free.get(&place).into_iter().flatten();
+            let mut free = free.filter(|_| matches!(view, View::Masked | View::Hidden));
+            let top = place
+                .ancestors()
+                .skip(1)
+                .find(|it| mounted.at.contains_key(*it));
+            let is_free = free.any(|folder| top.is_some_and(|top| top.starts_with(folder)));
+            if around == Some(&View::Writable) && !is_free {
                 self.hold(&mounted, &place, &mut held);
-            }
-            let is_created = matches!(view, View::ReadOnly | View::Writable | View::Masked);
-            if is_missing && is_created || shows_host && is_marked {
-                self.create.push(place.clone());
             }
             if view == View::Sealed {
                 sealed.push(place.clone());
             }
             self.show(&place, &view, host);
-            mounted.0.insert(place, view);
+            mounted.at.insert(place, view);
         }
         // The mount of a part needs a new entry, so this comes last.
         for place in sealed {
@@ -652,7 +752,7 @@ impl Layout {
     fn hold(&mut self, mounted: &Views, place: &Path, held: &mut BTreeSet<PathBuf>) {
         let above = place.ancestors().skip(1);
         let mut between: Vec<&Path> = above
-            .take_while(|folder| !mounted.0.contains_key(*folder))
+            .take_while(|folder| !mounted.at.contains_key(*folder))
             .collect();
         between.reverse();
         for folder in between {
@@ -689,9 +789,10 @@ impl Layout {
                 self.add(["--remount-ro"]);
                 self.add([place]);
             }
-            // The jail opens no device outside `/dev`, so each read fails.
+            // SATISFIES jail:user-extends-the-layout
             View::Hidden => {
-                self.add(["--ro-bind", "/dev/null"]);
+                self.add(["--ro-bind"]);
+                self.arguments.push(Argument::Empty);
                 self.add([place]);
             }
         }
@@ -737,7 +838,15 @@ mod tests {
         }
 
         fn layout(&self, entries: &[Entry], start: &str) -> Result<Layout, Refusal> {
-            layout(entries, Path::new(start), false, &|path| self.node(path))
+            layout(entries, &at(start), false, &|path| self.node(path))
+        }
+    }
+
+    fn at(folder: &str) -> Start<'_> {
+        let folder = Path::new(folder);
+        Start {
+            folder,
+            beside: None,
         }
     }
 
@@ -755,6 +864,7 @@ mod tests {
             Argument::Text(text) => text.to_string_lossy().into_owned(),
             Argument::Open(path) => format!("fd:{}", path.display()),
             Argument::Data(text) => text.clone(),
+            Argument::Empty => "empty".to_owned(),
         });
         let mut mounts = Vec::new();
         while let Some(option) = texts.next() {
@@ -794,9 +904,11 @@ mod tests {
         assert_eq!(mounts(&layout.expect("a layout")), expected);
     }
 
-    fn masked(parts: &[&str]) -> Role {
-        Role::Masked(parts.iter().map(PathBuf::from).collect())
-    }
+    const MASKED: Role = Role::Masked {
+        free: Vec::new(),
+        is_created: true,
+    };
+    const STATE: Role = Role::State(Node::Folder);
 
     /// VERIFIES jail:network-and-processes-are-shared
     /// VERIFIES program:terminal-takes-no-input-from-the-jail
@@ -805,7 +917,7 @@ mod tests {
         let list = entries(&[("/dev", Role::Devices), ("/proc", Role::Processes)]);
         let host = FakeHost::new(&["/dev/", "/proc/"]);
         for new_session in [false, true] {
-            let layout = layout(&list, Path::new("/p"), new_session, &|path| host.node(path));
+            let layout = layout(&list, &at("/p"), new_session, &|path| host.node(path));
             let texts = layout.expect("a layout").arguments;
             let texts = texts.into_iter().map(|argument| match argument {
                 Argument::Text(text) => text.into_string().expect("a text"),
@@ -879,7 +991,7 @@ mod tests {
             ),
             (
                 &[("/h/t/k", Hidden), ("/h/t", ReadOnly)],
-                &["ro /h/t", "/dev/null /h/t/k"],
+                &["ro /h/t", "empty /h/t/k"],
             ),
             // A hidden path that no other list shows needs no mount.
             (&[("/h/t/k", Hidden)], &[]),
@@ -913,7 +1025,7 @@ mod tests {
                 &[
                     ("/h/t", Writable),
                     ("/h/t/a/b/run", Protected),
-                    ("/h/t/a/c", masked(&[])),
+                    ("/h/t/a/c", MASKED),
                     ("/h/t/a/key", Hidden),
                 ],
                 &[
@@ -922,7 +1034,7 @@ mod tests {
                     "rw /h/t/a/b",
                     "ro /h/t/a/b/run",
                     "private /h/t/a/c",
-                    "/dev/null /h/t/a/key",
+                    "empty /h/t/a/key",
                 ],
             ),
             // A writable folder that is named inside another one leads there too.
@@ -953,22 +1065,32 @@ mod tests {
             ("/h/t/run", Protected, &["/h/t/run"][..]),
             ("/h/t/b/run", Protected, &["/h/t/b/run"]),
             ("/h/run", Protected, &[]),
-            // The parts of a masked folder are created with it.
-            ("/h/t/run", masked(&["a"]), &["/h/t/run", "/h/t/run/a"]),
-            ("/h/t/a", masked(&["b"]), &["/h/t/a/b"]),
-            ("/h/t/b/run", masked(&["a"]), &[]),
-            ("/h/run", masked(&["a"]), &[]),
+            ("/h/run", STATE, &["/h/run"]),
+            ("/h/t/run", MASKED, &["/h/t/run"]),
+            ("/h/run", MASKED, &[]),
+            (
+                "/h/t/run",
+                Role::Masked {
+                    free: Vec::new(),
+                    is_created: false,
+                },
+                &[],
+            ),
             ("/h/t/run", ReadOnly, &[]),
             ("/h/t/run", Hidden, &[]),
         ] {
             let list = entries(&[("/h", Private), ("/h/t", Writable), (path, role)]);
             let layout = host.layout(&list, "/").expect("a layout");
-            let created: Vec<&str> = layout.create.iter().filter_map(|it| it.to_str()).collect();
+            let created: Vec<&str> = layout
+                .create
+                .iter()
+                .filter_map(|(it, _)| it.to_str())
+                .collect();
             assert_eq!(created, expected, "{path}");
             // Each new folder is mounted, and a missing path that is not created
             // gets no mount.
             let mounts = mounts(&layout);
-            assert_eq!(mounts.len() > 2, !expected.is_empty(), "{mounts:?}");
+            assert_eq!(mounts.len() > 2, !expected.is_empty(), "{path}: {mounts:?}");
             let is_mounted = |it: &&str| mounts.iter().any(|mount| mount.ends_with(*it));
             assert!(expected.iter().all(is_mounted), "{mounts:?}");
         }
@@ -978,14 +1100,16 @@ mod tests {
         );
     }
 
-    /// VERIFIES jail:masked-folder-keeps-named-parts
+    /// VERIFIES jail:missing-path-is-handled-by-its-kind
     #[test]
     fn a_masked_folder_holds_its_parts() {
         check(
             &["/h/m/login", "/h/m/old/", "/h/m/set", "/h/m/skills -> /s"],
             &[
                 ("/h", Private),
-                ("/h/m", masked(&["old", "none"])),
+                ("/h/m", MASKED),
+                ("/h/m/old", STATE),
+                ("/h/m/none", STATE),
                 ("/h/m/set", ReadOnly),
                 ("/h/m/skills", ReadOnly),
             ],
@@ -999,6 +1123,81 @@ mod tests {
                 "/h/m/skills -> /s",
             ],
         );
+    }
+
+    /// VERIFIES jail:user-extends-the-layout
+    #[test]
+    fn a_line_shows_or_closes_a_part_of_what_is_around_it() {
+        use Role::{Shown, Unwritable};
+        let paths = ["/h/t/a/k", "/h/t/link -> a"];
+        let free = |folder: &str| Role::Masked {
+            free: vec![folder.into()],
+            is_created: false,
+        };
+        for (around, more, expected) in [
+            (Writable, &[("/h/t/a", Shown)][..], &["rw /h/t"][..]),
+            (ReadOnly, &[("/h/t/a", Shown)], &["ro /h/t"]),
+            (
+                Private,
+                &[("/h/t/a", Shown)],
+                &["private /h/t", "ro /h/t/a"],
+            ),
+            (Writable, &[("/h/t/link", Shown)], &["rw /h/t"]),
+            (
+                Writable,
+                &[("/h/t/a", MASKED), ("/h/t/a/k", Shown)],
+                &["rw /h/t", "private /h/t/a", "rw /h/t/a/k"],
+            ),
+            (
+                Writable,
+                &[("/h/t/a", Unwritable)],
+                &["rw /h/t", "ro /h/t/a"],
+            ),
+            (Private, &[("/h/t/a", Unwritable)], &["private /h/t"]),
+            // The folder of a file that can move is no mount point.
+            (
+                Writable,
+                &[("/h/t/a/k", free("/h/t"))],
+                &["rw /h/t", "empty /h/t/a/k"],
+            ),
+            (
+                Writable,
+                &[("/h/t/a/k", free("/h/other"))],
+                &["rw /h/t", "rw /h/t/a", "empty /h/t/a/k"],
+            ),
+        ] {
+            let list = [&[("/h/t", around)], more].concat();
+            check(&paths, &list, "/", expected);
+        }
+    }
+
+    /// VERIFIES jail:user-extends-the-layout
+    #[test]
+    fn more_hidden_files_than_fit_stop_the_start() {
+        for (count, starts) in [(2900, true), (3000, false)] {
+            let names: Vec<String> = (0..count).map(|it| format!("/h/{it}")).collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            let hidden = names.iter().map(|name| (*name, MASKED));
+            let list: Vec<_> = std::iter::once(("/h", ReadOnly)).chain(hidden).collect();
+            let result = FakeHost::new(&names).layout(&entries(&list), "/");
+            assert_eq!(result.is_ok(), starts, "{count}");
+            assert!(starts || result == Err(Refusal::TooMany));
+        }
+    }
+
+    /// VERIFIES jail:read-only-inside-writable
+    #[test]
+    fn a_link_beside_the_main_checkout_stops_the_start() {
+        let host = FakeHost::new(&["/P/foo/", "/P/link -> /h/private", "/h/private/"]);
+        let list = entries(&[("/P", Projects), ("/P/link", Writable)]);
+        for (beside, stops) in [(None, false), (Some(Path::new("/P")), true)] {
+            let folder = Path::new("/P/foo");
+            let start = Start { folder, beside };
+            let result = layout(&list, &start, false, &|path| host.node(path));
+            let (path, link) = ("/P/link".into(), "/P/link".into());
+            let refusal = Refusal::ChangeableLink { path, link };
+            assert_eq!(result.err(), stops.then_some(refusal), "{beside:?}");
+        }
     }
 
     /// VERIFIES jail:layout-has-safe-defaults
@@ -1097,7 +1296,7 @@ mod tests {
             // The folder is private or absent already.
             (&[("/h", Private)], "/h/s/key", &["private /h"]),
             (
-                &[("/h", ReadOnly), ("/h/s", masked(&[]))],
+                &[("/h", ReadOnly), ("/h/s", MASKED)],
                 "/h/s/key",
                 &["ro /h", "private /h/s"],
             ),
@@ -1354,7 +1553,7 @@ mod tests {
         );
     }
 
-    /// VERIFIES jail:masked-folder-keeps-named-parts
+    /// VERIFIES jail:missing-path-is-handled-by-its-kind
     /// VERIFIES jail:links-stay-links
     #[test]
     fn a_kept_link_opens_the_place_behind_it() {
@@ -1369,7 +1568,8 @@ mod tests {
             let list = [
                 ("/h", Private),
                 ("/h/open", Writable),
-                ("/h/.foo", masked(&[part])),
+                ("/h/.foo", MASKED),
+                (&*format!("/h/.foo/{part}"), STATE),
             ];
             let list = entries(&[&list[..], more].concat());
             let layout = FakeHost::new(&paths).layout(&list, "/")?;
@@ -1408,7 +1608,8 @@ mod tests {
             let list = entries(&[
                 ("/h", Private),
                 ("/h/t", role.clone()),
-                ("/h/t/foo", masked(&["old"])),
+                ("/h/t/foo", MASKED),
+                ("/h/t/foo/old", STATE),
             ]);
             let result = FakeHost::new(&paths).layout(&list, "/").map(drop);
             let (path, link) = ("/h/t/foo/old".into(), "/h/t/foo/old".into());
@@ -1505,7 +1706,7 @@ mod tests {
             ("/h/t/gone", "/h/t/gone"),
             ("/h/t/gone/run", "/h/t/gone"),
         ] {
-            for role in [Protected, ReadOnly, Hidden, Writable, masked(&[])] {
+            for role in [Protected, ReadOnly, Hidden, Writable, MASKED] {
                 let list = entries(&[("/h", Private), ("/h/t", Writable), (path, role)]);
                 let refusal = Refusal::ChangeableLink {
                     path: path.into(),
@@ -1560,9 +1761,8 @@ mod tests {
         for (path, role, stops) in [
             ("/h/.config/ab", Writable, true),
             ("/h/.config/ab/agents", Writable, true),
-            // The folder comes back with each start.
-            ("/h/.config/ab", masked(&["ab"]), true),
-            ("/h/.config/ab", masked(&[]), false),
+            ("/h/.config/ab", STATE, true),
+            ("/h/.config/ab", MASKED, false),
             ("/h/.config/ab", ReadOnly, false),
             ("/h/.config/ab", Private, false),
             ("/h/P/dots/ab", Private, true),
@@ -1625,10 +1825,10 @@ mod tests {
         for (entry, expected) in [
             (
                 ("/h/.foo/login", Hidden),
-                &["private /h", "ro /h/P", "/dev/null /h/P/dots/login"][..],
+                &["private /h", "ro /h/P", "empty /h/P/dots/login"][..],
             ),
             (
-                ("/h/.foo/state", masked(&[])),
+                ("/h/.foo/state", MASKED),
                 &[
                     "private /h",
                     "/h/.foo/state -> /h/P/dots/state",
@@ -1668,12 +1868,7 @@ mod tests {
 
     fn role() -> impl Strategy<Value = Role> {
         prop::sample::select(vec![
-            Private,
-            ReadOnly,
-            Writable,
-            Protected,
-            Hidden,
-            masked(&["a"]),
+            Private, ReadOnly, Writable, Protected, Hidden, MASKED, STATE,
         ])
     }
 
@@ -1706,7 +1901,7 @@ mod tests {
                 prop_assert!(!["ro", "rw"].contains(&&*shown), "{}: {:?}", path, mounts);
             }
             if shown == "rw" {
-                prop_assert!(above(&Writable) || above(&masked(&[])), "{}: {:?}", path, mounts);
+                prop_assert!(above(&Writable) || above(&STATE), "{}: {:?}", path, mounts);
             }
             if shown == "ro" {
                 prop_assert!(above(&ReadOnly) || above(&Protected), "{}: {:?}", path, mounts);

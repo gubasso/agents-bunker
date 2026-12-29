@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::config::types::{Format, MaskedPath, Port, WritablePath};
-use crate::domain::text::{Address, InnerPath, PathText, VariableName};
+use crate::config::types::{Format, Port};
+use crate::domain::text::{Address, InnerPath, ListLine, PathText, VariableName};
 
 /// `agents/<name>.toml`.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -22,11 +22,9 @@ pub struct AgentFile {
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
-    pub read_only: Vec<PathText>,
+    pub show: Vec<ListLine>,
     #[serde(default)]
-    pub writable: Vec<WritablePath>,
-    #[serde(default)]
-    pub masked: Vec<MaskedPath>,
+    pub write: Vec<ListLine>,
     /// The folders of a server or of a login, which each session hides.
     #[serde(default)]
     pub hidden_folders: Vec<PathText>,
@@ -79,9 +77,9 @@ pub struct ToolFile {
     #[serde(default)]
     pub detect: Detection,
     #[serde(default)]
-    pub read_only: Vec<PathText>,
+    pub show: Vec<ListLine>,
     #[serde(default)]
-    pub writable: Vec<WritablePath>,
+    pub write: Vec<ListLine>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     #[serde(default)]

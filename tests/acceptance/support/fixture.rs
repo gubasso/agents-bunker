@@ -54,7 +54,7 @@ pub fn program() -> PathBuf {
 }
 
 /// The path of a program on the `PATH` of the test run, with its links followed.
-fn host_tool(name: &str) -> PathBuf {
+pub fn host_tool(name: &str) -> PathBuf {
     env::split_paths(&env::var_os("PATH").unwrap_or_default())
         .map(|folder| folder.join(name))
         .find_map(|path| path.canonicalize().ok().filter(|real| real.is_file()))
@@ -406,6 +406,11 @@ impl Fixture {
             fixture.mkdir(path);
         }
         fs::set_permissions(&fixture.runtime, Permissions::from_mode(0o700)).expect("a mode");
+        // No test asks the Nix daemon of the host.
+        fixture.script(
+            "bin/nix",
+            "#!/bin/sh\necho 'error: no daemon' >&2\nexit 1\n",
+        );
         // A maintenance in the background changes a repository after the command
         // that started it.
         fixture.write(

@@ -548,7 +548,7 @@ fn full_disk_ends_only_the_upload() {
     let server = demo_server();
     let demo = service(&fx, "demo", &server.url, "", &format!("{DEMO}{WORDS}"));
     fx.config(&format!(
-        "{}{LISTED}[jail]\nread_only = [\"~/.local/state\"]\n",
+        "{}{LISTED}[jail]\nshow = [\"~/.local/state/\"]\n",
         demo.table
     ));
     let state = fx.mkdir("~/.local/state/agents-bunker");
@@ -586,7 +586,7 @@ fn full_disk_ends_only_the_upload() {
     // the place.
     let port = fx.port();
     fx.config(&format!(
-        "{}{LISTED}[jail]\nread_only = [\"~/.local/state\"]\n",
+        "{}{LISTED}[jail]\nshow = [\"~/.local/state/\"]\n",
         demo.table
             .replace(&demo.port.to_string(), &port.to_string())
     ));

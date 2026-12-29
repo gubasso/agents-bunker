@@ -372,7 +372,7 @@ fn git_servers_over_ssh_are_served() {
     let (port, table) = server.table(&fx, "work", "git");
     let work = fx.mkdir("~/Projects/work");
     fx.config(&format!(
-        "{table}[services.work.projects.\"acme/foo\".allow]\npush = true\n[jail]\nread_only = [\"~/keys\"]\n"
+        "{table}[services.work.projects.\"acme/foo\".allow]\npush = true\n[jail]\nshow = [\"~/keys/\"]\n"
     ));
     let _gateway = fx.gateway(&[port]);
 
@@ -383,7 +383,7 @@ fn git_servers_over_ssh_are_served() {
     assert_eq!(fx.read(clone.join("README.md")), "a project\n");
     // The jail opens the folder of the key, and the key stays hidden.
     assert_eq!(
-        fx.can(&work, &["cat ~/keys/work.pub", "cat ~/keys/work"]),
+        fx.can(&work, &["cat ~/keys/work.pub", "grep -q . ~/keys/work"]),
         [true, false]
     );
 

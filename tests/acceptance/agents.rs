@@ -5,7 +5,7 @@ use std::os::unix::net::UnixListener;
 use std::path::{Component, Path, PathBuf};
 
 use crate::support::Fixture;
-use crate::support::agent::{AGENTS, Agent, BIN, CLIENTS};
+use crate::support::agent::{AGENTS, Agent, BIN, CLIENTS, bin_and};
 use crate::support::fixture::{Outcome, RAN, RUNS, program};
 use crate::support::forge::shipped_file;
 use crate::support::http::{Answer, Server};
@@ -126,12 +126,11 @@ fn folder_of_the_sessions_stands_in_an_argument() {
     fx.mkdir("~/.local");
     fx.link(&disk, "~/.local/share");
     folder_of(start("foo").go());
-    let both = format!("\", \"~/.local\", \"{}\"]", disk.display());
-    fx.config(&BIN.replace("\"]", &both));
+    fx.config(&bin_and(&["~/.local/", &format!("{}/", disk.display())]));
     assert_eq!(folder_of(start("foo").go()), disk.join(own));
     // The same for a folder of the caller.
     let link = fx.link(fx.mkdir("disk/kept"), "srv/link");
-    fx.config(&format!("{BIN}writable = [\"$FOO_HOME\"]\n"));
+    fx.config(&format!("{BIN}write = [\"$FOO_HOME/\"]\n"));
     folder_of(start("foo").env("FOO_HOME", &link).go());
     fx.config(BIN);
 
@@ -161,7 +160,7 @@ fn profile_is_chosen_by_name_or_command() {
     let project = fx.repository("~/Projects/foo");
     fx.catalog(
         "agents/helper",
-        "description = \"An agent\"\ncommand = \"robot\"\nargs = [\"--quiet\"]\nenv = { ROBOT = \"yes\" }\nread_only = [\"~/.robot\"]\n\
+        "description = \"An agent\"\ncommand = \"robot\"\nargs = [\"--quiet\"]\nenv = { ROBOT = \"yes\" }\nshow = [\"~/.robot/\"]\n\
          session_files = [{ path = \"~/.robot.client\", content = \"of the agent\\n\" }, { path = \"~/.robot/client\", content = \"of the agent\\n\" }]\n",
     );
     fx.write("~/.robot/state", "kept\n");
@@ -283,7 +282,7 @@ fn client_file_of_an_agent_stands_apart() {
         );
         fx.catalog("agents/robot", &text);
     };
-    agent("read_only = [\"~/.robot\", \"~/store\"]");
+    agent("show = [\"~/.robot/\", \"~/store/\"]");
     fx.config(BIN);
     let stored = fx.write("~/store/client", "of the user\n");
     fx.write("~/.robot/state", "kept\n");
@@ -304,7 +303,7 @@ fn client_file_of_an_agent_stands_apart() {
     }
 
     // In a folder of the host that the session can write, the start stops.
-    agent("writable = [\"~/.robot\"]");
+    agent("write = [\"~/.robot/\"]");
     std::fs::remove_file(&link).expect("the link goes");
     for exists in [false, true] {
         if exists {
@@ -325,15 +324,15 @@ fn agent_file_extends_another() {
     let codex = Agent::install(&fx, "codex");
     fx.catalog(
         "agents/base",
-        "description = \"A base\"\ncommand = \"base\"\nwritable = [\"~/.base\"]\nread_only = [\"~/.docs\"]\nenv = { NAME = \"base\" }\n",
+        "description = \"A base\"\ncommand = \"base\"\nwrite = [\"~/.base/\"]\nshow = [\"~/.docs/\"]\nenv = { NAME = \"base\" }\n",
     );
     fx.catalog(
         "agents/my-wrapper",
-        "description = \"A wrapper\"\nextends = \"codex\"\ncommand = \"my-wrapper\"\nwritable = [\"~/.wrapper\"]\n",
+        "description = \"A wrapper\"\nextends = \"codex\"\ncommand = \"my-wrapper\"\nwrite = [\"~/.wrapper/\"]\n",
     );
     fx.catalog(
         "agents/second",
-        "description = \"A wrapper\"\nextends = \"base\"\ncommand = \"second\"\nwritable = [\"~/.second\"]\n",
+        "description = \"A wrapper\"\nextends = \"base\"\ncommand = \"second\"\nwrite = [\"~/.second/\"]\n",
     );
     for name in ["my-wrapper", "second"] {
         fx.script(
@@ -451,7 +450,8 @@ fn expand(fx: &Fixture, entry: &str) -> PathBuf {
     full
 }
 
-/// Each text of a catalog file that is a path outside the project.
+/// Each text of a catalog file that is a path outside the project. A `!` line
+/// opens nothing, so it is none.
 fn paths_of(value: &toml::Value) -> Vec<String> {
     let parts: Vec<&toml::Value> = match value {
         toml::Value::String(text) if text.starts_with(['~', '/', '$']) => {
@@ -465,14 +465,7 @@ fn paths_of(value: &toml::Value) -> Vec<String> {
         }
         _ => Vec::new(),
     };
-    let mut found: Vec<String> = parts.into_iter().flat_map(paths_of).collect();
-    // A masked folder also names each part that it keeps.
-    if let (Some(path), Some(keep)) = (value.get("path"), value.get("keep")) {
-        let path = path.as_str().expect("a path");
-        let keep = keep.as_array().expect("a list").iter();
-        found.extend(keep.map(|part| format!("{path}/{}", part.as_str().expect("a part"))));
-    }
-    found
+    parts.into_iter().flat_map(paths_of).collect()
 }
 
 /// VERIFIES agents:agent-file-holds-only-its-own-needs
@@ -581,7 +574,7 @@ fn login_of_a_profile_is_hidden() {
         for exists in [false, true] {
             for (config, args) in sessions("claude") {
                 fx.write(format!("{opened}/other"), "beside\n");
-                fx.config(&config.replace("{bin}\"", &format!("{{bin}}\", \"{opened}\"")));
+                fx.config(&config.replace(BIN, &bin_and(&[&format!("{opened}/")])));
                 let credentials = fx.path(format!("{folder}/credentials"));
                 let _ = std::fs::remove_dir_all(&credentials);
                 let file = credentials.join("work.json");
@@ -642,7 +635,7 @@ fn login_is_hidden_where_possible() {
     // that it can write.
     fx.catalog(
         "agents/tool",
-        "description = \"An agent\"\ncommand = \"tool\"\nwritable = [\"~/.tool\"]\nlogin.files = [\"~/.tool/auth\"]\n",
+        "description = \"An agent\"\ncommand = \"tool\"\nwrite = [\"~/.tool/\"]\nlogin.files = [\"~/.tool/auth\"]\n",
     );
     fx.script("bin/tool", &format!("#!/bin/sh\n{RUNS}\n"));
     fx.write("~/.tool/auth", &format!("{}\n", fx.secret("login")));
@@ -653,13 +646,13 @@ fn login_is_hidden_where_possible() {
         outcome.names_file_and_folder("/.tool", "auth");
     }
 
-    // The home folder of the jail and a masked folder are no folders of the host.
+    // The home folder of the jail and a hidden folder are no folders of the host.
     for (folders, file) in [
         (
-            "masked = [{ path = \"~/.tool\", keep = [\"state\"] }]",
+            "show = [\"!~/.tool/\", \"~/.tool/state/\"]\nwrite = [\"~/.tool/state/\"]",
             "~/.tool/auth",
         ),
-        ("writable = [\"~/.tool/state\"]", "~/.tool-auth"),
+        ("write = [\"~/.tool/state/\"]", "~/.tool-auth"),
     ] {
         fx.catalog(
             "agents/tool",
@@ -707,6 +700,65 @@ fn login_is_hidden_where_possible() {
 
 /// VERIFIES agents:login-is-hidden-where-possible
 #[test]
+fn login_that_comes_later_stays_hidden() {
+    // The default places of the logins of each agent on the host.
+    for (name, folder, logins) in [
+        (
+            "claude",
+            "~/.claude",
+            &[
+                "~/.claude/.credentials.json",
+                "~/.config/anthropic/credentials/work.json",
+            ][..],
+        ),
+        ("codex", "~/.codex", &["~/.codex/auth.json"]),
+        ("pi", "~/.pi/agent", &["~/.pi/agent/auth.json"]),
+        (
+            "opencode",
+            "~/.local/share/opencode",
+            &[
+                "~/.local/share/opencode/auth.json",
+                "~/.local/share/opencode/opencode.db",
+            ],
+        ),
+    ] {
+        // The host has a folder of the agent with no login, no such folder, or a
+        // link to a missing folder in a project where no session starts.
+        let link = "a link";
+        let folders = ["a folder", "no folder", link];
+        let folders = &folders[..if name == "codex" { 3 } else { 2 }];
+        for &host in folders {
+            for (config, args) in sessions(name) {
+                let fx = Fixture::new();
+                let project = fx.repository("~/Projects/foo");
+                fx.script(format!("bin/{name}"), "#!/bin/sh\nexec sh\n");
+                let dots = fx.mkdir("~/Projects/dotfiles").join(name);
+                if host == "a folder" {
+                    fx.write(format!("{folder}/settings.json"), "{}\n");
+                } else if host == link {
+                    fx.link(&dots, folder);
+                }
+                fx.config(&config);
+                let mut session = keep(&fx, &project, &args);
+                assert!(session.can("true"));
+                for login in logins {
+                    let mut login = fx.path(login);
+                    if host == link {
+                        login = dots.join(login.file_name().expect("a name"));
+                    }
+                    fx.replace(login, &format!("{}\n", fx.secret("login")));
+                }
+                fx.follow(&project, &mut session);
+                let search = "grep -rls 'plante[d]-' ~ /tmp /run || true";
+                let nothing = (0, String::new());
+                assert_eq!(session.run(search), nothing, "{name}, {host}: {args:?}");
+            }
+        }
+    }
+}
+
+/// VERIFIES agents:login-is-hidden-where-possible
+#[test]
 fn hidden_login_behind_a_link_stays_hidden() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -715,7 +767,7 @@ fn hidden_login_behind_a_link_stays_hidden() {
         "description = \"An agent\"\ncommand = \"tool\"\nlogin.files = [\"~/keys/auth\"]\n",
     );
     let login = || format!("{}\n", fx.secret("login"));
-    let list = "jail.read_only = [\"{bin}\", \"~/keys\", \"~/place\"]\n";
+    let list = "jail.show = [\"{bin}/\", \"~/keys/\", \"~/place/\"]\n";
     let link = "~/keys/auth";
     let place = "~/place/auth";
     // The link leads to a login, or to nothing.
@@ -766,7 +818,7 @@ fn hidden_login_behind_a_link_stays_hidden() {
     for (folder, config) in [
         (
             "~/open",
-            "[jail]\nread_only = [\"{bin}\"]\nwritable = [\"~/open\"]\n",
+            "[jail]\nshow = [\"{bin}/\"]\nwrite = [\"~/open/\"]\n",
         ),
         ("~/Projects/foo", BIN),
     ] {
@@ -890,7 +942,7 @@ fn login_that_an_agent_renews_is_the_one_of_the_host() {
     let project = fx.repository("~/Projects/foo");
     fx.catalog(
         "agents/tool",
-        "description = \"An agent\"\ncommand = \"tool\"\nwritable = [\"~/.tool\"]\n\
+        "description = \"An agent\"\ncommand = \"tool\"\nwrite = [\"~/.tool/\"]\n\
          login = { files = [\"~/.tool/auth\"], visible_reason = \"The tool renews it\" }\n",
     );
     fx.config(BIN);
@@ -1019,7 +1071,7 @@ fn server_of_opencode(state: &str, config: &str, named: bool, opened: bool) {
     }
     let configure = |text: &str| {
         let written = if opened {
-            fx.config(&text.replace("{bin}\"", &format!("{{bin}}\", \"{state}\"")))
+            fx.config(&text.replace(BIN, &bin_and(&[&format!("{state}/")])))
         } else {
             fx.config(text)
         };
@@ -1116,14 +1168,14 @@ fn server_of_codex(home: &str, named: bool) {
     let folder = fx.mkdir(home).join("app-server-control");
     let socket = folder.join("app-server-control.sock");
     // The folder of the caller counts only where a list names it.
-    let writable = if named {
+    let write = if named {
         fx.set_env("CODEX_HOME", fx.path(home));
-        "writable = [\"$CODEX_HOME\"]\n"
+        "write = [\"$CODEX_HOME/\"]\n"
     } else {
         ""
     };
     for (text, args) in sessions("codex") {
-        fx.config(&format!("{text}{writable}"));
+        fx.config(&format!("{text}{write}"));
         fx.setup();
         for missing in [true, false] {
             if missing {
@@ -1220,10 +1272,10 @@ fn codex_uses_no_server_outside() {
 
 /// The configuration that opens a folder for reading or for writing.
 fn opens(list: &str, folder: &str) -> String {
-    if list == "writable" {
-        format!("{BIN}writable = [\"{folder}\"]\n")
+    if list == "write" {
+        format!("{BIN}write = [\"{folder}\"]\n")
     } else {
-        BIN.replace("\"]", &format!("\", \"{folder}\"]"))
+        bin_and(&[folder])
     }
 }
 
@@ -1234,7 +1286,7 @@ fn opened_home_shows_an_empty_folder_of_the_host_agent() {
         ("codex", "~/.codex", "auth.json"),
         ("pi", "~/.pi", "agent/auth.json"),
     ] {
-        for list in ["writable", "read_only"] {
+        for list in ["write", "show"] {
             // The host can have the agent, or no folder of it.
             for exists in [true, false] {
                 let case = format!("{name}, {list}, {exists}");
@@ -1276,7 +1328,7 @@ fn folder_of_the_sessions_stands_on_a_hidden_folder() {
     // The file `own` extends `tool`, which names the folder too and is not in use.
     for command in ["opencode", "tool", "own"] {
         let name = if command == "own" { "tool" } else { command };
-        for list in ["", "writable", "read_only"] {
+        for list in ["", "write", "show"] {
             let case = format!("{command}, {list}");
             let fx = Fixture::new();
             let project = fx.repository("~/Projects/foo");
@@ -1311,7 +1363,7 @@ fn folder_of_the_sessions_stands_on_a_hidden_folder() {
             fx.config(&if list.is_empty() {
                 BIN.to_owned()
             } else {
-                opens(list, "~/.local/share")
+                opens(list, "~/.local/share/")
             });
 
             let script = "!grep -rs 'plante[d]-' ~/.local/share || echo none";
@@ -1354,7 +1406,7 @@ fn server_files(fx: &Fixture) {
 }
 
 /// The configuration that opens the folders above these files.
-const ABOVE: &str = "writable = [\"~/.config\", \"~/.local/share\", \"~/.local/state\"]\n";
+const ABOVE: &str = "write = [\"~/.config/\", \"~/.local/share/\", \"~/.local/state/\"]\n";
 
 /// Finds each planted secret in the opened folders.
 const SEARCH: &str = "grep -rls 'plante[d]-' ~/.config ~/.local || true";
@@ -1366,7 +1418,7 @@ fn each_session_hides_the_server_of_another_agent() {
     // A line for the file or the folder itself opens nothing either.
     let lines = [
         ABOVE,
-        "writable = [\"~/.config\", \"~/.local\", \"~/.config/opencode\", \"~/.local/share/opencode\", \"~/.local/state/opencode/pty\"]\n",
+        "write = [\"~/.config/\", \"~/.local/\", \"~/.config/opencode/\", \"~/.local/share/opencode/\", \"~/.local/state/opencode/pty/\"]\n",
     ];
     for (case, args) in [
         ("no agent", &["run", "--", "keep"][..]),
@@ -1379,7 +1431,7 @@ fn each_session_hides_the_server_of_another_agent() {
             without_git_login(&fx);
             fx.catalog(
                 "agents/mine",
-                "description = \"An agent\"\ncommand = \"mine\"\nwritable = [\"~/.config/mine\"]\n",
+                "description = \"An agent\"\ncommand = \"mine\"\nwrite = [\"~/.config/mine/\"]\n",
             );
             fx.mkdir("~/.config/mine");
             server_files(&fx);
@@ -1460,7 +1512,7 @@ fn missing_hidden_folder_stops_nothing() {
         "agents/mine",
         "description = \"An agent\"\ncommand = \"mine\"\nhidden_folders = [\"~/shut/mine\"]\n",
     );
-    fx.config("[jail]\nread_only = [\"~/shut\"]\n");
+    fx.config("[jail]\nshow = [\"~/shut/\"]\n");
     let outcome = fx.jail(&project, RUNS).go().exits(70);
     outcome.never_says(&[RAN]).stderr_says(&["/shut/mine"]);
     fx.config(&format!("[jail]\n{ABOVE}"));
@@ -1481,7 +1533,7 @@ fn hidden_folder_behind_a_link_stays_hidden() {
     let real = fx.mkdir("~/Projects/dotfiles/opencode");
     fx.link(&real, "~/.config/opencode");
     let search = "grep -rls 'plante[d]-' ~/Projects ~/.config || true";
-    for config in ["", "[jail]\nread_only = [\"~/.config\"]\n"] {
+    for config in ["", "[jail]\nshow = [\"~/.config/\"]\n"] {
         fx.config(config);
         server_files(&fx);
         let mut session = fx.session(&project);
@@ -1496,7 +1548,7 @@ fn hidden_folder_behind_a_link_stays_hidden() {
     );
 
     // A session can change this link.
-    fx.config("[jail]\nwritable = [\"~/.config\"]\n");
+    fx.config("[jail]\nwrite = [\"~/.config/\"]\n");
     let outcome = fx.jail(&project, RUNS).go().exits(78).never_says(&[RAN]);
     outcome.stderr_says(&["/.config/opencode"]);
 }
@@ -1522,15 +1574,12 @@ fn list_or_variable_opens_no_hidden_folder() {
         "first",
         &format!("{hides}session.folders = {{ FOO_HOME = \"data\" }}"),
     );
-    agent("above", "extends = \"first\"\nread_only = [\"~/\"]");
+    agent("above", "extends = \"first\"\nshow = [\"~/\"]");
     // Only a line for a path inside the folder counts, with an agent in use that
     // names the folder.
-    agent(
-        "inside",
-        "extends = \"first\"\nread_only = [\"~/.foo/open\"]",
-    );
-    agent("whole", &format!("{hides}read_only = [\"~/.foo\"]"));
-    agent("other", "read_only = [\"~/.foo\"]");
+    agent("inside", "extends = \"first\"\nshow = [\"~/.foo/open\"]");
+    agent("whole", &format!("{hides}show = [\"~/.foo/\"]"));
+    agent("other", "show = [\"~/.foo/\"]");
     fx.config(BIN);
     let script = "for file in login open inner/b; do cat ~/.foo/$file 2>/dev/null; done; true";
     for (name, shown) in [
@@ -1543,40 +1592,46 @@ fn list_or_variable_opens_no_hidden_folder() {
         let start = fx.ab(&["run", "--", name, script]).dir(&project);
         assert_eq!(start.go().exits(0).stdout, shown, "{name}");
     }
-    // The same holds for the lists of the configuration.
-    let all = "~/\", \"~/.foo\", \"~/.foo/inner";
-    for (line, shown) in [
-        ("~/.foo/", ""),
-        ("~/", ""),
-        ("~/.foo/open", "open\n"),
-        (all, "b\n"),
+    // The line of another file in use opens nothing there.
+    agent("part", "show = [\"~/.foo/open\"]");
+    fx.config(&format!("agents = [\"part\"]\n{BIN}"));
+    let start = fx.ab(&["run", "--", "first", script]).dir(&project);
+    assert_eq!(start.go().exits(0).stdout, "", "another file");
+    // The same holds for the lists of the configuration, where only a line with
+    // no wildcard counts.
+    for (lines, shown) in [
+        (&["~/.foo/*"][..], ""),
+        (&["~/.foo/"], ""),
+        (&["~/"], ""),
+        (&["~/.foo/open"], "open\n"),
+        (&["~/", "~/.foo/", "~/.foo/inner/"], "b\n"),
     ] {
-        fx.config(&BIN.replace("\"]", &format!("\", \"{line}\"]")));
+        fx.config(&bin_and(lines));
         for (args, shown) in [
             (&["run", "--", "sh", "-c", script][..], ""),
             (&["run", "--", "other", script], ""),
             (&["run", "--", "first", script], shown),
         ] {
             let outcome = fx.ab(args).dir(&project).go().exits(0);
-            assert_eq!(outcome.stdout, shown, "{line}, {args:?}");
+            assert_eq!(outcome.stdout, shown, "{lines:?}, {args:?}");
         }
     }
 
     // The caller gives a session such a folder, or one inside it. No line helps.
-    let line = "writable = [\"$FOO_HOME\"]\n";
+    let line = "write = [\"$FOO_HOME/\"]\n";
     fx.link(fx.path("~/.foo"), "~/way");
     fx.link(fx.path("~/.foo/inner"), "~/inside");
     for config in [
-        BIN.replace("\"]", "\", \"~/.foo/\"]"),
+        bin_and(&["~/.foo/"]),
         format!("{BIN}{line}"),
-        format!("{BIN}writable = [\"~/.foo\", \"~/.foo/inner\"]\n"),
+        format!("{BIN}write = [\"~/.foo/\", \"~/.foo/inner/\"]\n"),
     ] {
         fx.config(&config);
         for folder in ["~/.foo", "~/.foo/inner", "~/way", "~/inside"] {
             let start = fx.ab(&["run", "--", "first", RUNS]).dir(&project);
             let outcome = start.env("FOO_HOME", fx.path(folder)).go().exits(78);
-            let outcome = outcome.never_says(&[RAN, "writable = ", "read_only = "]);
-            outcome.stderr_says(&["FOO_HOME", "unset", "copy"]);
+            let outcome = outcome.never_says(&[RAN, "write = ", "show = "]);
+            outcome.stderr_says(&["FOO_HOME", "unset", "another", "copy"]);
         }
     }
     // The same for the shipped files.
@@ -1585,24 +1640,23 @@ fn list_or_variable_opens_no_hidden_folder() {
         ("pi", "PI_CODING_AGENT_DIR", "~/.pi/agent"),
     ] {
         let agent = Agent::install(&fx, name);
-        fx.config(&format!("{BIN}writable = [\"${variable}\"]\n"));
+        fx.config(&format!("{BIN}write = [\"${variable}/\"]\n"));
         let start = fx.ab(&["run", "--", &agent.command, "hello"]).dir(&project);
         let outcome = start.env(variable, fx.mkdir(folder)).go().exits(78);
-        let outcome = outcome.never_says(&["answer", "writable = "]);
-        outcome.stderr_says(&[variable, "unset", "copy"]);
+        let outcome = outcome.never_says(&["answer", "write = "]);
+        outcome.stderr_says(&[variable, "unset", "another", "copy"]);
     }
 }
 
 /// VERIFIES agents:sessions-have-a-folder-of-their-own
-/// VERIFIES jail:masked-folder-keeps-named-parts
 #[test]
 fn folder_of_the_sessions_is_closed_to_another_agent() {
-    for list in ["writable", "read_only"] {
+    for list in ["write", "show"] {
         let fx = Fixture::new();
         let project = fx.repository("~/Projects/foo");
         let codex = Agent::install(&fx, "codex");
         let other = Agent::install(&fx, "pi");
-        fx.config(&opens(list, "~/.local/share"));
+        fx.config(&opens(list, "~/.local/share/"));
         fx.mkdir("~/.local/share");
         let data = fx.path("~/.local/share/agents-bunker");
         fx.jail(&project, "true").go().exits(0);
@@ -1617,7 +1671,7 @@ fn folder_of_the_sessions_is_closed_to_another_agent() {
         let login = fx.write(format!("{}/auth.json", codex.state), &secret);
         // A later start with a line for a part of the folder.
         let part = codex.state.clone();
-        for line in ["~/.local/share", &part] {
+        for line in ["~/.local/share/", &format!("{part}/")] {
             fx.config(&opens(list, line));
             let case = format!("{list}, {line}");
             let search = "grep -rls 'plante[d]-' ~/.local/share || true";
@@ -1628,7 +1682,7 @@ fn folder_of_the_sessions_is_closed_to_another_agent() {
             let answer = ask(&other, &script);
             assert_eq!(answer.lines().count(), 1, "{case}: {answer}");
             // The next session of the agent has its login, and no file of the others.
-            fx.config(&opens(list, "~/.local/share"));
+            fx.config(&opens(list, "~/.local/share/"));
             let look = format!("ls {part}/hooks.json 2>/dev/null; grep -c . {part}/auth.json");
             let answer = ask(&codex, &look);
             assert!(answer.ends_with("\n1\n"), "{case}: {answer}");
@@ -1945,7 +1999,7 @@ fn sessions_have_a_folder_of_their_own() {
     }
     let tool = |more: &str| {
         let text = format!(
-            "description = \"A tool\"\ncommand = \"tool\"\n{more}masked = [{{ path = \"$TOOL_HOME/run\", keep = [] }}]\n\
+            "description = \"A tool\"\ncommand = \"tool\"\n{more}show = [\"!$TOOL_HOME/run/\"]\n\
              session.folders = {{ TOOL_HOME = \"home\" }}\n\
              login = {{ files = [\"$TOOL_HOME/auth\"], visible_reason = \"{REASON}\" }}\n"
         );
@@ -2000,12 +2054,12 @@ fn sessions_have_a_folder_of_their_own() {
     assert_eq!(fx.jail(&project, show).go().exits(0).stdout, shown);
     fx.config(BIN);
 
-    // The variable stands for the folder in each path of the file, and a masked
-    // or hidden path wins over the folder.
+    // The variable stands for the folder in each path of the file, and a hidden
+    // path wins over the folder.
     for name in ["run/socket", "private"] {
         fx.write(format!("{own}/{name}"), "planted\n");
     }
-    fx.config(&format!("{BIN}hidden = [\"{own}/private\"]\n"));
+    fx.config(&bin_and(&[&format!("!{own}/private")]));
     let search = "grep -rs planted \"$TOOL_HOME\" || echo none";
     assert_eq!(start(search).stdout, "none\n");
     fx.config(BIN);
@@ -2025,7 +2079,7 @@ fn sessions_have_a_folder_of_their_own() {
 
     // The caller sets the variable. Its folder counts only where a list names it.
     let foo = fx.mkdir("~/foo");
-    let line = "writable = [\"$TOOL_HOME\"]";
+    let line = "write = [\"$TOOL_HOME/\"]";
     let write = format!("{RUNS}; echo three > \"$TOOL_HOME/file\"");
     let with = |value: &str| {
         let start = run(&project, "tool", &write).env("TOOL_HOME", value);
@@ -2062,7 +2116,7 @@ fn sessions_have_a_folder_of_their_own() {
     }
     // A hidden path wins over the list too.
     fx.write(foo.join("private"), "planted\n");
-    fx.config(&format!("{BIN}{line}\nhidden = [\"~/foo/private\"]\n"));
+    fx.config(&format!("{}{line}\n", bin_and(&["!~/foo/private"])));
     let outcome = run(&project, "tool", search)
         .env("TOOL_HOME", foo_name)
         .go();
@@ -2083,7 +2137,7 @@ fn agent_with_a_folder(fx: &Fixture, key: &str) {
 /// VERIFIES agents:sessions-have-a-folder-of-their-own
 #[test]
 fn folder_of_the_sessions_wins_over_an_opened_folder() {
-    for list in ["writable", "read_only"] {
+    for list in ["write", "show"] {
         // The folder of the host can be missing.
         for exists in [true, false] {
             let fx = Fixture::new();
@@ -2094,12 +2148,7 @@ fn folder_of_the_sessions_wins_over_an_opened_folder() {
                 let login = format!("{}\n", fx.secret("login"));
                 fx.write("~/.tool/data/auth", &login);
             }
-            let folders = if list == "writable" {
-                format!("{BIN}writable = [\"~/.tool\"]\n")
-            } else {
-                BIN.replace("\"]", "\", \"~/.tool\"]")
-            };
-            fx.config(&folders);
+            fx.config(&opens(list, "~/.tool/"));
             let args = ["run", "--profile", "tool", "--", "keep"].map(str::to_owned);
             for turn in ["first", "second"] {
                 let case = format!("{list}, {exists}, {turn}");
@@ -2118,7 +2167,69 @@ fn folder_of_the_sessions_wins_over_an_opened_folder() {
 }
 
 /// VERIFIES agents:sessions-have-a-folder-of-their-own
-/// VERIFIES jail:masked-folder-keeps-named-parts
+#[test]
+fn login_of_the_host_stays_hidden_below_an_opened_folder() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.catalog(
+        "agents/tool",
+        "description = \"A tool\"\ncommand = \"tool\"\nhidden_folders = [\"~/.tool/data\"]\n\
+         session.folders = { \"~/.tool/data\" = \"data\" }\n",
+    );
+    fx.write("~/.tool/open", "open\n");
+    fx.write("~/.tool/data/auth", &format!("{}\n", fx.secret("login")));
+    fx.write(format!("{CLIENTS}/tool/data/private"), "own\n");
+    let args = ["run", "--profile", "tool", "--", "keep"].map(str::to_owned);
+    for (config, shows) in [
+        (opens("write", "~/.tool/"), true),
+        (bin_and(&["~/.tool/", "!~/.tool/data/private"]), false),
+    ] {
+        fx.config(&config);
+        let mut session = keep(&fx, &project, &args);
+        assert!(session.can("grep -q open ~/.tool/open"), "{config}");
+        let search = "grep -rls 'plante[d]-' ~ || true";
+        assert_eq!(session.run(search), (0, String::new()), "{config}");
+        let read = session.can("grep -q own ~/.tool/data/private");
+        assert_eq!(read, shows, "{config}");
+        assert!(session.can("echo a > ~/.tool/data/state"), "{config}");
+        assert_eq!(fx.read(format!("{CLIENTS}/tool/data/state")), "a\n");
+        assert!(!fx.exists("~/.tool/data/state"), "{config}: on the host");
+    }
+}
+
+/// VERIFIES agents:sessions-have-a-folder-of-their-own
+/// VERIFIES jail:variables-can-name-folders
+#[test]
+fn line_of_the_user_takes_the_variable_of_the_caller() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.catalog(
+        "agents/tool",
+        "description = \"A tool\"\ncommand = \"tool\"\nwrite = [\"$TOOL_HOME/\"]\n\
+         session.folders = { TOOL_HOME = \"home\" }\n",
+    );
+    let folder = fx.mkdir("~/foo");
+    let own = fx.path(format!("{CLIENTS}/tool/home"));
+    for place in [&folder, &own] {
+        fx.write(place.join("private"), "private\n");
+        fx.write(place.join("open"), "open\n");
+    }
+    fx.config(&bin_and(&["!$TOOL_HOME/private"]));
+    let read = "cat \"$TOOL_HOME/open\"; grep -s . \"$TOOL_HOME/private\"; true";
+    let args = ["run", "--profile", "tool", "--", "sh", "-c", read];
+    let start = || fx.ab(&args).dir(&project);
+
+    let outcome = start().env("TOOL_HOME", &folder).go().exits(0);
+    assert_eq!(outcome.stdout, "open\n", "the folder of the caller");
+    let outcome = start().go().exits(0);
+    assert_eq!(
+        outcome.stdout, "open\nprivate\n",
+        "the folder of the sessions"
+    );
+}
+
+/// VERIFIES agents:sessions-have-a-folder-of-their-own
+/// VERIFIES jail:missing-path-is-handled-by-its-kind
 /// VERIFIES jail:read-only-inside-writable
 #[test]
 fn missing_folders_come_into_the_folder_of_the_sessions() {
@@ -2130,7 +2241,7 @@ fn missing_folders_come_into_the_folder_of_the_sessions() {
             "agents/tool",
             "description = \"A tool\"\ncommand = \"tool\"\n\
              session.folders = { \"~/.tool\" = \"data\" }\n\
-             masked = [{ path = \"~/.tool/run\", keep = [\"log\"] }]\n",
+             show = [\"!~/.tool/run/\", \"~/.tool/run/log/\"]\nwrite = [\"~/.tool/run/log/\"]\n",
         );
         fx.config(&format!("{BIN}protected = [\"~/.tool/keys\"]\n"));
         if exists {
@@ -2150,7 +2261,7 @@ fn missing_folders_come_into_the_folder_of_the_sessions() {
             assert!(!session.can("echo own > ~/.tool/keys/file"), "{case}");
             assert_eq!(fx.read(own("state")), "own\n", "{case}");
             assert_eq!(fx.read(own("run/log/line")), "own\n", "{case}");
-            // A later file in the masked folder stays hidden.
+            // A later file in the hidden folder stays hidden.
             fx.write(own("run/token"), "planted\n");
             assert!(!session.can("cat ~/.tool/run/token"), "{case}");
         }
@@ -2174,8 +2285,7 @@ fn variable_of_the_sessions_counts_only_in_the_agent_file() {
     // of the configuration.
     fx.write("~/.cache/app/key", &format!("{}\n", fx.secret("key")));
     fx.write("~/.cache/app/open", "open\n");
-    let opened = BIN.replace("\"]", "\", \"~/.cache/app\"]");
-    fx.config(&format!("{opened}hidden = [\"$XDG_CACHE_HOME/app/key\"]\n"));
+    fx.config(&bin_and(&["~/.cache/app/", "!$XDG_CACHE_HOME/app/key"]));
 
     let args = ["run", "--profile", "tool", "--", "keep"].map(str::to_owned);
     let mut session = keep(&fx, &project, &args);
@@ -2201,7 +2311,7 @@ fn folder_of_the_sessions_lies_over_no_neighbor() {
         "bin/tool",
         "#!/bin/sh\nfor script; do :; done\neval \"$script\"\n",
     );
-    fx.config(&format!("{BIN}writable = [\"~/.tool\"]\n"));
+    fx.config(&format!("{BIN}write = [\"~/.tool/\"]\n"));
     // An earlier session put the link there.
     fx.link(&bar, "~/.tool/data");
     let before = fx.git(&bar, &["status", "--short"]);

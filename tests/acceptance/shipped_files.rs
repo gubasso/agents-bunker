@@ -15,6 +15,7 @@ use crate::support::issuer::{app_key, moment_after};
 use crate::support::process::{LIMIT, until};
 use crate::support::service::token_file;
 use crate::support::ssh::SshServer;
+use crate::support::storage::{RCLONE, Storage};
 
 /// The address of a clone of `acme/foo` on GitHub.
 const GITHUB: &str = "https://github.com/acme/foo.git";
@@ -985,7 +986,7 @@ fn server_tools_are_limited() {
 /// A session of Claude Code reads the settings of the user, writes only its own
 /// history, and sees nothing else of the state folder.
 fn claude_keeps_its_folder_apart(fx: &Fixture, project: &Path, folder: &str, client: &str) {
-    const READ: [&str; 11] = [
+    const READ: [&str; 13] = [
         "settings.json",
         "CLAUDE.md",
         "skills/one/SKILL.md",
@@ -993,6 +994,8 @@ fn claude_keeps_its_folder_apart(fx: &Fixture, project: &Path, folder: &str, cli
         "commands/one.md",
         "rules/one.md",
         "plugins/installed_plugins.json",
+        "plugins/cache/foo/one/skills/two/SKILL.md",
+        "plugins/marketplaces/foo/list.json",
         "output-styles/one.md",
         "hooks/one",
         "statusline-command.sh",
@@ -1010,6 +1013,17 @@ fn claude_keeps_its_folder_apart(fx: &Fixture, project: &Path, folder: &str, cli
     fx.write(format!("{folder}/file-history/one"), "a changed file\n");
     let own = format!("{{ \"key\": \"{}\" }}\n", fx.secret("server"));
     fx.write(client, &own);
+    // The address of a remote in a `.git` folder can hold a token, and a plugin can
+    // save one.
+    for path in [
+        "marketplaces/foo/.git/config",
+        "marketplaces/foo/deep/.git/config",
+        "cache/foo/one/.git/config",
+        "data/one/state",
+    ] {
+        let token = format!("{}\n", fx.secret("plugin"));
+        fx.write(format!("{folder}/plugins/{path}"), &token);
+    }
     fx.setup();
     let run = |script: &str| {
         let start = fx.ab(&["run", "--profile", "claude", "--", "sh", "-c", script]);
@@ -1036,6 +1050,8 @@ fn claude_keeps_its_folder_apart(fx: &Fixture, project: &Path, folder: &str, cli
         "cat {folder}/file-history/one 2>/dev/null; test -s {client} && echo its own; grep -s planted- {client} || true"
     );
     assert_eq!(run(&hidden), "its own\n");
+    let search = format!("grep -rls 'plante[d]-' {folder}/plugins || true");
+    assert_eq!(run(&search), "", "{folder}: a token shows");
     assert_eq!(fx.read(client), own);
 }
 
@@ -1192,6 +1208,126 @@ fn starting_set_of_tools() {
         found.sort_unstable();
         detects.sort_unstable();
         assert_eq!(found, detects, "{name}");
+    }
+}
+
+/// VERIFIES shipped-files:starting-set-of-tools
+#[test]
+fn caches_with_programs_belong_to_the_sessions() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    // What the host has: caches, interpreters, and programs.
+    let folders = [
+        "~/.cache/uv",
+        "~/.local/share/uv",
+        "~/.cargo",
+        "~/.cache/prek",
+        "~/.cache/nix",
+    ];
+    for folder in folders {
+        fx.write(format!("{folder}/of-the-host"), "content\n");
+    }
+    let shown = [
+        "~/.local/share/uv/python/one/bin/python",
+        "~/.cargo/bin/one",
+        "~/.cargo/config.toml",
+        "~/.rustup/toolchains/one/bin/rustc",
+        "~/.config/nix/nix.conf",
+    ];
+    for file in shown {
+        fx.write(file, "# content\n");
+    }
+    let host = || {
+        let mut state = fx.home_state();
+        let folders = folders.map(|folder| fx.path(folder));
+        let toolchains = fx.path("~/.rustup");
+        state.retain(|path, _| {
+            path.starts_with(&toolchains) || folders.iter().any(|folder| path.starts_with(folder))
+        });
+        state
+    };
+    let before = host();
+    fx.config("tools = [\"uv\", \"cargo\", \"prek\", \"nix\"]\n");
+    let names = [
+        "UV_CACHE_DIR",
+        "UV_TOOL_DIR",
+        "CARGO_HOME",
+        "PREK_HOME",
+        "NIX_CACHE_HOME",
+    ];
+
+    let writes = names
+        .map(|name| format!("mkdir -p \"${name}/bin\" && echo {name} > \"${name}/bin/{name}\""));
+    let mut session = fx.session(&project);
+    for write in &writes {
+        assert_eq!(session.run(write), (0, String::new()), "{write}");
+    }
+    // A write to a place of the host fails, or stays in the private home folder.
+    for folder in folders {
+        let write = format!(
+            "mkdir -p {folder}/bin; echo x > {folder}/bin/new; echo x > {folder}/of-the-host; true"
+        );
+        session.run(&write);
+    }
+    for file in shown {
+        assert!(session.can(&format!("grep -q content {file}")), "{file}");
+        assert!(!session.can(&format!("echo x >> {file}")), "{file}");
+    }
+    drop(session);
+
+    assert_eq!(host(), before);
+    let mut next = fx.session(&project);
+    for name in names {
+        let read = format!("cat \"${name}/bin/{name}\"");
+        assert_eq!(next.run(&read), (0, format!("{name}\n")), "{name}");
+    }
+}
+
+/// VERIFIES shipped-files:starting-set-of-tools
+#[test]
+fn login_of_a_tool_that_comes_later_stays_hidden() {
+    // The logins of uv, cargo, and rclone, the tokens that the user keeps in a file
+    // beside the settings of Nix, and two of DVC: the passwords of its remotes, and
+    // the login of a remote on Google Drive.
+    let logins = [
+        "~/.local/share/uv/credentials/credentials.toml",
+        "~/.cargo/credentials.toml",
+        RCLONE,
+        "~/.config/nix/tokens.conf",
+        "~/.config/dvc/config",
+        "~/.cache/pydrive2fs/made-up-client/default.json",
+    ];
+    // The other tools keep no login in a file of the home folder.
+    for name in ["nix", "uv", "cargo", "dvc", "rclone"] {
+        // The folders of the logins can exist before the session.
+        for exists in [true, false] {
+            let fx = Fixture::new();
+            let project = fx.repository("~/Projects/foo");
+            if exists {
+                for login in logins {
+                    let login = Path::new(login);
+                    fx.mkdir(login.parent().expect("a folder"));
+                }
+            }
+            if ["dvc", "rclone"].contains(&name) {
+                let storage = Storage::new(&fx, "nextcloud");
+                fx.config(&format!(
+                    "[projects.\"~/Projects/foo\"]\n\
+                     large_files = {{ tool = \"{name}\", storage = \"nextcloud\" }}\n{}",
+                    storage.table
+                ));
+            } else {
+                fx.config(&format!("tools = [\"{name}\"]\n"));
+            }
+            let mut session = fx.session(&project);
+            assert!(session.can("true"), "{name}");
+            for login in logins {
+                fx.replace(login, &format!("{}\n", fx.secret("login")));
+            }
+            fx.follow(&project, &mut session);
+            let search = "grep -rls 'plante[d]-' ~ /tmp /run || true";
+            assert_eq!(session.run(search), (0, String::new()), "{name}, {exists}");
+        }
     }
 }
 

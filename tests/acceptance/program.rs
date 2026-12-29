@@ -499,7 +499,7 @@ fn an_error_names_its_next_step() {
         .go()
         .exits(64)
         .stderr_says(&["nope", "agents-bunker config options"]);
-    fx.config("[jail]\nwritable = [\"~/none\"]\n");
+    fx.config("[jail]\nwrite = [\"~/none/\"]\n");
     fx.jail(&project, RUNS)
         .go()
         .exits(70)

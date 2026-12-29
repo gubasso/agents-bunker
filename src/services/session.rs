@@ -2,24 +2,24 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use crate::adapters::bubblewrap::{Bubblewrap, Cause, End, Failure, Start, Token, Variables};
 use crate::catalog::check::Agent;
 use crate::catalog::entries::{Catalog, Kind};
 use crate::catalog::types::AgentFile;
-use crate::config::types::{MaskedPath, WritablePath};
 use crate::config::values::{Scope, Values};
-use crate::context::{Context, JAIL, set};
+use crate::context::{Context, JAIL};
 use crate::domain::key::printable;
 use crate::domain::layout::{
-    Argument, Entry, Node, Open, Refusal, Role, behind_links, layout, places,
+    self, Argument, Entry, Node, Open, Refusal, Role, behind_links, layout, places, real,
 };
 use crate::domain::socket;
 use crate::domain::text::{PathText, VariableName};
 use crate::error::AppError;
 use crate::output;
 use crate::services::folders::{DATA, Folders};
+use crate::services::lists::{Lists, Named, Places, place, variable_of};
 use crate::services::load::{Loaded, load};
 use crate::services::project::Project;
 
@@ -44,6 +44,9 @@ const SYSTEM: [&str; 11] = [
     "/run/current-system",
 ];
 
+/// The state folder of the program. It holds the tokens and the empty file.
+const STATE: &str = "$XDG_STATE_HOME/agents-bunker";
+
 /// The parts of the git folder that a session reads.
 const GIT: [&str; 5] = ["config", "ignore", "attributes", "hooks", "allowed_signers"];
 
@@ -64,6 +67,7 @@ pub fn start(
     let (loaded, started) = load_with_agent(context, profile, command)?;
     let agents = Agents::new(&loaded, started.as_deref());
     works(bubblewrap.version().as_deref())?;
+    let [data, state] = own_folders(context, &loaded)?;
     let folder = context.files.real_folder(Path::new("."));
     let folder =
         folder.map_err(|why| cannot_start(format!("the current folder is gone: {why}")))?;
@@ -82,37 +86,50 @@ pub fn start(
     let mut own = context.clone();
     own.variable = &variable;
     let mut paths = Paths::new(context, &own, &loaded, &agents, &folders, main, program)?;
-    // SATISFIES agents:sessions-have-a-folder-of-their-own
-    if let Some(data) = place(context, DATA)?.map(|path| end_of(context, &path)) {
-        paths.entries.retain(|entry| {
-            let end = end_of(context, &entry.path);
-            !end.starts_with(&data) || end == data || folders.around(&end).is_some()
-        });
-    }
     // SATISFIES agents:agent-uses-no-server-outside
     let of_used = hidden_folders(context, loaded.used.agents.values())?;
-    for path in hidden {
+    for path in &hidden {
         // A folder of the sessions can stand at this place.
-        let place = end_of(context, &path);
+        let place = end_of(context, path);
         if !folders.places.contains_key(&place) {
             let in_use = of_used.iter().any(|it| end_of(context, it) == place);
             paths.add(path, Role::Closed { in_use });
         }
     }
     let node = |path: &Path| context.files.node(&folders.real(path));
-    let layout = layout(&paths.entries, &folder, forwards_size, &node);
-    let mut layout = layout.map_err(|why| paths.refused(why))?;
+    let is_main = |it: &Path| context.files.node(&it.join(".git")) != Node::Missing;
+    let is_project = |it: &PathBuf| main != it && main.starts_with(it);
+    let begin = layout::Start {
+        folder: &folder,
+        beside: main
+            .parent()
+            .filter(|_| is_main(main) && paths.projects.iter().any(is_project)),
+    };
+    let mut new = Vec::new();
+    let entries = paths.all(&folder, &mut new)?;
+    let layout = layout(&entries, &begin, forwards_size, &node);
+    let mut layout = match (layout, paths.lists.wrong.take()) {
+        (Err(why @ Refusal::ChangeableLink { .. }), _) | (Err(why), None) => {
+            return Err(paths.refused(why));
+        }
+        (_, Some(wrong)) => return Err(wrong),
+        (Ok(layout), None) => layout,
+    };
+    layout.create.extend(new);
     for argument in &mut layout.arguments {
         if let Argument::Open(path) = argument {
             *path = folders.real(path);
         }
     }
-    for path in &mut layout.create {
+    for (path, _) in &mut layout.create {
         // The last name stays: a folder of the sessions needs an entry to mount on.
         if let (Some(above), Some(name)) = (path.parent(), path.file_name()) {
             *path = folders.real(above).join(name);
         }
     }
+    let empty = state.join("empty");
+    let of_program = [(data, Node::Folder), (empty.clone(), Node::File)];
+    layout.create.extend(of_program);
     let values = loaded.values(&project);
     paths.notes.iter().for_each(|note| output::note(note));
     let mut variables = variables_of(&loaded, &values, variables);
@@ -128,6 +145,7 @@ pub fn start(
         variables: &variables,
         command,
         token: token.as_ref(),
+        empty: &empty,
         forwards_size,
     };
     if let End::Status(status) = bubblewrap.run(&start).map_err(failed)? {
@@ -141,7 +159,7 @@ pub fn start(
             message: "a path changed during the start, or the jail does not show the \
                 interpreter of the command"
                 .to_owned(),
-            next: "run the command again, or show its interpreter with `jail.read_only`".to_owned(),
+            next: "run the command again, or show its interpreter with `jail.show`".to_owned(),
         },
         Cause::NoJail(why) => cannot_start(why),
     })
@@ -423,8 +441,34 @@ fn hidden_folders<'a>(
 
 /// The real place of a path, behind each link.
 pub fn end_of(context: &Context<'_>, path: &Path) -> PathBuf {
-    let mut places = places(path, &|it| context.files.node(it));
-    places.pop().unwrap_or_default()
+    real(path, true, &|it| context.files.node(it)).0
+}
+
+/// Judges the links on the way to the state folder and the data folder of the program,
+/// before anything creates one. Returns the real place of each.
+/// SATISFIES saves:saves-are-open-and-tokens-are-closed
+/// SATISFIES jail:failed-start-runs-nothing
+fn own_folders(context: &Context<'_>, loaded: &Loaded) -> Result<[PathBuf; 2], AppError> {
+    let open = open_places(context, loaded)?;
+    let mut places = [PathBuf::new(), PathBuf::new()];
+    for (text, own) in [DATA, STATE].into_iter().zip(&mut places) {
+        let path = place(context, text)?.unwrap_or_default();
+        let (real, node, link) = open.real(&path, &|it| context.files.node(it));
+        // SATISFIES jail:links-stay-links
+        if let Some(link) = link {
+            return Err(AppError::ChangeableLink { path, link });
+        }
+        if node != Node::Folder && !context.files.is_missing(&path) {
+            return Err(AppError::Jail {
+                message: format!("the folder {} cannot be created", shown(&path)),
+                next: "make sure that each part of the path is a folder that you can enter, and \
+                    that no link in it leads to nothing"
+                    .to_owned(),
+            });
+        }
+        *own = real;
+    }
+    Ok(places)
 }
 
 /// The project of a folder, as the configuration knows it.
@@ -462,52 +506,16 @@ fn variables_of(loaded: &Loaded, values: &Values, mut variables: Variables) -> V
     variables
 }
 
-/// The path that a text of a list means, or nothing for a variable that is not
-/// set. The start of the path comes from the variable, except where the text itself
-/// holds the `..`.
-/// SATISFIES jail:variables-can-name-folders
-pub fn place(context: &Context<'_>, text: &str) -> Result<Option<PathBuf>, AppError> {
-    let climbs = |path: &Path| path.components().any(|part| part == Component::ParentDir);
-    match context.path(text) {
-        Some(path) if !path.is_absolute() || climbs(&path) && !climbs(Path::new(text)) => {
-            Err(AppError::WrongVariable(text.to_owned()))
-        }
-        path => Ok(path),
-    }
-}
-
-/// The places in which some session can write: the projects, each writable path,
-/// and each part that a masked folder keeps.
+/// The places in which some session can write: the projects, and each path that a
+/// line opens for writing.
 pub fn open_places(context: &Context<'_>, loaded: &Loaded) -> Result<Open, AppError> {
-    let jail = &loaded.config.jail;
+    let projects = loaded.config.jail.projects.iter();
+    let projects = projects.map(|text| text.as_str().to_owned());
     let mut places = Vec::new();
-    let writable = loaded.writable().map(WritablePath::text);
-    for text in jail.projects.iter().chain(writable) {
-        places.extend(place(context, text.as_str())?);
-    }
-    let agents = loaded.used.agents.values().flat_map(|file| &file.masked);
-    for masked in jail.masked.iter().chain(agents) {
-        if let Some(folder) = place(context, masked.path.as_str())? {
-            places.extend(masked.keep.iter().map(|part| folder.join(part.as_str())));
-        }
+    for text in projects.chain(loaded.written().map(|line| line.fixed)) {
+        places.extend(place(context, &text)?);
     }
     Ok(Open::new(&places, &|it| context.files.node(it)))
-}
-
-/// The variable that a text of a list starts with, and its value, where it is set.
-fn variable_of<'t>(context: &Context<'_>, text: &'t str) -> Option<(&'t str, PathBuf)> {
-    let first = text.split('/').next().filter(|it| it.starts_with('$'))?;
-    let name = first.trim_start_matches('$');
-    Some((name, set(context.variable, name)?.into()))
-}
-
-/// A path that a list names.
-struct Named {
-    /// The list, as a message names it.
-    list: String,
-    /// The path as the list writes it.
-    text: String,
-    path: PathBuf,
 }
 
 /// Each path that the default layout, the configuration, and the agents name.
@@ -520,6 +528,12 @@ struct Paths<'a> {
     hiding: Vec<Named>,
     /// What the user must know about these paths.
     notes: Vec<String>,
+    /// Each line of the lists.
+    lists: Places,
+    /// The folders of `jail.projects`.
+    projects: Vec<PathBuf>,
+    /// The configuration sets `jail.projects`.
+    has_projects: bool,
 }
 
 impl<'a> Paths<'a> {
@@ -539,13 +553,30 @@ impl<'a> Paths<'a> {
             hiding: Vec::new(),
             folders,
             notes: Vec::new(),
+            lists: Places::default(),
+            projects: Vec::new(),
+            has_projects: loaded.document.line(&["jail", "projects"]).is_some(),
         };
         paths.defaults(program);
         paths.configuration(loaded);
         paths.sockets();
         paths.lists(loaded)?;
         paths.context = own;
+        for agent in agents.all() {
+            let mut hidden = hidden_folders(context, agent.files().map(|(_, file)| file))?;
+            for path in &mut hidden {
+                *path = end_of(context, path);
+            }
+            // A folder of the sessions can stand at this place.
+            hidden.retain(|place| !folders.places.contains_key(place));
+            let lists = agent.files().rev().map(|(name, file)| {
+                let name = format!("`agents/{}`", printable(name));
+                (Some(name), &*file.show, &*file.write)
+            });
+            paths.lines(&lists.collect::<Vec<_>>(), hidden)?;
+        }
         paths.agents(agents, main)?;
+        paths.note();
         Ok(paths)
     }
 
@@ -682,11 +713,7 @@ impl<'a> Paths<'a> {
             let (mut found, mut missing) = (false, None);
             let name = agent.files().next().map_or("", |(name, _)| name);
             let owner = format!("`agents/{}`", printable(name));
-            for (name, file) in agent.files() {
-                let list = |key: &str| format!("`{key}` of `agents/{}`", printable(name));
-                self.listed(&list("read_only"), &file.read_only, &Role::ReadOnly)?;
-                self.writable(&list("writable"), &file.writable)?;
-                self.masked(&list("masked"), &file.masked)?;
+            for (_, file) in agent.files() {
                 for client in &file.session_files {
                     let Some(path) = place(self.context, client.path.as_str())? else {
                         continue;
@@ -734,11 +761,60 @@ impl<'a> Paths<'a> {
         Ok(())
     }
 
-    /// The first of these lists that names a file, or a link to it.
-    fn named<'n>(&self, path: &PathBuf, lists: &'n [Named]) -> Option<&'n Named> {
+    /// Each path that a list or a line names.
+    fn all_named(&self) -> impl Iterator<Item = &Named> {
+        self.named
+            .iter()
+            .chain(self.lists.named.iter().map(|it| &it.named))
+    }
+
+    /// The first line that opens a file, or a link to it.
+    fn named<'n>(
+        &self,
+        path: &PathBuf,
+        lists: impl Iterator<Item = &'n Named>,
+    ) -> Option<&'n Named> {
         let host = |it: &Path| self.context.files.node(it);
-        let mut lists = lists.iter();
+        let mut lists = lists.filter(|named| !named.text.starts_with('!'));
         lists.find(|named| places(&named.path, &host).contains(path))
+    }
+
+    /// SATISFIES jail:read-only-inside-writable
+    fn changeable(&self, path: PathBuf, link: PathBuf) -> AppError {
+        let Some(named) = self.all_named().find(|named| named.path == path) else {
+            return AppError::ChangeableLink { path, link };
+        };
+        let real = |path| shown(&end_of(self.context, path));
+        let (mark, text) = named
+            .text
+            .strip_prefix('!')
+            .map_or(("", &*named.text), |it| ("!", it));
+        let end = if text.ends_with('/') { "/" } else { "" };
+        let next = if named.list == "jail.projects" && !self.has_projects {
+            format!(
+                "write `jail.projects = [\"{}\"]` in the configuration",
+                real(&path)
+            )
+        } else {
+            format!(
+                "write `{mark}{}{end}` in place of `{}` in {}, or, where a list opens the \
+                         folder of the link for writing, open only the parts of it that do not \
+                         hold the link",
+                real(&path),
+                printable(&named.text),
+                named.list
+            )
+        };
+        AppError::Refused {
+            message: format!(
+                "the path {} leads through the link {} to {}, and a command in the \
+                         jail can change the link",
+                shown(&path),
+                shown(&link),
+                real(&link)
+            ),
+            next: format!("make sure that the link leads to the right place, and {next}"),
+        }
     }
 
     fn refused(&self, why: Refusal) -> AppError {
@@ -746,30 +822,9 @@ impl<'a> Paths<'a> {
             `login.visible_reason`";
         match why {
             // SATISFIES jail:read-only-inside-writable
-            Refusal::ChangeableLink { path, link } => {
-                let Some(named) = self.named.iter().find(|named| named.path == path) else {
-                    return AppError::ChangeableLink { path, link };
-                };
-                let real = |path| shown(&end_of(self.context, path));
-                AppError::Refused {
-                    message: format!(
-                        "the path {} leads through the link {} to {}, and a command in the \
-                         jail can change the link",
-                        shown(&path),
-                        shown(&link),
-                        real(&link)
-                    ),
-                    next: format!(
-                        "make sure that the link leads to the right place, and write {} in \
-                         place of `{}` in {}",
-                        real(&path),
-                        printable(&named.text),
-                        named.list
-                    ),
-                }
-            }
+            Refusal::ChangeableLink { path, link } => self.changeable(path, link),
             Refusal::Login { path, folder } => {
-                let list = self.named(&path, &self.named);
+                let list = self.named(&path, self.all_named());
                 let list = list.map(|named| format!(", and take it out of {}", named.list));
                 AppError::Refused {
                     message: format!(
@@ -782,9 +837,9 @@ impl<'a> Paths<'a> {
             }
             Refusal::Creatable(kind, path) => AppError::Creatable(kind, path),
             Refusal::ListedSecret(path) => {
-                let list = self.named(&path, &self.named);
+                let list = self.named(&path, self.all_named());
                 let list = list.map_or("a list", |named| &named.list);
-                let hides = self.named(&path, &self.hiding);
+                let hides = self.named(&path, self.hiding.iter());
                 let hides = hides.map(|file| format!(" that {} hides", file.list));
                 AppError::Refused {
                     message: format!(
@@ -818,14 +873,21 @@ impl<'a> Paths<'a> {
                 ),
                 next: "create the folder".to_owned(),
             },
+            // SATISFIES jail:user-extends-the-layout
+            Refusal::TooMany => AppError::Refused {
+                message: "the lists hide too many files".to_owned(),
+                next: "hide a folder in place of its files".to_owned(),
+            },
             Refusal::Missing(path) => {
-                let named = self.named.iter().find(|named| named.path == path);
+                let named = self.all_named().find(|named| named.path == path);
                 let variable = named.and_then(|named| variable_of(self.context, &named.text));
                 let of_variable = variable
                     .map(|(name, value)| format!(" (the variable {name} holds {})", shown(&value)));
+                let is_folder = named.is_some_and(|named| named.text.ends_with('/'));
+                let kind = if is_folder { "folder" } else { "file" };
                 AppError::Jail {
                     message: format!(
-                        "the writable path {} does not exist{}",
+                        "the writable {kind} {} does not exist{}",
                         shown(&path),
                         of_variable.unwrap_or_default()
                     ),
@@ -860,69 +922,144 @@ impl<'a> Paths<'a> {
         }
     }
 
-    /// Closes the state folder of the program, and adds each list.
+    /// Closes the folders of the program, and adds each list.
     /// SATISFIES tokens:secret-file-is-hidden-in-the-jail
+    /// SATISFIES agents:sessions-have-a-folder-of-their-own
     fn lists(&mut self, loaded: &Loaded) -> Result<(), AppError> {
-        let state = "$XDG_STATE_HOME/agents-bunker";
-        self.text("the program", state, Role::Masked(vec!["saves".into()]))?;
-        // SATISFIES agents:sessions-have-a-folder-of-their-own
-        self.text("the program", DATA, Role::Masked(Vec::new()))?;
+        for text in [STATE, DATA] {
+            let (free, is_created) = (Vec::new(), true);
+            self.text("the program", text, Role::Masked { free, is_created })?;
+        }
         let jail = &loaded.config.jail;
         self.folders("jail.projects", &jail.projects, &Role::Projects)?;
-        self.listed("`jail.read_only`", &jail.read_only, &Role::ReadOnly)?;
-        self.writable("`jail.writable`", &jail.writable)?;
         self.folders("jail.protected", &jail.protected, &Role::Protected)?;
-        self.masked("`jail.masked`", &jail.masked)?;
-        self.hidden(&jail.hidden)
+        let projects = jail
+            .projects
+            .iter()
+            .map(|text| place(self.context, text.as_str()));
+        self.projects = projects
+            .filter_map(Result::transpose)
+            .collect::<Result<_, _>>()?;
+        self.lines(&[(None, &jail.show, &jail.write)], Vec::new())?;
+        for (name, file) in &loaded.used.tools {
+            let name = format!("`tools/{}`", printable(name));
+            self.lines(&[(Some(name), &file.show, &file.write)], Vec::new())?;
+        }
+        Ok(())
     }
 
-    /// Adds a path of a list. A variable that is not set adds nothing, and one that
-    /// names no folder stops the start.
-    /// SATISFIES jail:missing-path-is-handled-by-its-kind
-    fn text(
-        &mut self,
-        list: &str,
-        text: &str,
-        mut role: Role,
-    ) -> Result<Option<PathBuf>, AppError> {
-        let Some(path) = place(self.context, text)? else {
-            return Ok(None);
+    /// Adds the lines of a file.
+    fn lines(&mut self, lists: &[Lists<'_>], hidden: Vec<PathBuf>) -> Result<(), AppError> {
+        let (files, folders) = (self.context.files, self.folders);
+        let node = |path: &Path| files.node(&folders.real(path));
+        let list_of = |folder: &Path| {
+            let entries = files.entries(&folders.real(folder))?.into_iter();
+            Ok(entries
+                .map(|(name, is_folder)| (folder.join(name), is_folder))
+                .collect())
         };
-        if let Some((name, folder)) =
-            variable_of(self.context, text).filter(|_| role == Role::ReadOnly)
-        {
-            if self.behind_links(&folder) != Node::Folder {
-                return Err(AppError::Jail {
-                    message: format!("`${name}` names {}, which is no folder", shown(&folder)),
-                    next: format!("create the folder, or change the variable `${name}`"),
-                });
-            }
-            if folder == path {
-                role = Role::OfVariable;
-            }
+        self.lists
+            .add(self.context, lists, hidden, &self.projects, &node, &list_of)
+    }
+
+    /// Names what the lines close in another way than the user can expect.
+    /// SATISFIES jail:user-extends-the-layout
+    fn note(&mut self) {
+        let mut notes = self.lists.notes(&|path| self.node(path));
+        let unseen = self.lists.files.iter().flat_map(|file| &file.unseen);
+        // The session sees no part of a folder that another file hides.
+        let is_shown = |path: &Path| path.parent().is_some_and(|above| !self.lists.hides(above));
+        let unseen: Vec<_> = unseen.filter(|(folder, _)| is_shown(folder)).collect();
+        if let Some((first, why)) = unseen.first() {
+            notes.push(format!(
+                "the program closes {} folders whole, because it cannot see all of their content. \
+                 The first one is {} ({why}). Give yourself the rights to list and to enter them, \
+                 and start again",
+                unseen.len(),
+                shown(first)
+            ));
         }
-        // A hidden path is in no list that opens it.
-        if role != Role::Hidden {
+        self.notes.extend(notes);
+    }
+
+    /// The paths of the program and those of the lists, for a session that starts in
+    /// this folder. What the program hides or protects wins over each line. `new`
+    /// gets each path that the program creates and the session only reads.
+    /// SATISFIES jail:missing-path-is-handled-by-its-kind
+    /// SATISFIES jail:user-extends-the-layout
+    fn all(&self, start: &Path, new: &mut Vec<(PathBuf, Node)>) -> Result<Vec<Entry>, AppError> {
+        let node = |path: &Path| self.node(path);
+        let end = |entry: &Entry| real(&entry.path, true, &node).0;
+        let stays = |entry: &&Entry| {
+            let is_shown = matches!(
+                entry.role,
+                Role::ReadOnly
+                    | Role::Writable
+                    | Role::Moved
+                    | Role::Protected
+                    | Role::Projects
+                    | Role::Configuration
+                    | Role::ConfigurationFolder
+                    | Role::Git
+                    | Role::NameServers
+                    | Role::Sealed
+            );
+            !is_shown || !self.lists.hides(&end(entry))
+        };
+        let mut entries: Vec<Entry> = self.entries.iter().filter(stays).cloned().collect();
+        let protected = self.entries.iter().filter(|it| it.role == Role::Protected);
+        let mut kept: BTreeSet<PathBuf> = protected.map(&end).collect();
+        kept.insert(real(&self.context.folder, true, &node).0);
+        let is_secret = |entry: &&Entry| matches!(entry.role, Role::Secret | Role::Login);
+        let secrets = self.entries.iter().filter(is_secret).map(&end).collect();
+        for mut entry in self.lists.entries(&secrets, &node) {
+            let (place, found) = real(&entry.path, true, &node);
+            let is_open = match entry.role {
+                // A path that is needed and missing stops the start, also here.
+                Role::Writable => found != Node::Missing,
+                Role::State(_) => found != Node::Missing || place == entry.path,
+                _ => false,
+            };
+            // The closest folder of these two kinds decides.
+            let is_own = |it: &Path| self.folders.places.contains_key(it);
+            let mut above = place.ancestors();
+            let above = above.find(|it| kept.contains(*it) || is_own(it));
+            if is_open && above.is_some_and(|it| kept.contains(it)) {
+                if let (Role::State(kind), Node::Missing) = (entry.role, found) {
+                    new.push((place, kind));
+                }
+                entry.role = Role::Followed;
+            }
+            entries.push(entry);
+        }
+        if self.lists.decide(start).is_closed {
+            let (path, role) = (start.to_owned(), Role::Unwritable);
+            entries.push(Entry { path, role });
+        }
+        for text in [STATE, DATA] {
+            let own = place(self.context, text)?.unwrap_or_default();
+            let own = real(&own, true, &node).0;
+            let stays = |end: &Path| {
+                !end.starts_with(&own) || end == own || self.folders.around(end).is_some()
+            };
+            new.retain(|(path, _)| stays(path));
+            entries.retain(|entry| stays(&end(entry)));
+        }
+        Ok(entries)
+    }
+
+    /// Adds a path of a list. A variable that is not set adds nothing.
+    fn text(&mut self, list: &str, text: &str, role: Role) -> Result<Option<PathBuf>, AppError> {
+        let path = place(self.context, text)?;
+        if let Some(path) = &path {
             self.named.push(Named {
                 list: list.to_owned(),
                 text: text.to_owned(),
                 path: path.clone(),
             });
+            self.add(path.clone(), role);
         }
-        self.add(path.clone(), role);
-        Ok(Some(path))
-    }
-
-    fn listed<'t>(
-        &mut self,
-        list: &str,
-        texts: impl IntoIterator<Item = &'t PathText>,
-        role: &Role,
-    ) -> Result<(), AppError> {
-        for text in texts {
-            self.text(list, text.as_str(), role.clone())?;
-        }
-        Ok(())
+        Ok(path)
     }
 
     /// Adds a list that names folders only. A missing one stops the start, except
@@ -945,41 +1082,6 @@ impl<'a> Paths<'a> {
         }
         Ok(())
     }
-
-    fn writable(&mut self, list: &str, paths: &[WritablePath]) -> Result<(), AppError> {
-        self.listed(list, paths.iter().map(WritablePath::text), &Role::Writable)
-    }
-
-    fn masked(&mut self, list: &str, folders: &[MaskedPath]) -> Result<(), AppError> {
-        for masked in folders {
-            let parts = masked.keep.iter().map(|part| PathBuf::from(part.as_str()));
-            let parts: Vec<PathBuf> = parts.collect();
-            let role = Role::Masked(parts.clone());
-            let Some(folder) = self.text(list, masked.path.as_str(), role)? else {
-                continue;
-            };
-            self.named.extend(parts.iter().map(|part| Named {
-                list: list.to_owned(),
-                text: format!("{}/{}", masked.path.as_str(), part.display()),
-                path: folder.join(part),
-            }));
-        }
-        Ok(())
-    }
-
-    /// SATISFIES jail:missing-path-is-handled-by-its-kind
-    fn hidden(&mut self, list: &[PathText]) -> Result<(), AppError> {
-        for text in list {
-            let path = self.text("`jail.hidden`", text.as_str(), Role::Hidden)?;
-            if path.is_some_and(|path| self.behind_links(&path) == Node::Missing) {
-                self.notes.push(format!(
-                    "`jail.hidden` names {}, which does not exist, so nothing is hidden there",
-                    printable(text.as_str())
-                ));
-            }
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -987,12 +1089,15 @@ mod tests {
     use std::cell::RefCell;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 
+    use proptest::prelude::*;
+
     use super::*;
     use crate::adapters::files::fake::FakeFiles;
     use crate::adapters::files::{Files, HostFiles};
     use crate::adapters::git::fake::FakeGit;
     use crate::adapters::git::{Git, NoGit, Repository};
     use crate::domain::layout::{Argument, Layout};
+    use crate::domain::lines::Line;
     use crate::services::folders::login_file;
 
     /// What a start gave to `bwrap`.
@@ -1037,9 +1142,17 @@ mod tests {
                     Argument::Text(text) => text.to_string_lossy().into_owned(),
                     Argument::Open(path) => format!("fd:{}", path.display()),
                     Argument::Data(text) => format!("data:{text}"),
+                    Argument::Empty => "empty".to_owned(),
                 });
             self.given.replace(Given {
-                create: start.layout.create.clone(),
+                // Each start makes sure of its own empty file.
+                create: start
+                    .layout
+                    .create
+                    .iter()
+                    .map(|(path, _)| path.clone())
+                    .filter(|path| path != start.empty)
+                    .collect(),
                 arguments: arguments.collect(),
                 variables: start.variables.clone(),
                 command: start.command.to_vec(),
@@ -1308,7 +1421,7 @@ mod tests {
     fn a_login_is_hidden_or_has_a_reason() {
         let file = |reason: &str| {
             format!(
-                "command = \"one\"\nread_only = [\"~/.one\"]\n\
+                "command = \"one\"\nshow = [\"~/.one\"]\n\
                  [login]\nfiles = [\"~/.one/login\"]\n{reason}"
             )
         };
@@ -1332,7 +1445,7 @@ mod tests {
             }
         }
         // A session could create or replace the file in a writable folder.
-        let writable = file("").replace("read_only", "writable");
+        let writable = file("").replace("show", "write");
         let files = with_agent(files, "one", &writable);
         let why = start_command(&files, FOO, &[], None, &["one"]);
         let why = why.err().expect("an error");
@@ -1344,10 +1457,32 @@ mod tests {
         assert!(!text.contains("token"), "{text}");
     }
 
+    /// VERIFIES tokens:secret-file-is-hidden-in-the-jail
+    #[test]
+    fn a_line_with_a_wildcard_opens_no_login() {
+        let file = "command = \"one\"\n[login]\nfiles = [\"~/.one/login\"]\n";
+        for list in ["show", "write"] {
+            for (line, starts) in [("*", true), ("l*", true), ("login", false)] {
+                let config = format!("[jail]\n{list} = [\"~/.one/{line}\"]\n");
+                let files = with_agent(user(&config), "one", file)
+                    .with("/h/.one/login", "planted")
+                    .with("/h/.one/lines", "");
+                let given = start_command(&files, FOO, &[], None, &["one"]);
+                assert_eq!(given.is_ok(), starts, "{list} {line}");
+                let Ok(given) = given else { continue };
+                let has = |path: &str| given.arguments.iter().any(|it| it == path);
+                assert!(
+                    has("/h/.one/lines") && !has("/h/.one/login"),
+                    "{list} {line}"
+                );
+            }
+        }
+    }
+
     /// VERIFIES agents:login-is-hidden-where-possible
     #[test]
     fn a_login_behind_a_link_is_hidden_at_both_places() {
-        let file = "command = \"one\"\nread_only = [\"~/.one\", \"~/dots\"]\n\
+        let file = "command = \"one\"\nshow = [\"~/.one/\", \"~/dots/\"]\n\
             [login]\nfiles = [\"~/.one/login\"]\n";
         let files = with_agent(user(""), "one", file)
             .with("/h/.one/theme", "")
@@ -1380,12 +1515,12 @@ mod tests {
         let hides = "command = \"one\"\n[login]\nfiles = [\"~/.one/login\"]\n";
         let shows = "command = \"two\"\n[login]\nfiles = [\"~/.one/login\"]\n\
             visible_reason = \"needed\"\n";
-        let opens = "command = \"two\"\nmasked = [{ path = \"~/.one\", keep = [\"login\"] }]\n";
-        let masked = "[jail]\nmasked = [{ path = \"~/.one\", keep = [\"login\"] }]\n";
+        let opens = "command = \"two\"\nwrite = [\"~/.one/login\"]\n";
+        let of_user = "[jail]\nwrite = [\"~/.one/login\"]\n";
         for (config, other, list) in [
             ("", shows, "`login.files` of `agents/two`"),
-            ("", opens, "`masked` of `agents/two`"),
-            (masked, "command = \"two\"\n", "`jail.masked`"),
+            ("", opens, "`write` of `agents/two`"),
+            (of_user, "command = \"two\"\n", "`jail.write`"),
         ] {
             let config = format!("agents = [\"two\"]\n{config}");
             let files = user(&config).with("/h/.one/login", "planted");
@@ -1409,20 +1544,16 @@ mod tests {
         assert!(why.to_string().contains("`agents/one` hides"), "{why}");
 
         // The login of git has a message of its own.
-        for (list, names) in [("read_only", true), ("hidden", false)] {
-            let config = format!("[jail]\n{list} = [\"~/.git-credentials\"]\n");
+        for (mark, names) in [("", true), ("!", false)] {
+            let config = format!("[jail]\nshow = [\"{mark}~/.git-credentials\"]\n");
             let files = user(&config)
                 .with("/h/dots/login", "planted")
                 .with_link("/h/.git-credentials", "/h/dots/login");
-            let files = with_agent(
-                files,
-                "two",
-                "command = \"two\"\nread_only = [\"~/dots\"]\n",
-            );
+            let files = with_agent(files, "two", "command = \"two\"\nshow = [\"~/dots\"]\n");
             let why = start_command(&files, FOO, &[], None, &["two"]);
             let why = why.err().expect("an error");
             assert!(why.next().starts_with("move it out of this folder"));
-            assert_eq!(why.next().contains(&format!("`jail.{list}`")), names);
+            assert_eq!(why.next().contains("`jail.show`"), names);
         }
     }
 
@@ -1454,7 +1585,7 @@ mod tests {
             ("r/login", "\"~/w2\"", None),
         ] {
             let file = format!(
-                "command = \"one\"\nread_only = [\"~/w2/closed\"]\nwritable = [{writable}]\n\
+                "command = \"one\"\nwrite = [{writable}, \"!~/w2/closed\"]\n\
                  [login]\nfiles = [\"~/{login}\"]\n"
             );
             let files = with_agent(files.clone(), "one", &file);
@@ -1499,7 +1630,7 @@ mod tests {
             .with("/h/w/.git", "gitdir: /h/r/.git/worktrees/w\n")
             .with("/h/r/.git/config", "")
             .with_link("/h/r/.git/worktrees", "/h/other");
-        let file = "command = \"one\"\nwritable = [\"~/r/.git\"]\n\
+        let file = "command = \"one\"\nwrite = [\"~/r/.git\"]\n\
             [login]\nfiles = [\"~/w/login\"]\n";
         let files = with_agent(files, "one", file);
         let why = start_command(&files, FOO, &[], None, &["one"]);
@@ -1508,7 +1639,7 @@ mod tests {
         assert!(why.to_string().contains("/h/r/.git/worktrees"), "{why}");
     }
 
-    const TOOL: &str = "command = \"tool\"\nread_only = [\"$TOOL_HOME/closed\"]\n\
+    const TOOL: &str = "command = \"tool\"\nshow = [\"$TOOL_HOME/closed\"]\n\
         session.folders = { TOOL_HOME = \"own\" }\n";
 
     /// A made-up home folder on the host, with these agent files of the user.
@@ -1613,9 +1744,9 @@ mod tests {
     /// VERIFIES agents:agent-uses-no-server-outside
     #[test]
     fn a_hidden_folder_opens_only_for_its_agent() {
-        let file = "command = \"tool\"\nread_only = [\"~/.tool/open\"]\n\
+        let file = "command = \"tool\"\nshow = [\"~/.tool/open\"]\n\
             hidden_folders = [\"~/.tool\", \"~/w/new/deep\", \"$UNSET/a\"]\n";
-        let config = "[jail]\nread_only = [\"~/.tool\"]\nwritable = [\"~/w\"]\n";
+        let config = "[jail]\nshow = [\"~/.tool\"]\nwrite = [\"~/w\"]\n";
         let home = Home::new(config, &[("tool", file)]);
         home.write(".tool/open/file", "");
         home.write("w/file", "");
@@ -1640,14 +1771,15 @@ mod tests {
         home.write(".tool/file", "");
         let given = home.start(&[], "other").expect("a start");
         assert!(!given.arguments.contains(&home.text(".tool")));
-        assert_eq!(given.create, [""; 0].map(PathBuf::from));
+        // No list opens the data folder of the program, and each start creates it.
+        assert_eq!(given.create, [home.path(".local/share/agents-bunker")]);
     }
 
     /// VERIFIES agents:agent-uses-no-server-outside
     #[test]
     fn no_variable_names_a_hidden_folder() {
         let file = format!("hidden_folders = [\"~/.tool\"]\n{TOOL}");
-        let config = "[jail]\nwritable = [\"$TOOL_HOME\"]\n";
+        let config = "[jail]\nwrite = [\"$TOOL_HOME\"]\n";
         let home = Home::new(config, &[("tool", &file)]);
         home.write(".tool/inside/closed", "");
         home.write("free/closed", "");
@@ -1676,7 +1808,7 @@ mod tests {
     /// VERIFIES agents:sessions-have-a-folder-of-their-own
     #[test]
     fn no_list_opens_the_data_folder() {
-        let config = format!("[jail]\nread_only = [\"~/.local/share\", \"~/{CLIENTS}/tool\"]\n");
+        let config = format!("[jail]\nshow = [\"~/.local/share\", \"~/{CLIENTS}/tool\"]\n");
         let home = Home::new(&config, &[("tool", TOOL)]);
         home.write(&format!("{CLIENTS}/tool/own/login"), "");
         let given = home.start(&[], "other").expect("a start");
@@ -1686,12 +1818,252 @@ mod tests {
         assert!(!given.arguments.iter().any(|it| it.starts_with(&inside)));
     }
 
+    /// VERIFIES jail:failed-start-runs-nothing
+    /// VERIFIES jail:links-stay-links
+    #[test]
+    fn a_link_to_nothing_at_a_folder_of_the_program_stops_the_start() {
+        const STATE: &str = ".local/state/agents-bunker";
+        for (link, stops) in [
+            (Some(STATE), true),
+            (Some(".local/state"), true),
+            (Some(".local/share/agents-bunker"), true),
+            (None, false),
+        ] {
+            let home = Home::new("", &[]);
+            if let Some(link) = link {
+                let link = home.path(link);
+                std::fs::create_dir_all(link.parent().expect("a folder")).expect("a folder");
+                symlink(home.path("none"), link).expect("a link");
+            }
+            let code = home.start(&[], "true").err().map(|why| why.exit().code());
+            assert_eq!(code, stops.then_some(70), "{link:?}");
+            assert!(!home.path("none").exists(), "{link:?}");
+        }
+    }
+
+    /// VERIFIES jail:links-stay-links
+    #[test]
+    fn a_folder_of_the_program_behind_a_changeable_link_stops_the_start() {
+        for name in ["XDG_STATE_HOME", "XDG_DATA_HOME"] {
+            // Only a session of the other project can change the link.
+            let home = Home::new("", &[]);
+            std::fs::create_dir(home.path("private")).expect("a folder");
+            symlink(home.path("private"), home.path("Projects/link")).expect("a link");
+            let folder = home.text("Projects/link/deep");
+            let why = home.start(&[(name, &folder)], "true").err().expect(name);
+            assert_eq!(why.exit().code(), 78);
+            assert!(why.to_string().contains("Projects/link"), "{why}");
+            assert!(!home.path("private/deep").exists(), "{name}");
+        }
+    }
+
+    /// VERIFIES saves:saves-are-open-and-tokens-are-closed
+    #[test]
+    fn a_missing_folder_of_the_program_is_closed_in_a_writable_one() {
+        let home = Home::new("[jail]\nwrite = [\"~/w/\"]\n", &[]);
+        home.write("w/file", "");
+        let folder = home.text("w/state");
+        let given = home.start(&[("XDG_STATE_HOME", &folder)], "true");
+        let given = given.expect("a start");
+        let own = format!("{folder}/agents-bunker");
+        assert!(given.create.contains(&PathBuf::from(&own)));
+        assert!(holds(&given, &["--tmpfs", &own]));
+        // No command can move the folder around it.
+        assert!(holds(
+            &given,
+            &["--bind-fd", &format!("fd:{folder}"), &folder]
+        ));
+    }
+
+    /// The last mount at a path or above it.
+    fn mount<'g>(given: &'g Given, path: &str) -> Option<&'g str> {
+        let options = ["--bind-fd", "--ro-bind-fd", "--ro-bind", "--tmpfs"];
+        let place = |at: usize| {
+            let count = if given.arguments[at] == "--tmpfs" {
+                1
+            } else {
+                2
+            };
+            &given.arguments[at + count]
+        };
+        let mut mounts = (0..given.arguments.len()).rev();
+        let last = mounts.find(|at| {
+            let is_mount = options.contains(&&*given.arguments[*at]);
+            is_mount && Path::new(path).starts_with(place(*at))
+        });
+        last.map(|at| &*given.arguments[at])
+    }
+
+    fn line() -> impl Strategy<Value = String> {
+        let name = prop::sample::select(vec![
+            ".config",
+            "git",
+            "credentials",
+            "agents-bunker",
+            ".local",
+            "state",
+            "share",
+            ".one",
+            "login",
+            ".two",
+            "w",
+            "closed",
+            "sock",
+            "file",
+            "*",
+            "**",
+            "*.toml",
+            ".g*",
+        ]);
+        let start = prop::sample::select(vec!["~/", "/h/", "!~/", "!", "**/", ""]);
+        let names = prop::collection::vec(name, 1..4);
+        (start, names, prop::sample::select(vec!["", "/"]))
+            .prop_map(|(start, names, end)| format!("{start}{}{end}", names.join("/")))
+            .prop_filter("no line", |line| Line::read(line).is_ok())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(100))]
+        /// VERIFIES jail:user-extends-the-layout
+        #[test]
+        fn no_line_opens_what_the_program_closes(
+            show in prop::collection::vec(line(), 0..4),
+            mut write in prop::collection::vec(line(), 0..3),
+        ) {
+            write.insert(0, "~/.config/agents-bunker/new/".to_owned());
+            let one = "command = \"one\"\nshow = [\"~/.one\"]\nlogin = { files = [\"~/.one/login\"] }\n";
+            let two = "command = \"two\"\nhidden_folders = [\"~/.two\"]\n";
+            let config = format!(
+                "agents = [\"one\"]\n[jail]\nprotected = [\"~/w/closed\"]\nshow = {show:?}\nwrite = {write:?}\n"
+            );
+            let files = with_agent(with_agent(user(&config), "one", one), "two", two);
+            let closed = [
+                "/h/.config/git/credentials",
+                "/h/.git-credentials",
+                "/h/.local/state/agents-bunker/token",
+                "/h/.local/share/agents-bunker/clients/one/login",
+                "/h/.one/login",
+                "/h/.two/file",
+                "/h/w/sock",
+            ];
+            let new = format!("{FOLDER}/new/file");
+            let protected = [&format!("{FOLDER}/config.toml"), &new, "/h/w/closed/file", "/h/.gitconfig"];
+            let files = closed.iter().chain(&protected[1..]).fold(files, |files, path| files.with(path, ""));
+            let files = files.with("/h/.one/file", "").with("/h/w/file", "");
+            // A refused start opens nothing.
+            if let Ok(given) = start_in(&files, FOO, &[("SSH_AUTH_SOCK", "/h/w/sock")]) {
+                for path in closed {
+                    let mount = mount(&given, path);
+                    prop_assert!(!matches!(mount, Some("--bind-fd" | "--ro-bind-fd")), "{path}: {:?}", given.arguments);
+                }
+                for path in protected {
+                    prop_assert_ne!(mount(&given, path), Some("--bind-fd"), "{}: {:?}", path, given.arguments);
+                }
+            }
+        }
+    }
+
+    /// VERIFIES jail:read-only-inside-writable
+    #[test]
+    fn no_line_opens_a_part_of_a_protected_folder() {
+        for (show, write) in [
+            ("'**/f'", ""),
+            ("'**/sub/'", ""),
+            ("'~/w/hooks/sub/*'", ""),
+            ("", "'~/w/**/f'"),
+            ("", "'**/sub/'"),
+            ("", "'~/w/hooks/sub/f'"),
+        ] {
+            let config = format!(
+                "[jail]\nprotected = ['~/w/hooks/']\nshow = [{show}]\nwrite = ['~/w/', {write}]\n"
+            );
+            let files = user(&config)
+                .with("/h/w/hooks/sub/f", "")
+                .with("/h/w/sub/f", "");
+            let given = start_in(&files, FOO, &[]).expect("a start");
+            let place = |path| mount(&given, path);
+            assert_eq!(place("/h/w/hooks/sub/f"), Some("--ro-bind-fd"), "{config}");
+            assert_eq!(place("/h/w/sub/f"), Some("--bind-fd"), "{config}");
+        }
+    }
+
+    /// VERIFIES jail:read-only-inside-writable
+    /// VERIFIES jail:missing-path-is-handled-by-its-kind
+    #[test]
+    fn a_missing_path_in_a_protected_folder_is_created_and_closed() {
+        let config = "agents = ['one']\n[jail]\nprotected = ['~/w/hooks/']\n";
+        // The state folder of the program stays as it is, also in a protected folder.
+        let one = "command = 'one'\nwrite = ['~/w/hooks/sub/', '~/w/hooks/f', \
+            '~/w/hooks/agents-bunker/token']\n";
+        for (there, parts) in [
+            ("/h/w/file", &["hooks", "hooks/sub", "hooks/f"][..]),
+            ("/h/w/hooks/file", &["hooks/sub", "hooks/f"]),
+        ] {
+            let start = |write: &str| {
+                let files = user(&format!("{config}write = ['~/w/', {write}]\n"));
+                let files = with_agent(files.with(there, ""), "one", one);
+                start_in(&files, FOO, &[("XDG_STATE_HOME", "/h/w/hooks")])
+            };
+            let given = start("'~/w/**/f'").expect("a start");
+            for part in parts {
+                let path = PathBuf::from(format!("/h/w/{part}"));
+                assert!(given.create.contains(&path), "{part}: {:?}", given.create);
+            }
+            assert!(!given.create.iter().any(|it| it.ends_with("token")));
+            for path in ["/h/w/hooks/sub/new", "/h/w/hooks/f"] {
+                assert_eq!(mount(&given, path), Some("--ro-bind-fd"), "{path}");
+            }
+            // A missing path of `jail.write` stops the start in each place.
+            let why = start("'~/w/hooks/f'").err().expect("an error");
+            assert_eq!(why.exit().code(), 70);
+        }
+    }
+
+    /// VERIFIES jail:read-only-inside-writable
+    /// VERIFIES agents:sessions-have-a-folder-of-their-own
+    #[test]
+    fn a_folder_of_the_sessions_stays_writable_below_a_protected_one() {
+        let own = format!("{CLIENTS}/placed/data");
+        for (protected, option) in [
+            (".local/share", "--bind-fd"),
+            (&own, "--ro-bind-fd"),
+            (&format!("{own}/in"), "--ro-bind-fd"),
+        ] {
+            for (agent, write, show) in [
+                ("'$PLACED/in/'", "", ""),
+                ("", "'**/in/'", ""),
+                ("", "", "'**/in/'"),
+                ("'$PLACED/in/new/', '$PLACED/in/f'", "", ""),
+            ] {
+                let file = format!(
+                    "command = 'placed'\nwrite = [{agent}]\n\
+                     session.folders = {{ PLACED = 'data' }}\n"
+                );
+                let config = format!(
+                    "[jail]\nprotected = ['~/{protected}/']\nwrite = ['~/.local/', {write}]\n\
+                     show = [{show}]\n"
+                );
+                let home = Home::new(&config, &[("placed", &file)]);
+                home.write(&format!("{own}/in/file"), "");
+                let given = home.start(&[], "placed").expect("a start");
+                let lines = (protected, agent, write, show);
+                for name in ["file", "new", "f"] {
+                    let path = format!("{own}/in/{name}");
+                    assert_eq!(mount(&given, &home.text(&path)), Some(option), "{lines:?}");
+                    let is_created = agent.contains("new") && name != "file";
+                    let found = given.create.contains(&home.path(&path));
+                    assert_eq!(found, is_created, "{name} {lines:?}");
+                }
+            }
+        }
+    }
+
     /// VERIFIES agents:sessions-have-a-folder-of-their-own
     #[test]
     fn a_path_shows_the_folder_of_the_sessions() {
         let file = "command = \"placed\"\nsession.folders = { \"$XDG_DATA_HOME/placed\" = \"data\" }\n\
             login = { files = [\"$XDG_DATA_HOME/placed/login\"], visible_reason = \"needed\" }\n";
-        let config = "[jail]\nhidden = [\"~/.local/share/placed/secret\"]\n\
+        let config = "[jail]\nshow = [\"!~/.local/share/placed/secret\"]\n\
             protected = [\"~/.local/share/placed/closed\"]\n";
         let home = Home::new(config, &[("placed", file)]);
         let own = format!("{CLIENTS}/placed/data");
@@ -1708,7 +2080,7 @@ mod tests {
             &format!("{place}/closed"),
         ];
         assert!(holds(&given, &closed), "{:?}", given.arguments);
-        let hidden = ["--ro-bind", "/dev/null", &format!("{place}/secret")];
+        let hidden = ["--ro-bind", "empty", &format!("{place}/secret")];
         assert!(holds(&given, &hidden));
         let of_host = format!("fd:{place}");
         assert!(!given.arguments.iter().any(|it| it.starts_with(&of_host)));
@@ -1738,13 +2110,13 @@ mod tests {
             (
                 "~/w/tool",
                 "~/w/tool",
-                "read_only = [\"~/w\"]\n",
+                "show = [\"~/w\"]\n",
                 vec!["w/tool".to_owned(), own("/closed"), own("/run")],
             ),
         ] {
             let file = format!(
                 "command = \"tool\"\nsession.folders = {{ {key:?} = \"own\" }}\n\
-                 masked = [{{ path = \"{place}/run\", keep = [] }}]\n"
+                 show = [\"!{place}/run/\"]\n"
             );
             let protected = if key == place {
                 place.to_owned()
@@ -1758,6 +2130,7 @@ mod tests {
             let mut found = given.create;
             found.sort();
             let mut expected: Vec<_> = created.iter().map(|it| home.path(it)).collect();
+            expected.push(home.path(".local/share/agents-bunker"));
             expected.sort();
             assert_eq!(found, expected, "{key} {list}");
         }
@@ -1768,13 +2141,10 @@ mod tests {
     fn the_message_names_the_line_of_a_link() {
         for (config, list) in [
             (
-                "projects = [\"~/x/ext/deep\"]\nwritable = [\"~/x\"]\n",
+                "projects = [\"~/x/ext/deep\"]\nwrite = [\"~/x\"]\n",
                 "jail.projects",
             ),
-            (
-                "writable = [\"~/x\", \"~/x/ext/deep\"]\n",
-                "`jail.writable`",
-            ),
+            ("write = [\"~/x\", \"~/x/ext/deep\"]\n", "`jail.write`"),
         ] {
             let home = Home::new(&format!("[jail]\n{config}"), &[]);
             home.write("private/deep/file", "");
@@ -1789,7 +2159,7 @@ mod tests {
             );
             assert!(why.to_string().contains(&link), "{why}");
             let write = format!(
-                "write {} in place of `~/x/ext/deep` in {list}",
+                "write `{}` in place of `~/x/ext/deep` in {list}",
                 home.text("private/deep")
             );
             assert!(why.next().contains(&write), "{}", why.next());
@@ -1812,7 +2182,10 @@ mod tests {
         }
         // The jail mounts the inner folder on an entry in the outer one.
         let entry = home.path(&format!("{CLIENTS}/tool/outer/deep/cache"));
-        assert_eq!(given.create, [entry]);
+        assert_eq!(
+            given.create,
+            [entry, home.path(".local/share/agents-bunker")]
+        );
 
         let variable = |name: &str| (name == "HOME").then(|| home.path("").into());
         let context = Context::new(&HostFiles, &FakeGit(None), &variable).expect("a context");
@@ -1828,7 +2201,7 @@ mod tests {
     fn a_folder_wins_over_an_open_folder_around_it() {
         let file =
             "command = \"placed\"\nsession.folders = { \"$XDG_DATA_HOME/placed\" = \"data\" }\n";
-        for list in ["writable", "read_only"] {
+        for list in ["write", "show"] {
             let config = format!("[jail]\n{list} = [\"~/.local/share\"]\n");
             let home = Home::new(&config, &[("placed", file)]);
             home.write(".local/share/placed/login", "of the host");
@@ -1844,21 +2217,20 @@ mod tests {
     #[test]
     fn the_variable_changes_no_path_of_the_configuration() {
         // The caller did not set the variable, so its path adds nothing.
-        let config = "[jail]\nread_only = [\"$TOOL_HOME/x\"]\n";
+        let config = "[jail]\nshow = [\"$TOOL_HOME/x\"]\n";
         let home = Home::new(config, &[("tool", TOOL)]);
         home.write(&format!("{CLIENTS}/tool/own/x"), "");
         let given = home.start(&[], "tool").expect("a start");
         assert!(!given.arguments.iter().any(|it| it.ends_with("/own/x")));
 
         // The agent file sets a variable that the configuration uses too.
-        let config =
-            "[jail]\nhidden = [\"$XDG_DATA_HOME/private\"]\nread_only = [\"~/.local/share\"]\n";
+        let config = "[jail]\nshow = [\"~/.local/share\", \"!$XDG_DATA_HOME/private\"]\n";
         let file = "command = \"tool\"\nsession.folders = { XDG_DATA_HOME = \"own\" }\n";
         let home = Home::new(config, &[("tool", file)]);
         home.write(".local/share/private", "planted");
         let given = home.start(&[], "tool").expect("a start");
         let private = home.text(".local/share/private");
-        assert!(holds(&given, &["--ro-bind", "/dev/null", &private]));
+        assert!(holds(&given, &["--ro-bind", "empty", &private]));
     }
 
     /// VERIFIES agents:sessions-have-a-folder-of-their-own
@@ -1875,7 +2247,7 @@ mod tests {
             ("$SOME/tool", Some("relative"), Some(78)),
             ("$SOME/tool", None, None),
         ] {
-            let config = "[jail]\nwritable = [\"~/w\"]\n";
+            let config = "[jail]\nwrite = [\"~/w\"]\n";
             let home = Home::new(config, &[("tool", &file(place))]);
             home.write("w/file", "");
             home.write("near/file", "");
@@ -1890,7 +2262,7 @@ mod tests {
     /// VERIFIES agents:sessions-have-a-folder-of-their-own
     #[test]
     fn a_folder_of_the_caller_needs_a_list() {
-        let line = "writable = [\"$TOOL_HOME\"]\n";
+        let line = "write = [\"$TOOL_HOME/\"]\n";
         let of_file = format!("{line}{TOOL}");
         let of_config = format!("[jail]\n{line}");
         for (config, file) in [("", TOOL), ("", &of_file), (&of_config, TOOL)] {
@@ -1937,7 +2309,7 @@ mod tests {
     #[test]
     fn a_link_of_a_session_leads_to_no_new_folder() {
         for (link, stops) in [("w/data", true), ("own/data", false)] {
-            let home = Home::new("[jail]\nwritable = [\"~/w\"]\n", &[("tool", TOOL)]);
+            let home = Home::new("[jail]\nwrite = [\"~/w\"]\n", &[("tool", TOOL)]);
             for file in ["w/file", "own/file", "there/file"] {
                 home.write(file, "");
             }
@@ -1987,7 +2359,7 @@ mod tests {
         assert_eq!(notes("tool"), [""; 0]);
 
         let file = "command = \"placed\"\nsession.folders = { \"~/placed\" = \"data\" }\n";
-        let home = Home::new("[jail]\nhidden = [\"~/placed/x\"]\n", &[("placed", file)]);
+        let home = Home::new("[jail]\nshow = [\"!~/placed/x\"]\n", &[("placed", file)]);
         home.write(&format!("{CLIENTS}/placed/data/x"), "");
         assert_eq!(notes_of(&home, "placed"), [""; 0]);
     }
@@ -2090,8 +2462,6 @@ mod tests {
         ] {
             assert!(holds(&given, &["--tmpfs", path]), "{path}");
         }
-        let saves = "/h/.local/state/agents-bunker/saves";
-        assert!(holds(&given, &["--bind-fd", &format!("fd:{saves}"), saves]));
         for text in ["credentials", "token", ".ssh", "other"] {
             let is_named = given.arguments.iter().any(|it| it.contains(text));
             assert!(!is_named, "{text}: {:?}", given.arguments);
@@ -2109,7 +2479,16 @@ mod tests {
         let paths = Paths::new(&context, &context, &loaded, &agents, &folders, main, None);
         let paths = paths.expect("the paths");
         let node = |path: &Path| context.files.node(path);
-        layout(&paths.entries, start, false, &node)
+        let begin = layout::Start {
+            folder: start,
+            beside: None,
+        };
+        layout(
+            &paths.all(start, &mut Vec::new()).expect("the paths"),
+            &begin,
+            false,
+            &node,
+        )
     }
 
     /// Tells whether the arguments show a path read-only.
@@ -2192,7 +2571,7 @@ mod tests {
                 *argument = match argument.clone() {
                     Argument::Text(text) => Argument::Text(place(text.into()).into()),
                     Argument::Open(path) => Argument::Open(place(path)),
-                    data @ Argument::Data(_) => data,
+                    other => other,
                 };
             }
             layout
@@ -2265,13 +2644,13 @@ mod tests {
     #[test]
     fn the_git_login_in_a_folder_that_the_user_opens_stops_the_start() {
         for (key, text, file, stops) in [
-            ("read_only", "~/.config", LOGIN, true),
-            ("writable", "~/.config", LOGIN, true),
-            ("read_only", "~/.config/git/credentials", LOGIN, true),
-            ("read_only", "~/.config", ".config/git/config", false),
+            ("show", "~/.config", LOGIN, true),
+            ("write", "~/.config", LOGIN, true),
+            ("show", "~/.config/git/credentials", LOGIN, true),
+            ("show", "~/.config", ".config/git/config", false),
             // The folder stays a private one.
-            ("read_only", "~/.config/git", LOGIN, false),
-            ("read_only", "~/.config/other", LOGIN, false),
+            ("show", "~/.config/git", LOGIN, false),
+            ("show", "~/.config/other", LOGIN, false),
         ] {
             let config = format!("version = 1\n[jail]\n{key} = [\"{text}\"]\n");
             let config = (".config/agents-bunker/config.toml", config.as_str());
@@ -2287,7 +2666,7 @@ mod tests {
             }
         }
         // To hide the file alone does not help, where the folder is open.
-        let config = "version = 1\n[jail]\nhidden = [\"~/Projects/foo/login\"]\n";
+        let config = "version = 1\n[jail]\nshow = [\"!~/Projects/foo/login\"]\n";
         let files = [
             (".config/agents-bunker/config.toml", config),
             ("Projects/foo/login", "planted"),
@@ -2331,7 +2710,7 @@ mod tests {
                 ]
             });
             assert!(!is_open, "{git}: {layout:?}");
-            assert!(layout.create.iter().all(|path| !path.ends_with("git")));
+            assert!(layout.create.iter().all(|(path, _)| !path.ends_with("git")));
         }
     }
 
@@ -2358,7 +2737,9 @@ mod tests {
                     assert_eq!(result, Err(Refusal::Creatable("folder", path)), "{links:?}");
                 } else {
                     let create = result.expect("a layout").create;
-                    let is_git = |path: &PathBuf| path.ends_with("git") || path.ends_with("none");
+                    let is_git = |(path, _): &(PathBuf, Node)| {
+                        path.ends_with("git") || path.ends_with("none")
+                    };
                     assert!(!create.iter().any(is_git), "{links:?}: {create:?}");
                 }
             }
@@ -2402,13 +2783,12 @@ mod tests {
                 }
                 // A listed path that is itself a link opens nothing.
                 let list = writable.map(|path| match path {
-                    "" => format!("writable = [{real:?}]"),
-                    path => format!("writable = [{:?}]", home.join(path)),
+                    "" => format!("write = [{real:?}]"),
+                    path => format!("write = [{:?}]", home.join(path)),
                 });
                 let text = format!("version = 1\n[jail]\n{}\n", list.unwrap_or_default());
                 std::fs::write(ab.join("config.toml"), text).expect("a file");
-                std::fs::create_dir_all(real.join(".local/state/agents-bunker/saves"))
-                    .expect("a folder");
+                std::fs::create_dir_all(real.join(".local/state/agents-bunker")).expect("a folder");
                 for file in git {
                     let file = real.join(file);
                     std::fs::create_dir_all(file.parent().expect("a folder")).expect("a folder");
@@ -2420,7 +2800,11 @@ mod tests {
                     assert_eq!(result, Err(refusal), "{writable:?} {is_linked}");
                 } else {
                     let create = result.expect("a layout").create;
-                    assert!(create.is_empty(), "{writable:?} {is_linked}: {create:?}");
+                    let is_own = |(path, _): &(PathBuf, Node)| path.ends_with("agents-bunker");
+                    assert!(
+                        create.iter().all(is_own),
+                        "{writable:?} {is_linked}: {create:?}"
+                    );
                 }
             }
         }
@@ -2450,9 +2834,9 @@ mod tests {
         }
         let git = [(".gitconfig", ""), (".config/git/config", "")];
         for (key, file, stops) in [
-            ("read_only", FILE, true),
-            ("writable", FILE, true),
-            ("writable", "other", false),
+            ("show", FILE, true),
+            ("write", FILE, true),
+            ("write", "other", false),
             ("remove_env", FILE, false),
         ] {
             let folder = tempfile::tempdir().expect("a folder");
@@ -2491,7 +2875,7 @@ mod tests {
     /// VERIFIES jail:layout-has-safe-defaults
     #[test]
     fn the_git_folder_shows_its_five_parts_and_a_listed_file() {
-        let config = "version = 1\n[jail]\nread_only = [\"~/.config/git/included\"]\n";
+        let config = "version = 1\n[jail]\nshow = [\"~/.config/git/included\"]\n";
         let mut files = vec![(".config/agents-bunker/config.toml", config)];
         let shown = [
             "config",
@@ -2544,7 +2928,7 @@ mod tests {
     #[test]
     fn a_file_of_a_project_changes_nothing() {
         let plain = user("").with("/h/Projects/foo/README.md", "");
-        let open = "version = 1\n[jail]\nwritable = [\"~/\"]\nenv = { A = \"b\" }\n";
+        let open = "version = 1\n[jail]\nwrite = [\"~/\"]\nenv = { A = \"b\" }\n";
         let planted = user("")
             .with("/h/Projects/foo/README.md", "")
             .with("/h/Projects/foo/config.toml", open)
@@ -2559,11 +2943,11 @@ mod tests {
     /// VERIFIES jail:host-sockets-are-closed
     #[test]
     fn each_list_and_each_listed_agent_opens_its_paths() {
-        let config = "agents = [\"demo\"]\n[jail]\nread_only = [\"~/ro\", \"$UNSET/a\"]\n\
-            writable = [\"~/rw\", { path = \"~/log\", kind = \"file\" }]\nhidden = [\"~/rw/key\"]\n";
+        let config = "agents = [\"demo\"]\n[jail]\n\
+            show = [\"~/ro\", \"$UNSET/a\", \"!~/rw/key\"]\nwrite = [\"~/rw/\", \"~/log\"]\n";
         let agent = "version = 1\ndescription = \"A demo\"\ncommand = \"demo\"\n\
-            read_only = [\"~/demo/set\"]\nwritable = [\"~/state\"]\nskills = \"~/skills\"\n\
-            masked = [{ path = \"~/demo\", keep = [\"old\"] }]\n";
+            show = [\"!~/demo/\", \"~/demo/set\", \"~/demo/old/\"]\n\
+            write = [\"~/state\", \"~/demo/old/\"]\nskills = \"~/skills\"\n";
         let mut files = user(config).with(&format!("{FOLDER}/agents/demo.toml"), agent);
         for path in [
             "ro/a",
@@ -2592,7 +2976,7 @@ mod tests {
             );
         }
         for path in ["/h/rw/key", "/h/ro/s"] {
-            assert!(holds(&given, &["--ro-bind", "/dev/null", path]), "{path}");
+            assert!(holds(&given, &["--ro-bind", "empty", path]), "{path}");
         }
         // The field `skills` opens no path.
         for name in ["login", "skills"] {
@@ -2603,7 +2987,7 @@ mod tests {
     /// VERIFIES jail:variables-can-name-folders
     #[test]
     fn a_variable_holds_an_absolute_path() {
-        let files = user("[jail]\nread_only = [\"$TOOL_DIR/a\"]\n").with("/srv/b", "");
+        let files = user("[jail]\nshow = [\"$TOOL_DIR/a\"]\n").with("/srv/b", "");
         for (value, passes) in [
             ("/srv", true),
             ("", true),
@@ -2612,7 +2996,7 @@ mod tests {
         ] {
             let result = start_in(&files, FOO, &[("TOOL_DIR", value)]);
             assert_eq!(result.is_ok(), passes, "{value}");
-            let default = user("[jail]\nread_only = [\"$XDG_CACHE_HOME/a\"]\n").with("/srv/b", "");
+            let default = user("[jail]\nshow = [\"$XDG_CACHE_HOME/a\"]\n").with("/srv/b", "");
             for name in ["XDG_CACHE_HOME", "XDG_STATE_HOME"] {
                 let other = start_in(&default, FOO, &[(name, value)]);
                 assert_eq!(other.is_ok(), passes, "{name} {value}");
@@ -2629,7 +3013,7 @@ mod tests {
     #[test]
     fn a_read_only_variable_names_a_folder() {
         for text in ["$TOOL_DIR", "$TOOL_DIR/a"] {
-            let files = user(&format!("[jail]\nread_only = [{text:?}]\n"));
+            let files = user(&format!("[jail]\nshow = [{text:?}]\n"));
             let files = files.with("/h/tool/a", "").with_link("/h/link", "tool");
             for (value, place) in [
                 ("/h/tool", Some("/h/tool")),
@@ -2661,7 +3045,7 @@ mod tests {
     /// VERIFIES jail:missing-path-is-handled-by-its-kind
     #[test]
     fn a_default_folder_can_be_missing() {
-        let files = user("[jail]\nread_only = [\"$XDG_CACHE_HOME\", \"$XDG_DATA_HOME/a\"]\n");
+        let files = user("[jail]\nshow = [\"$XDG_CACHE_HOME\", \"$XDG_DATA_HOME/a\"]\n");
         let files = files.with("/h/.local/share/a", "");
         let given = given(&files, &[]);
         let path = "/h/.local/share/a";
@@ -2676,7 +3060,7 @@ mod tests {
     /// VERIFIES jail:missing-path-is-handled-by-its-kind
     #[test]
     fn a_missing_hidden_path_is_named() {
-        let files = user("[jail]\nhidden = [\"~/there\", \"~/none\"]\n").with("/h/there", "");
+        let files = user("[jail]\nshow = [\"!~/there\", \"!~/none\"]\n").with("/h/there", "");
         let git = FakeGit::default();
         let variable = |name: &str| (name == "HOME").then(|| "/h".into());
         let context = Context::new(&files, &git, &variable).expect("a context");
@@ -2687,10 +3071,10 @@ mod tests {
         let paths = Paths::new(&context, &context, &loaded, &agents, &folders, main, None);
         let paths = paths.expect("the paths");
         assert_eq!(
-            paths.notes,
-            ["`jail.hidden` names ~/none, which does not exist, so nothing is hidden there"]
+            paths.lists.notes(&|path| files.node(path)),
+            ["`jail.show` holds !~/none, which does not exist, so nothing is closed there"]
         );
-        let refused = start_in(&user("[jail]\nwritable = [\"~/none\"]\n"), FOO, &[]);
+        let refused = start_in(&user("[jail]\nwrite = [\"~/none\"]\n"), FOO, &[]);
         let refused = refused.err().expect("an error");
         assert_eq!(refused.exit().code(), 70);
         assert!(refused.to_string().contains("/h/none"), "{refused}");

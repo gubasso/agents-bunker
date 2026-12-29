@@ -1,0 +1,246 @@
+//! The lists `show` and `write` of the configuration and of each catalog file in
+//! use: the place of each line, and the search for what a wildcard matches.
+
+use std::collections::BTreeSet;
+use std::path::{Component, Path, PathBuf};
+
+use crate::context::{Context, set};
+use crate::domain::key::printable;
+use crate::domain::layout::{Entry, Node, Role, behind_links, real, real_place};
+use crate::domain::lines::{Decision, Line, List, Listing, Rule, Rules};
+use crate::domain::text::ListLine;
+use crate::error::AppError;
+use crate::services::session::shown;
+
+/// The two lists of a file. The file is named as a message names it, and the
+/// configuration has no name.
+pub type Lists<'a> = (Option<String>, &'a [ListLine], &'a [ListLine]);
+
+/// A path that a list names.
+pub struct Named {
+    /// The list, as a message names it.
+    pub list: String,
+    /// The path as the list writes it.
+    pub text: String,
+    pub path: PathBuf,
+}
+
+/// A line that names one place.
+pub struct OnePlace {
+    pub named: Named,
+    rule: Rule,
+    /// The real place.
+    place: PathBuf,
+    /// A link at the path itself counts.
+    follows: bool,
+    of_user: bool,
+}
+
+/// Each line of the files in use, at its place.
+#[derive(Default)]
+pub struct Places {
+    pub files: Vec<Rules>,
+    pub named: Vec<OnePlace>,
+    /// The first variable that names no folder. A link on the way to it that a session
+    /// can change is the first mistake to tell.
+    pub wrong: Option<AppError>,
+}
+
+/// The path that a text of a list means, or nothing for a variable that is not
+/// set. The start of the path comes from the variable, except where the text itself
+/// holds the `..`.
+/// SATISFIES jail:variables-can-name-folders
+pub fn place(context: &Context<'_>, text: &str) -> Result<Option<PathBuf>, AppError> {
+    let climbs = |path: &Path| path.components().any(|part| part == Component::ParentDir);
+    match context.path(text) {
+        Some(path) if !path.is_absolute() || climbs(&path) && !climbs(Path::new(text)) => {
+            Err(AppError::WrongVariable(text.to_owned()))
+        }
+        path => Ok(path),
+    }
+}
+
+/// The variable that a text of a list starts with, and its value, where it is set.
+pub fn variable_of<'t>(context: &Context<'_>, text: &'t str) -> Option<(&'t str, PathBuf)> {
+    let first = text.split('/').next()?;
+    let name = first.trim_start_matches('!').strip_prefix('$')?;
+    Some((name, set(context.variable, name)?.into()))
+}
+
+impl Places {
+    /// Adds the lists of a file and of each one that it extends, which count as one file.
+    /// `hidden` are the folders of the host that they hide in each session, `projects`
+    /// those of `jail.projects`, `host` tells what the jail shows at a path, and `list_of`
+    /// gives the entries of a folder.
+    pub fn add(
+        &mut self,
+        context: &Context<'_>,
+        lists: &[Lists<'_>],
+        hidden: Vec<PathBuf>,
+        projects: &[PathBuf],
+        host: &dyn Fn(&Path) -> Node,
+        list_of: &Listing<'_>,
+    ) -> Result<(), AppError> {
+        let of_user = lists.iter().any(|(file, ..)| file.is_none());
+        let hidden = hidden.into_iter().map(|place| {
+            let line = Line {
+                is_folder: true,
+                ..Line::default()
+            };
+            let (list, place) = (List::Show, Some(place));
+            Rule { list, line, place }
+        });
+        let mut rules: Vec<Rule> = hidden.collect();
+        let texts = lists.iter().flat_map(|(file, show, write)| {
+            let show = show
+                .iter()
+                .map(move |text| (file, List::Show, text.as_str()));
+            show.chain(
+                write
+                    .iter()
+                    .map(move |text| (file, List::Write, text.as_str())),
+            )
+        });
+        for (file, list, text) in texts {
+            // The form of the text is right already.
+            let Ok(line) = Line::read(text) else {
+                continue;
+            };
+            if line.fixed.is_empty() {
+                let place = None;
+                rules.push(Rule { list, line, place });
+                continue;
+            }
+            let Some(path) = place(context, &line.fixed)? else {
+                continue;
+            };
+            // SATISFIES jail:missing-path-is-handled-by-its-kind
+            if let Some((name, folder)) = variable_of(context, text)
+                && behind_links(&folder, host) != Node::Folder
+            {
+                self.wrong.get_or_insert_with(|| AppError::Jail {
+                    message: format!("`${name}` names {}, which is no folder", shown(&folder)),
+                    next: format!("create the folder, or change the variable `${name}`"),
+                });
+            }
+            let in_projects = real_place(&path, projects, host);
+            if line.rest.is_some() {
+                // A line with a wildcard follows no link.
+                // SATISFIES jail:links-stay-links
+                let place = Some(in_projects.unwrap_or(path));
+                rules.push(Rule { list, line, place });
+                continue;
+            }
+            // SATISFIES write-set:patterns-open-more-folders
+            let is_project = |path: &Path| {
+                let mut projects = projects.iter();
+                projects.any(|it| path.starts_with(it) || path.starts_with(real(it, true, host).0))
+            };
+            if of_user && list == List::Write && line.opens && is_project(&path) {
+                let is_there = |place: &PathBuf| host(place) != Node::Missing;
+                if !in_projects.as_ref().is_some_and(is_there) {
+                    continue;
+                }
+            }
+            // The jail shows a link and opens nothing through it. A line that is only a
+            // variable names the folder behind a link.
+            let is_variable = line.fixed.starts_with('$') && !line.fixed.contains('/');
+            let follows = list == List::Write || !line.opens || is_variable;
+            let place = real(&path, follows, host).0;
+            if line.is_folder && behind_links(&place, host) == Node::File {
+                continue;
+            }
+            let rule = Rule {
+                list,
+                line,
+                place: Some(place.clone()),
+            };
+            rules.push(rule.clone());
+            let key = if list == List::Show { "show" } else { "write" };
+            let list = file.as_ref().map_or_else(
+                || format!("`jail.{key}`"),
+                |file| format!("`{key}` of {file}"),
+            );
+            let text = text.to_owned();
+            self.named.push(OnePlace {
+                named: Named { list, text, path },
+                rule,
+                place,
+                follows,
+                of_user,
+            });
+        }
+        let scope = projects.iter().filter(|_| of_user);
+        let scope = scope.map(|folder| real(folder, true, host).0).collect();
+        // A line with a wildcard follows no link.
+        let is_start = |start: &Path| real(start, true, host) == (start.to_owned(), Node::Folder);
+        self.files
+            .push(Rules::new(of_user, scope, rules, list_of, &is_start));
+        Ok(())
+    }
+
+    /// What the lines say about a path.
+    pub fn decide(&self, path: &Path) -> Decision {
+        Decision::new(&self.files, path)
+    }
+
+    /// Tells whether a line hides a path.
+    pub fn hides(&self, path: &Path) -> bool {
+        matches!(self.decide(path).role, Some(Role::Masked { .. }))
+    }
+
+    /// Each path that the lines open or close, with its role. Only a line with no
+    /// wildcard opens one of these files with a secret.
+    /// SATISFIES jail:missing-path-is-handled-by-its-kind
+    /// SATISFIES tokens:secret-file-is-hidden-in-the-jail
+    pub fn entries(&self, secrets: &BTreeSet<PathBuf>, host: &dyn Fn(&Path) -> Node) -> Vec<Entry> {
+        let mut entries = Vec::new();
+        for named in &self.named {
+            let OnePlace { rule, place, .. } = named;
+            let (writes, is_folder) = (
+                rule.line.opens && rule.list == List::Write,
+                rule.line.is_folder,
+            );
+            let kind = if is_folder { Node::Folder } else { Node::File };
+            let Some(mut role) = self.decide(place).role else {
+                continue;
+            };
+            match &mut role {
+                Role::Masked { is_created, .. } => *is_created = !named.of_user && is_folder,
+                Role::Writable if !writes => role = Role::Shown,
+                Role::Writable if !named.of_user => role = Role::State(kind),
+                Role::ReadOnly if named.follows => role = Role::Followed,
+                _ => {}
+            }
+            let path = named.named.path.clone();
+            entries.push(Entry { path, role });
+        }
+        let found = self.files.iter().flat_map(Rules::found);
+        for path in found.filter(|path| !secrets.contains(*path) || self.hides(path)) {
+            let node = host(path);
+            let role = self.decide(path).role;
+            // A line with a wildcard follows no link.
+            // SATISFIES jail:links-stay-links
+            let role = role.filter(|role| *role == Role::Shown || !matches!(node, Node::Link(_)));
+            let path = path.clone();
+            entries.extend(role.map(|role| Entry { path, role }));
+        }
+        entries
+    }
+
+    /// Each path of the configuration that is missing, so that nothing is closed there.
+    /// SATISFIES jail:missing-path-is-handled-by-its-kind
+    pub fn notes(&self, host: &dyn Fn(&Path) -> Node) -> Vec<String> {
+        let closing = self
+            .named
+            .iter()
+            .filter(|it| it.of_user && !it.rule.line.opens);
+        let closing = closing.map(|it| &it.named);
+        let missing = closing.filter(|it| behind_links(&it.path, host) == Node::Missing);
+        let note = |it: &Named| {
+            let (list, text) = (&it.list, printable(&it.text));
+            format!("{list} holds {text}, which does not exist, so nothing is closed there")
+        };
+        missing.map(note).collect()
+    }
+}

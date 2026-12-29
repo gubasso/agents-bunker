@@ -59,7 +59,7 @@ fn setup_makes_a_host_ready() {
     let cache = fx.path("~/.cache/agents-bunker-test/new");
     let _ = fs::remove_dir_all(&cache);
     fx.config(&format!(
-        "[jail]\nwritable = [\"{}\"]\n{}",
+        "[jail]\nwrite = [\"{}/\"]\n{}",
         cache.display(),
         demo.table
     ));
@@ -218,16 +218,61 @@ fn setup_shows_its_changes_first() {
     }
     assert!(fx.exists("systemd/active") && fx.exists("systemd/enabled"));
 
-    // A writable path of the configuration is a change too.
-    fx.config("[jail]\nwritable = [\"~/.new\", { path = \"~/.log\", kind = \"file\" }]\n");
-    fx.ab(&["setup", "--check"])
-        .go()
-        .exits(0)
-        .says(&["/.new", "/.log"]);
-    assert!(!fx.exists("~/.new"));
+    // A writable path of the configuration, and one of a tool file in use, is a
+    // change too. The output says what comes at each one.
+    fx.catalog(
+        "tools/demo",
+        "description = \"A tool\"\nkind = \"tool\"\nwrite = [\"~/.tool/state/\", \"~/.tool/log\"]\n",
+    );
+    fx.config(
+        "tools = [\"demo\"]\n[jail]\nwrite = [\"~/.new/\", \"~/.log\", \"~/.other-*/\", \"!~/.closed/\"]\n",
+    );
+    let folders = ["/.new", "/.tool/state"];
+    let files = ["/.log", "/.tool/log"];
+    let kinds = |text: &str| {
+        for (paths, kind, other) in [(folders, "folder", "file"), (files, "file", "folder")] {
+            for path in paths {
+                let mut lines = text.lines().filter(|line| line.contains(path));
+                let said = lines.any(|line| line.contains(kind) && !line.contains(other));
+                assert!(said, "{path} is no {kind}: {text}");
+            }
+        }
+        for path in ["/.other", "/.closed"] {
+            assert!(!text.contains(path), "{path}: {text}");
+        }
+    };
+    let before = fx.home_state();
+    kinds(&fx.ab(&["setup", "--check"]).go().exits(0).stdout);
+    assert_eq!(fx.home_state(), before);
     // The diagnosis of the setup can fail here, so the exit code is free.
-    fx.ab(&["setup", "--yes"]).go().says(&["/.new", "/.log"]);
-    assert!(fx.path("~/.new").is_dir() && fx.path("~/.log").is_file());
+    kinds(&fx.ab(&["setup", "--yes"]).go().stdout);
+    for folder in folders {
+        assert!(fx.path(format!("~{folder}")).is_dir(), "{folder}");
+    }
+    for file in files {
+        assert!(fx.path(format!("~{file}")).is_file(), "{file}");
+    }
+}
+
+/// VERIFIES setup:setup-shows-its-changes-first
+#[test]
+fn look_before_the_setup_shows_the_first_token() {
+    let fx = fresh();
+    fx.config("[services.gitlab]\nrotate = true\n");
+    let before = fx.home_state();
+
+    let outcome = fx.ab(&["setup", "--check"]).go().exits(0);
+
+    for path in [UNIT, STATE] {
+        let full = fx.path(path).display().to_string();
+        let named = [path, &full]
+            .iter()
+            .any(|form| outcome.stdout.contains(form));
+        assert!(named, "no {path}: {outcome:#?}");
+    }
+    outcome.says(&[SERVICE, "agents-bunker setup token gitlab"]);
+    assert_eq!(fx.home_state(), before);
+    assert_eq!(fx.service_changes(), [""; 0]);
 }
 
 /// VERIFIES setup:setup-needs-no-root
@@ -559,7 +604,7 @@ fn removal_leaves_the_files_of_the_user() {
     let server = demo_server();
     let demo = demo(&fx, &server);
     fx.config(&format!(
-        "[jail]\nwritable = [\"~/.new\", {{ path = \"~/.log\", kind = \"file\" }}]\n{}",
+        "[jail]\nwrite = [\"~/.new/\", \"~/.log\"]\n{}",
         demo.table
     ));
     let kept = fx.home_state();
@@ -645,7 +690,7 @@ fn gateway_starts_with_the_session() {
     let demo = demo(&fx, &server);
     let folder = fx.runtime.join("agents-bunker-test");
     let _ = fs::remove_dir_all(&folder);
-    let opens = format!("[jail]\nwritable = [\"{}\"]\n", folder.display());
+    let opens = format!("[jail]\nwrite = [\"{}/\"]\n", folder.display());
     fx.config(&format!("{opens}{}", demo.table));
     fx.setup();
     let process = || {
@@ -697,7 +742,7 @@ fn gateway_refuses_a_broken_start() {
     let fx = Fixture::on_this_host();
     let server = demo_server();
     let demo = demo(&fx, &server);
-    let broken = format!("{}[jail]\nhidden = [\"~/open\n", demo.table);
+    let broken = format!("{}[jail]\nshow = [\"!~/open\n", demo.table);
     let file = fx.config(&demo.table);
     fx.setup();
     until(LIMIT, "the gateway runs", || {

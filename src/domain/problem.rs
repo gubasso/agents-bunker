@@ -43,6 +43,8 @@ pub enum Fault {
         expected: String,
         value: Option<Quoted>,
     },
+    /// A line of a list is outside the grammar.
+    BadLine { line: Quoted, why: String },
     /// A value has another type, and nothing says which one.
     Refused,
     /// No file of the catalog has the name.
@@ -157,6 +159,8 @@ impl Problem {
                     .map_or_else(String::new, |value| format!(", and not {value}"));
                 format!("the value of `{key}` is wrong: it must be {expected}{value}")
             }
+            // SATISFIES write-set:bad-pattern-stops-the-start
+            Fault::BadLine { line, why } => format!("the line {line} of `{key}` is wrong: {why}"),
             Fault::Refused => "a value has a wrong type".to_owned(),
             Fault::NoEntry { entry } => {
                 format!("`{key}` names the catalog file `{entry}`, which does not exist")
@@ -212,6 +216,7 @@ impl Problem {
             Fault::NoFolder | Fault::NoProject | Fault::NoVariable => {
                 format!("correct the name of `{key}`")
             }
+            Fault::BadLine { .. } => "correct the line".to_owned(),
             Fault::Wrong { .. }
             | Fault::ExtendsItself
             | Fault::WrongKind { .. }
