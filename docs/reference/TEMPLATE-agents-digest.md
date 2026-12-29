@@ -19,8 +19,8 @@ Load this file, find the owning document below, then read that document and the 
 
 | Question the agent arrives with | Owning document                            |
 | ------------------------------- | ------------------------------------------ |
-| <question>                      | `_docs/specs/SPEC-<domain>.md`       |
-| <question>                      | `_docs/specs/SPEC-<other-domain>.md` |
+| <question>                      | `docs/specs/SPEC-<domain>.md`       |
+| <question>                      | `docs/specs/SPEC-<other-domain>.md` |
 
 ## Non-negotiables
 

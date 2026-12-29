@@ -61,7 +61,7 @@ A tool writes each of these files, so do not edit them:
 
 - `rk`: `SECURITY.md`, `.github/workflows/pr-title.yml`, `.github/workflows/release-plz.yml`, `.release-kit/manifest.json`, and the `rk-*` skills in `.claude/skills/` and `.agents/skills/`
 - `dist generate`: `.github/workflows/release.yml`, from `dist-workspace.toml`
-- `sdd`: `.spec-driven-docs/manifest.json`, `_docs/.markdownlint-cli2.jsonc`, the templates in `_docs/`, and the `sdd-*` skills
+- `sdd`: `.spec-driven-docs/manifest.json`, `docs/.markdownlint-cli2.jsonc`, the templates in `docs/`, and the `sdd-*` skills
 - `cargo` and `nix`: `Cargo.lock` and `flake.lock`
 
 `rk` and `sdd` also own the marked blocks in `AGENTS.md` and `.pre-commit-config.yaml`.

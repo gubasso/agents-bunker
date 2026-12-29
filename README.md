@@ -49,10 +49,9 @@ just check
 
 ## Documentation
 
-- [`docs/`](./docs/README.md): the user documentation.
+- [`docs/`](./docs/README.md): the user documentation, the specifications, the decision records, the guides, and the reference pages.
 - [Contributor guide](./CONTRIBUTING.md): the setup, the checks, and the workflow of a change.
 - [Security policy](./SECURITY.md): how to report a vulnerability.
-- [`_docs/`](./_docs/README.md): the specifications, the decision records, the guides, and the reference pages.
 
 ## License
 

@@ -5,7 +5,7 @@
     "^\\.release-kit/manifest\\.json$",
     "^\\.spec-driven-docs/manifest\\.json$",
     "^\\.github/workflows/(pr-title|release|release-plz)\\.yml$",
-    "^_docs/\\.markdownlint-cli2\\.jsonc$",
+    "^docs/\\.markdownlint-cli2\\.jsonc$",
     "^\\.(agents|claude)/skills/(rk-release|rk-setup|sdd-setup|sdd-write-docs)/"
   ]
 }

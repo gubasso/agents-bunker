@@ -17,7 +17,6 @@ exclude = [
   "/AGENTS.md",
   "/CLAUDE.md",
   "/CONTRIBUTING.md",
-  "/_docs",
   "/_typos.toml",
   "/clippy.toml",
   "/committed.toml",

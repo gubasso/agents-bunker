@@ -1,6 +1,15 @@
-# User documentation
+# Documentation
 
-This folder holds the documents for the users of `agents-bunker`.
+This folder holds the documents of `agents-bunker`, for its users and for its contributors.
+
+For users:
 
 - [`agents.md`](./agents.md): how to start a coding agent, how to write an agent file, and what a session sees of a login.
 - [`jail.md`](./jail.md): what a session sees, how to open and close paths, and which risks remain.
+
+For contributors, the documents that govern the project. `sdd docs` explains the method behind them.
+
+- `specs/`: one specification for each domain. Some specify the program, and the others govern the documents themselves.
+- `decisions/`: one record for each significant choice.
+- `guides/`: the steps of one task, in order.
+- `reference/`: exact values that a reader looks up.

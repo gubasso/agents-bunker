@@ -15,8 +15,8 @@ extend-exclude = [
   "/.github/workflows/release.yml",
   "/.release-kit/manifest.json",
   "/.spec-driven-docs/manifest.json",
-  "/_docs/**/TEMPLATE-*.md",
-  "/_docs/.markdownlint-cli2.jsonc",
+  "/docs/**/TEMPLATE-*.md",
+  "/docs/.markdownlint-cli2.jsonc",
   "Cargo.lock",
   "flake.lock",
 ]
