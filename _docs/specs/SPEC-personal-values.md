@@ -128,7 +128,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=personal_values::any_tool
 
 When a session starts, the jail MUST remove each variable that a file in the folder of the secret values names, whatever its value is.
 
-The files of all projects count, because an agent can change the `origin` that names the file of its project. A variable that the configuration sets stays. `agents-bunker run` reads the names on the host before the jail starts. If it cannot read a file, then the start stops with exit code 70.
+The files of all projects count, because an agent can change the `origin` that names the file of its project. So a variable that is secret in one project is removed in each project, unless the configuration sets it there. The user documentation says so. `agents-bunker run` reads the names on the host before the jail starts. If it cannot read a file, then the start stops with exit code 70.
 
 #### Scenario: A shell that already loaded the secret
 
