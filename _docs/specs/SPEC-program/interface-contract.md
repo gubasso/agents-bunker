@@ -47,19 +47,19 @@ The shared interface of every command. Each entry serves the rule of `SPEC-progr
 
 ## Error codes
 
-| Code                 | Stream | Exit code | Condition                                          | Rule                              |
-| -------------------- | ------ | --------- | -------------------------------------------------- | --------------------------------- |
-| `usage`              | stderr | `64`      | A flag or an argument is wrong                     | `program:json-errors-are-objects` |
-| `unknown-service`    | stderr | `64`      | No enabled service has the name                    | `program:json-errors-are-objects` |
-| `unknown-entry`      | stderr | `64`      | No catalog entry has the name                      | `program:json-errors-are-objects` |
-| `not-a-repository`   | stderr | `64`      | The folder is not in a git repository              | `program:json-errors-are-objects` |
-| `unsupported-system` | stderr | `69`      | The system is not Linux with systemd               | `program:linux-with-systemd-only` |
-| `gateway-down`       | stderr | `69`      | The gateway does not run                           | `program:json-errors-are-objects` |
-| `service-failed`     | stderr | `69`      | The service did not give the expected answer       | `program:json-errors-are-objects` |
-| `jail-failed`        | stderr | `70`      | The jail cannot start                              | `program:json-errors-are-objects` |
-| `refused-in-jail`    | stderr | `77`      | The command runs on the host only                  | `program:json-errors-are-objects` |
-| `needs-a-yes`        | stderr | `77`      | No terminal is attached and no flag answers        | `program:json-errors-are-objects` |
-| `token-exists`       | stderr | `77`      | The service already has a stored token             | `program:json-errors-are-objects` |
-| `invalid-config`     | stderr | `78`      | The configuration or a catalog file holds an error | `program:json-errors-are-objects` |
-| `old-config-format`  | stderr | `78`      | The configuration has an older format              | `program:json-errors-are-objects` |
-| `output-failed`      | stderr | `69`      | The program cannot write its output                | `program:exit-codes-are-fixed`    |
+| Code                 | Stream | Exit code | Condition                                                                                   | Rule                              |
+| -------------------- | ------ | --------- | ------------------------------------------------------------------------------------------- | --------------------------------- |
+| `usage`              | stderr | `64`      | A flag or an argument is wrong                                                              | `program:json-errors-are-objects` |
+| `unknown-service`    | stderr | `64`      | No enabled service has the name                                                             | `program:json-errors-are-objects` |
+| `unknown-entry`      | stderr | `64`      | No catalog entry has the name                                                               | `program:json-errors-are-objects` |
+| `not-a-repository`   | stderr | `64`      | The folder is not in a git repository                                                       | `program:json-errors-are-objects` |
+| `unsupported-system` | stderr | `69`      | The system is not Linux with systemd, or a program that it needs, such as `git`, is missing | `program:linux-with-systemd-only` |
+| `gateway-down`       | stderr | `69`      | The gateway does not run                                                                    | `program:json-errors-are-objects` |
+| `service-failed`     | stderr | `69`      | The service did not give the expected answer                                                | `program:json-errors-are-objects` |
+| `jail-failed`        | stderr | `70`      | The jail cannot start                                                                       | `program:json-errors-are-objects` |
+| `refused-in-jail`    | stderr | `77`      | The command runs on the host only                                                           | `program:json-errors-are-objects` |
+| `needs-a-yes`        | stderr | `77`      | No terminal is attached and no flag answers                                                 | `program:json-errors-are-objects` |
+| `token-exists`       | stderr | `77`      | The service already has a stored token                                                      | `program:json-errors-are-objects` |
+| `invalid-config`     | stderr | `78`      | The configuration or a catalog file holds an error                                          | `program:json-errors-are-objects` |
+| `old-config-format`  | stderr | `78`      | The configuration has an older format                                                       | `program:json-errors-are-objects` |
+| `output-failed`      | stderr | `69`      | The program cannot write its output                                                         | `program:exit-codes-are-fixed`    |
