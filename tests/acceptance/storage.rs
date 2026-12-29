@@ -6,9 +6,9 @@ use crate::support::Fixture;
 use crate::support::fixture::{RAN, RUNS};
 use crate::support::http::{Answer, Server, send};
 use crate::support::process::{LIMIT, until};
-use crate::support::storage::{B2, Storage, annex_remote, dav, files_under, storage_table};
-
-const RCLONE: &str = "~/.config/rclone/rclone.conf";
+use crate::support::storage::{
+    B2, RCLONE, Storage, annex_remote, dav, files_under, storage_check, storage_table,
+};
 
 /// VERIFIES storage:storage-is-a-local-webdav-address
 #[test]
@@ -36,6 +36,10 @@ fn storage_is_a_local_webdav_address() {
 
     assert_eq!(outcome.stdout, "folder/\nfolder/file\n");
     assert_eq!(storage.files(), 1);
+    let test = fx.ab(&["service", "test", "nextcloud", "--json"]);
+    let answer = test.go().exits(0).json();
+    let status = [&answer["expected"], &answer["got"]];
+    assert_eq!(status.map(serde_json::Value::as_u64), [Some(207); 2]);
     let wrong = ("authorization", "Basic YWRhOmFkYQ==");
     for headers in [&[][..], &[wrong]] {
         send("GET", storage.port, "/folder/file", headers, "").is(401);
@@ -74,6 +78,22 @@ fn any_remote_of_rclone() {
     );
 }
 
+/// VERIFIES services:project-names-compare-loosely
+#[test]
+fn storage_path_keeps_its_capitals() {
+    let fx = Fixture::new();
+    let storage = Storage::new(&fx, "vault");
+    fx.config(&storage.table);
+    let _gateway = fx.gateway(&[storage.port]);
+    dav("PUT", storage.port, "/Notes", "the first").is(201);
+    dav("GET", storage.port, "/notes", "").is(404);
+    dav("PUT", storage.port, "/notes", "the second").is(201);
+    for (path, text) in [("/Notes", "the first"), ("/notes", "the second")] {
+        let reply = dav("GET", storage.port, path, "").is(200);
+        assert_eq!(reply.text(), text, "{path}");
+    }
+}
+
 /// VERIFIES storage:storage-secrets-stay-on-the-host
 #[test]
 fn storage_secrets_stay_on_the_host() {
@@ -108,6 +128,90 @@ fn storage_secrets_stay_on_the_host() {
         storage.table
     ));
     assert_eq!(fx.can(&project, &search)[1..], [false, false, true, false]);
+}
+
+/// VERIFIES storage:remote-is-encrypted
+#[test]
+fn remote_with_a_part_missing_is_not_encrypted() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let storage = Storage::new(&fx, "vault");
+    let whole = fx.read(RCLONE);
+    let without_salt: String = whole
+        .lines()
+        .filter(|line| !line.starts_with("password2"))
+        .fold(String::new(), |text, line| text + line + "\n");
+    // The words of the message, each as a word of a person or as the setting.
+    let salt = ["salt", "password2"];
+    let folders = ["folder name", "directory_name_encryption"];
+    let names = ["file name", "filename_encryption"];
+    let content = ["content", "no_data_encryption"];
+    let says = |text: &str, words: [&str; 2]| words.iter().any(|word| text.contains(word));
+    for (file, parts) in [
+        (without_salt.clone(), vec![salt]),
+        (
+            format!("{without_salt}directory_name_encryption = false\n"),
+            vec![salt, folders],
+        ),
+        (
+            format!("{whole}directory_name_encryption = false\n"),
+            vec![folders],
+        ),
+        (format!("{whole}filename_encryption = off\n"), vec![names]),
+        (
+            format!("{whole}filename_encryption = obfuscate\n"),
+            vec![names],
+        ),
+        (format!("{whole}no_data_encryption = true\n"), vec![content]),
+    ] {
+        fx.write(RCLONE, &file);
+        fx.config(&storage.table);
+        let outcome = fx.ab(&["doctor", "storage"]).go().exits(78);
+        let text = format!("{}{}", outcome.stdout, outcome.stderr);
+        for part in &parts {
+            assert!(says(&text, *part), "no {part:?} in {text}");
+        }
+        outcome.says(&["services.vault.encrypted", "unreadable"]);
+        let outcome = fx.jail(&project, RUNS).go().exits(78).never_says(&[RAN]);
+        outcome.stderr_says(&["services.vault.encrypted"]);
+
+        fx.config(&format!("{}encrypted = false\n", storage.table));
+        fx.jail(&project, RUNS).go().exits(0).says(&[RAN]);
+        let text = storage_check(&fx, "storage-encrypted").to_string();
+        for part in parts.iter().filter(|part| **part != content) {
+            assert!(!says(&text, *part), "{part:?} is in {text}");
+        }
+    }
+
+    // The values that rclone takes by itself, written out.
+    let more = "filename_encryption = standard\ndirectory_name_encryption = true\nno_data_encryption = false\n";
+    fx.write(RCLONE, &format!("{whole}{more}"));
+    fx.config(&storage.table);
+    assert_eq!(
+        storage_check(&fx, "storage-encrypted")["status"],
+        "pass",
+        "the values that rclone takes by itself"
+    );
+
+    // A remote of another type does not count, also in front of the right one.
+    fx.write(
+        RCLONE,
+        &format!("{whole}\n[front]\ntype = alias\nremote = vault:\n"),
+    );
+    let (_, table) = storage_table(&fx, "front", "front:", "");
+    fx.config(&table);
+    fx.ab(&["doctor", "storage"])
+        .go()
+        .exits(78)
+        .says(&["services.front.encrypted"]);
+
+    // The program cannot read the configuration of rclone.
+    fx.config(&storage.table);
+    let file = fx.path(RCLONE);
+    fs::remove_file(&file).expect("the file goes");
+    let check = storage_check(&fx, "storage-encrypted");
+    assert_eq!(check["status"], "fail", "{check}");
+    assert!(check.to_string().contains("rclone.conf"), "{check}");
 }
 
 /// VERIFIES storage:remote-is-encrypted
@@ -237,9 +341,31 @@ fn delete_hides_where_the_storage_can() {
     assert_eq!(b2.versions("hidden"), [Some(b"the text".to_vec()), None]);
 
     fx.config(&format!("{table}permanent_delete = true\n"));
-    let _gateway = fx.gateway(&[port]);
-    store_and_delete("/gone");
+    {
+        let _gateway = fx.gateway(&[port]);
+        store_and_delete("/gone");
+    }
     assert_eq!(b2.versions("gone"), []);
+
+    // The user told rclone to delete for good, which only one key allows.
+    let file = fx.read(RCLONE);
+    for (hard, permanent, status) in [
+        ("", "", "pass"),
+        ("hard_delete = false\n", "", "pass"),
+        ("hard_delete = true\n", "", "fail"),
+        ("hard_delete = true\n", "permanent_delete = false\n", "fail"),
+        ("hard_delete = true\n", "permanent_delete = true\n", "pass"),
+    ] {
+        fx.write(RCLONE, &format!("{file}{hard}"));
+        fx.config(&format!("{table}{permanent}"));
+        let check = storage_check(&fx, "storage-delete-hides");
+        assert_eq!(check["status"], status, "{hard}{permanent}: {check}");
+        if status == "fail" {
+            let text = check.to_string();
+            assert!(text.contains("hard_delete"), "{text}");
+            assert!(text.contains("permanent_delete"), "{text}");
+        }
+    }
 }
 
 /// VERIFIES storage:permissions-cover-a-whole-remote
@@ -298,6 +424,9 @@ fn write_is_stored_before_the_answer() {
     dav("PUT", good, "/file", body.clone()).is(201);
     // No wait: the whole file is there when the answer is.
     assert!(fx.read(cloud.join("file")) == body, "the file is not whole");
+    // The way back leaves no copy either.
+    let back = dav("GET", good, "/file", "").is(200).text();
+    assert!(back == body, "another text comes back");
 
     let status = dav("PUT", bad, "/file", body).status;
 

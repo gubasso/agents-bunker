@@ -1,7 +1,7 @@
 //! The tests of `SPEC-tokens.md`.
 
 use std::collections::BTreeSet;
-use std::fs;
+use std::fs::{self, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
@@ -15,10 +15,12 @@ use serde_json::Value;
 use crate::support::Fixture;
 use crate::support::fixture::{Outcome, RAN, RUNS};
 use crate::support::forge::{Forge, carries};
-use crate::support::http::{Answer, Server, get};
+use crate::support::http::{Answer, Seen, Server, get};
 use crate::support::issuer::{APP, Issuer, moment_after};
 use crate::support::process::{LIMIT, descendants, process_file, throughout, until};
 use crate::support::service::{DEMO, demo_server, service, token_file};
+use crate::support::ssh::make_key;
+use crate::support::storage::{RCLONE, Storage};
 use crate::support::terminal::Terminal;
 
 /// The folder of the stored tokens.
@@ -448,6 +450,23 @@ fn service_with_no_token_says_so() {
 
     assert_eq!(gitlab.web.lines(), [""; 0]);
     assert_eq!(server.lines(), [""; 0]);
+
+    // The diagnosis warns about the missing first token, and nothing fails.
+    fx.config(&rotate_table("gitlab", gitlab.port));
+    let checks = checks(&fx);
+    let status = |id: &str| {
+        let check = checks.iter().find(|check| check["id"] == id);
+        check.map(|check| (check["status"].clone(), check.to_string()))
+    };
+    let (first, text) = status("first-token").expect("the check runs");
+    assert_eq!(first, "warn", "{text}");
+    assert!(text.contains("agents-bunker setup token gitlab"), "{text}");
+    let present = status("token-present");
+    assert!(
+        present.is_none_or(|(status, _)| status == "pass"),
+        "{checks:?}"
+    );
+    fx.ab(&["doctor", "tokens"]).go().exits(0);
 }
 
 /// VERIFIES tokens:plain-token-is-used-as-it-is
@@ -498,13 +517,17 @@ fn first_token_is_set_once() {
     for token in &tokens {
         issuer.accept(token);
     }
-    // The first request of the gateway carries the stored token.
-    let stored = |token: &str| {
+    // The setup gives the token of the user for the next one, and the gateway uses
+    // only that one.
+    let rotated = |token: &str| {
+        let gave = |seen: &Seen| seen.path == "/rotate" && carries(seen, token);
+        assert!(issuer.server.seen().iter().any(gave), "no rotation ran");
         issuer.server.forget();
         let _gateway = fx.gateway(&[port]);
         get(port, "/api/a").is(200);
-        let seen = issuer.server.seen();
-        assert!(carries(&seen[0], token), "another token is in use");
+        for seen in issuer.server.seen() {
+            assert!(!carries(&seen, token), "the first token is still in use");
+        }
     };
 
     set_token(&fx, &[], &tokens[0]).exits(0);
@@ -513,9 +536,9 @@ fn first_token_is_set_once() {
         .exits(77)
         .stderr_says(&["--replace"]);
     assert_eq!(fx.read(format!("{STORE}/demo")), file);
-    stored(&tokens[0]);
+    rotated(&tokens[0]);
     set_token(&fx, &["--replace"], &tokens[1]).exits(0);
-    stored(&tokens[1]);
+    rotated(&tokens[1]);
 
     // The end of the test searches the output of the terminal for the token.
     let mut terminal = Terminal::start(&fx, &["setup", "token", "demo", "--replace"]);
@@ -523,7 +546,15 @@ fn first_token_is_set_once() {
     terminal.type_line(&tokens[2]);
     let (code, text) = terminal.end();
     assert_eq!(code, 0, "{text}");
-    stored(&tokens[2]);
+    rotated(&tokens[2]);
+
+    // The service refuses this one.
+    let fx = Fixture::new();
+    let issuer = Issuer::start(&fx, Duration::from_mins(10));
+    let port = renewed(&fx, &issuer, "demo", "rotate", "7d");
+    fx.config(&rotate_table("demo", port));
+    let outcome = set_token(&fx, &[], &fx.secret("refused")).exits(69);
+    outcome.stderr_says(&["demo", "refused", "token"]);
 }
 
 /// VERIFIES tokens:token-writes-are-atomic
@@ -534,6 +565,9 @@ fn token_writes_are_atomic() {
     let port = renewed(&fx, &issuer, "demo", "rotate", "7d");
     fx.config(&rotate_table("demo", port));
     let tokens = [1, 2, 3].map(|_| fx.secret("first"));
+    for token in &tokens {
+        issuer.accept(token);
+    }
     let file = fx.path(format!("{STORE}/demo"));
     let store = |script: &str, token: &str| {
         fx.start(&["sh", "-c", script])
@@ -565,10 +599,11 @@ fn token_writes_are_atomic() {
         "the write did not fail: {outcome:#?}"
     );
     assert_eq!(fs::read(&file).expect("the file"), kept);
-    issuer.accept(&tokens[1]);
+    issuer.server.forget();
     let _gateway = fx.gateway(&[port]);
     get(port, "/api/a").is(200);
-    assert!(carries(&issuer.server.seen()[0], &tokens[1]));
+    let lost = |seen: &Seen| carries(seen, &tokens[2]);
+    assert!(!issuer.server.seen().iter().any(lost));
 }
 
 /// VERIFIES tokens:credential-is-in-no-process-list
@@ -612,13 +647,16 @@ fn credential_is_in_no_process_list() {
     let first = fx.secret("first");
     issuer.accept(&first);
     set_token(&fx, &[], &first).exits(0);
+    let before = issuer.requests();
     {
         let _gateway = fx.gateway(&[app, demo, plain]);
         wait_for_new_token(&issuer, app, &first);
         wait_for_new_token(&issuer, demo, &first);
         get(plain, "/api/a").is(200);
+        until(LIMIT, "both renewals ran", || {
+            (issuer.requests() == before + 2).then_some(())
+        });
     }
-    assert_eq!(issuer.requests(), 2);
     stop.store(true, Ordering::Relaxed);
     let lists = watch.join().expect("the lists");
 
@@ -626,6 +664,83 @@ fn credential_is_in_no_process_list() {
     assert!(lists.contains("gateway\n"), "no list shows the gateway");
     let lists = fx.write("lists", &lists);
     fx.start(&["cat", lists.to_str().unwrap()]).go().exits(0);
+}
+
+/// VERIFIES tokens:token-state-is-visible
+#[test]
+fn secret_file_of_others_is_named() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let server = demo_server();
+    let port = service(&fx, "demo", &server.url, "", DEMO).port;
+    let storage = Storage::new(&fx, "vault");
+    let target = fx.write("store/demo", &fx.secret("demo"));
+    let link = fx.link(&target, "store/link");
+    let key = make_key(&fx, "store/key", "");
+    let rclone = fx.path(RCLONE);
+    let table = |file: &Path| {
+        format!(
+            "[services.demo]\nport = {port}\ntoken = {{ file = \"{}\" }}\n\
+             [services.work]\ntemplate = \"git\"\nurl = \"ssh://git@git.example\"\nkey = \"{}\"\n{}",
+            file.display(),
+            key.display(),
+            storage.table
+        )
+    };
+    let private = |path: &Path, bits: u32| {
+        fs::set_permissions(path, Permissions::from_mode(bits)).expect("a mode");
+    };
+    let status = |id: &str| {
+        let checks = checks(&fx);
+        let check = checks.iter().find(|check| check["id"] == id);
+        let check = check.unwrap_or_else(|| panic!("no {id}: {checks:?}"));
+        (check["status"].clone(), check.to_string())
+    };
+    fx.config(&table(&link));
+    // The name of a file and the names under which the output can show it.
+    let files = [
+        (&target, vec!["store/demo", "store/link"]),
+        (&key, vec!["store/key"]),
+        (&rclone, vec!["rclone.conf"]),
+    ];
+    for (file, _) in &files {
+        private(file, 0o600);
+    }
+    assert_eq!(status("secret-files-private").0, "pass");
+    for (file, names) in &files {
+        for bits in [0o640, 0o604] {
+            private(file, bits);
+            let (state, text) = status("secret-files-private");
+            assert_eq!(state, "fail", "{text}");
+            assert!(text.contains("chmod go="), "{text}");
+            for (_, others) in &files {
+                let named = others.iter().any(|name| text.contains(name));
+                assert_eq!(named, others == names, "{others:?} in {text}");
+            }
+            fx.ab(&["doctor", "tokens"])
+                .go()
+                .exits(78)
+                .says(&["chmod go="]);
+            // A session starts all the same.
+            fx.jail(&project, RUNS).go().exits(0).says(&[RAN]);
+        }
+        private(file, 0o600);
+    }
+
+    // A file that is missing or that the program cannot read.
+    assert_eq!(status("token-present").0, "pass");
+    fx.config(&table(&fx.path("store/none")));
+    let (state, text) = status("token-present");
+    assert_eq!(state, "fail", "{text}");
+    assert!(text.contains("store/none"), "{text}");
+    fx.config(&table(&link));
+    for (file, names) in &files[..2] {
+        private(file, 0o000);
+        let (state, text) = status("token-present");
+        assert_eq!(state, "fail", "{text}");
+        assert!(names.iter().any(|name| text.contains(name)), "{text}");
+        private(file, 0o600);
+    }
 }
 
 /// VERIFIES tokens:token-state-is-visible
@@ -722,6 +837,7 @@ fn short_lived_token_is_renewed() {
     let first = fx.secret("first");
     issuer.accept(&first);
     set_token(&fx, &[], &first).exits(0);
+    let before = issuer.requests();
 
     {
         let _gateway = fx.gateway(&[app, demo]);
@@ -732,13 +848,13 @@ fn short_lived_token_is_renewed() {
                 .all(|&port| get(port, "/api/a").status == 200)
         });
         // One renewal at the start, and one after a minute.
-        assert_eq!(issuer.requests(), 4);
+        assert_eq!(issuer.requests(), before + 4);
     }
 
     // The next start renews both, and no request waits for a minute.
     let _gateway = fx.gateway(&[app, demo]);
     until(LIMIT, "each token is new", || {
-        (issuer.requests() == 6).then_some(())
+        (issuer.requests() == before + 6).then_some(())
     });
     get(app, "/api/a").is(200);
     get(demo, "/api/a").is(200);
@@ -757,6 +873,7 @@ fn failed_renewal_keeps_the_token() {
     set_token(&fx, &[], &first).exits(0);
     let stored = || fx.read(format!("{STORE}/demo"));
     let before = stored();
+    let renewals = issuer.requests() + 1;
     let expiry = moment_after(lifetime);
     {
         let _gateway = fx.gateway(&[port]);
@@ -765,13 +882,13 @@ fn failed_renewal_keeps_the_token() {
             (stored() != before).then_some(())
         });
     }
-    assert_eq!(issuer.requests(), 1);
+    assert_eq!(issuer.requests(), renewals);
 
     // The renewal at the next start fails.
     issuer.broken(true);
     let _gateway = fx.gateway(&[port]);
     until(LIMIT, "a renewal fails", || {
-        (issuer.requests() > 1).then_some(())
+        (issuer.requests() > renewals).then_some(())
     });
     get(port, "/api/a").is(200);
     until(LIMIT, "the diagnosis warns", || {

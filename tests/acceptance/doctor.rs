@@ -7,6 +7,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+use crate::config::{server_in, server_table};
 use crate::support::agent::{Agent, BIN};
 use crate::support::fixture::{Fixture, Outcome, host_with_other_etc, names_the_start};
 use crate::support::forge::shipped_file;
@@ -15,7 +16,7 @@ use crate::support::storage::Storage;
 use crate::support::x_server::beside_x_server;
 
 /// Each check with its category and its kind.
-const CHECKS: [(&str, &str, &str); 30] = [
+const CHECKS: [(&str, &str, &str); 34] = [
     ("system-supported", "host", "hard"),
     ("setup-complete", "host", "hard"),
     ("protocols-file", "host", "soft"),
@@ -37,10 +38,14 @@ const CHECKS: [(&str, &str, &str); 30] = [
     ("client-settings", "network", "hard"),
     ("permissions-match", "network", "hard"),
     ("token-present", "tokens", "hard"),
+    ("first-token", "tokens", "soft"),
     ("token-files-private", "tokens", "hard"),
+    ("secret-files-private", "tokens", "hard"),
     ("token-renewal", "tokens", "hard"),
     ("token-expiry", "tokens", "soft"),
     ("storage-encrypted", "storage", "hard"),
+    ("storage-delete-hides", "storage", "hard"),
+    ("storage-key-backup", "storage", "note"),
     ("storage-answers", "storage", "hard"),
     ("secret-names", "secrets", "soft"),
     ("login-visible", "agents", "note"),
@@ -402,6 +407,69 @@ fn host_can_start_the_jail() {
         .go()
         .exits(78);
     is(&report(&outcome), "jail-starts", "fail", &[]);
+
+    // The same with the setting that holds the limit, in a user namespace of the
+    // test. The program itself runs with no special right.
+    let limit = "import ctypes, os, sys
+with open('/proc/sys/user/max_user_namespaces', 'w') as setting: setting.write('0')
+ctypes.CDLL(None).prctl(47, 4, 0, 0, 0)
+os.execvp(sys.argv[1], sys.argv[1:])";
+    let outer = [
+        "bwrap",
+        "--unshare-user",
+        "--cap-add",
+        "ALL",
+        "--dev-bind",
+        "/",
+        "/",
+        "--",
+        "python3",
+        "-c",
+        limit,
+    ];
+    let refused = |outer: &[&str]| {
+        let outer = outer.iter().map(|&word| word.to_owned()).collect();
+        let start = fx.ab(&["doctor", "jail", "--json"]).under(outer);
+        report(&start.go().exits(78))
+    };
+    let report = refused(&outer);
+    is(&report, "jail-starts", "fail", &["max_user_namespaces"]);
+    let check = find(&report, "jail-starts");
+    let numbers: Vec<u64> = format!("{} {}", check["message"], check["remediation"])
+        .split(|letter: char| !letter.is_alphanumeric())
+        .filter_map(|word| word.parse().ok())
+        .collect();
+    assert!(numbers.contains(&0), "no value: {check}");
+    assert!(numbers.iter().any(|&number| number > 0), "{check}");
+
+    // A kernel before Linux 6.2 has no setting against the injection.
+    let outer = [
+        "bwrap",
+        "--dev-bind",
+        "/",
+        "/",
+        "--tmpfs",
+        "/proc/sys/dev/tty",
+        "--",
+    ];
+    let report = refused(&outer);
+    is(&report, "terminal-injection", "fail", &[]);
+    let next = find(&report, "terminal-injection")["remediation"].to_string();
+    assert!(next.to_lowercase().contains("kernel"), "{next}");
+
+    // The start of the jail fails for another reason.
+    fx.script(
+        "bin/bwrap",
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'bubblewrap 99.0.0'; exit; fi\n\
+         echo 'bwrap: the first made-up line' >&2\necho 'the second line' >&2\nexit 1\n",
+    );
+    let report = refused(&[]);
+    is(
+        &report,
+        "jail-starts",
+        "fail",
+        &["bwrap: the first made-up line"],
+    );
 }
 
 /// VERIFIES doctor:write-patterns-are-counted
@@ -435,6 +503,37 @@ fn write_patterns_are_counted() {
     assert!(counts(&text, "~/Projects/**/*.ws", "3"), "{text}");
     assert!(counts(&text, "~/Projects/old.ws", "0"), "{text}");
     is(&report, "write-patterns", "warn", &["~/Projects/old.ws"]);
+
+    // The number leaves out what a later pattern removes. A pattern counts only
+    // what the ones before it hold.
+    let all = "~/Projects/**/*.ws";
+    for (patterns, numbers, status) in [
+        (
+            vec![all, "!~/Projects/group"],
+            [("~/Projects/**/*.ws", "2"), ("!~/Projects/group", "1")],
+            "pass",
+        ),
+        (
+            vec![all, "!~/Projects/plain"],
+            [("~/Projects/**/*.ws", "3"), ("!~/Projects/plain", "0")],
+            "warn",
+        ),
+        (
+            vec!["!~/Projects/a.ws", all],
+            [("!~/Projects/a.ws", "0"), ("~/Projects/**/*.ws", "3")],
+            "warn",
+        ),
+    ] {
+        let (text, report) = run(&format!("\"{}\"", patterns.join("\", \"")));
+        for (pattern, number) in numbers {
+            assert!(counts(&text, pattern, number), "{pattern}: {text}");
+        }
+        is(&report, "write-patterns", status, &[]);
+        if status == "warn" {
+            let empty = numbers.iter().find(|(_, number)| *number == "0");
+            is(&report, "write-patterns", "warn", &[empty.unwrap().0]);
+        }
+    }
 }
 
 /// VERIFIES doctor:jail-shows-no-secret
@@ -453,7 +552,23 @@ fn jail_shows_no_secret() {
             .collect()
     };
     let (credentials, sockets) = (paths("paths"), paths("sockets"));
-    for name in ["/.ssh", "/.gnupg", "/gh/", "/.codex"] {
+    for name in [
+        "/.ssh",
+        "/.gnupg",
+        "/gh/",
+        "/.codex",
+        "/.aws",
+        "/.docker/",
+        "/.cargo/credentials",
+        "/uv/credentials",
+        "/rclone/",
+        "/sops",
+        "/.netrc",
+        "/.git-credentials",
+        "/git/credentials",
+        "/agents-bunker/tokens",
+        "/syncthing",
+    ] {
         assert!(
             credentials
                 .iter()
@@ -484,6 +599,20 @@ fn jail_shows_no_secret() {
         "no-credentials",
         "fail",
         &[login.trim_start_matches('~')],
+    );
+
+    // The login of a cloud tool, and a folder that only the user names.
+    fx.write("~/.aws/credentials", "a login\n");
+    fx.write("~/.config/foo-secrets/key", "a key\n");
+    fx.config(
+        "[jail]\nread_only = [\"~/.aws\", \"~/.config/foo-secrets\"]\n\
+         [doctor]\ncredential_paths = [\"~/.config/foo-secrets\"]\n",
+    );
+    is(
+        &jail(),
+        "no-credentials",
+        "fail",
+        &["/.aws", "/.config/foo-secrets"],
     );
 
     // The user adds a path and a socket.
@@ -525,6 +654,50 @@ fn jail_shows_no_secret() {
     fx.setup();
     assert_eq!(fx.can(&project, &["grep -q shown ~/.client"]), [true]);
     is(&jail(), "no-credentials", "pass", &[]);
+}
+
+/// VERIFIES jail:unlisted-path-is-absent
+#[test]
+fn layout_that_does_not_hold_is_named() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    for name in ["open", "closed"] {
+        fx.mkdir(format!("~/{name}"));
+    }
+    let lists = |projects: &str, writable: &str, read_only: &str| {
+        format!(
+            "[jail]\nprojects = [{projects}]\nwritable = [\"{writable}\"]\nread_only = [\"{read_only}\"]\n"
+        )
+    };
+    let own = "\"~/Projects\"";
+    fx.config(&lists(own, "~/open", "~/closed"));
+    // The jail stays the same, and the diagnosis reads another configuration.
+    let file = project.join("other.toml");
+    let run = |config: &str, before: &str| {
+        fx.write(&file, &format!("version = 1\n{config}"));
+        let script = format!(
+            "{before} AGENTS_BUNKER_CONFIG_FILE={} \"$AB\" doctor jail --json",
+            file.display()
+        );
+        report(&fx.jail(&project, &script).own_network().go())
+    };
+
+    let same = lists(own, "~/open", "~/closed");
+    is(&run(&same, ""), "layout-holds", "pass", &[]);
+    for (config, before, name) in [
+        (lists(own, "~/closed", "~/open"), "", "/closed"),
+        (lists(own, "~/closed", "~/open"), "", "/open"),
+        (lists(own, "~/open/none", "~/closed"), "", "/open/none"),
+        (
+            lists("\"~/Projects\", \"~/other\"", "~/open", "~/closed"),
+            "",
+            "/other",
+        ),
+        (same, "SSH_AUTH_SOCK=/none", "SSH_AUTH_SOCK"),
+    ] {
+        is(&run(&config, before), "layout-holds", "fail", &[name]);
+    }
+    assert!(!fx.exists("~/open/none"), "the diagnosis wrote a folder");
 }
 
 /// VERIFIES doctor:desktop-refuses-the-jail
@@ -655,6 +828,18 @@ fn config_shows_the_context() {
         outcome.says(texts);
         is(&doctor(&fx, &["config"]), "project-tables", status, texts);
     }
+
+    // Two tables that name the same folder have no effect either.
+    let names = ["~/work/foo", "~/data/projects/foo"];
+    let tables = names.map(|name| server_table(name, "of-foo"));
+    fx.config(&format!(
+        "[jail]\nprojects = [\"~/data/projects\", \"~/work\"]\n{}",
+        tables.concat()
+    ));
+    let texts = [names[0], names[1], "join"];
+    fx.ab(&["doctor", "config"]).go().exits(0).says(&texts);
+    is(&doctor(&fx, &["config"]), "project-tables", "warn", &texts);
+    assert_eq!(server_in(&fx, &real.join("foo")), "unset");
 }
 
 /// VERIFIES doctor:config-check-survives-a-broken-file

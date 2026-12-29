@@ -111,6 +111,11 @@ fn run_returns_the_status_of_the_command() {
             .code
     };
 
+    // The command starts in the folder of its caller.
+    let folder = fx.mkdir(project.join("a/deep one"));
+    let outcome = fx.ab(&["run", "--", "pwd", "-P"]).dir(&folder).go();
+    assert_eq!(outcome.exits(0).stdout, format!("{}\n", folder.display()));
+
     assert_eq!(status(&["sh", "-c", "exit 3"]), 3);
     assert_eq!(status(&["sh", "-c", "exit 0"]), 0);
     // The status and the words of a failed start of the jail can also come from
@@ -246,6 +251,14 @@ fn start_with_a_missing_folder_runs_nothing() {
         missing.to_str(),
         file.to_str(),
     ];
+    let folders = [
+        ("XDG_CONFIG_HOME", "~/.config"),
+        ("XDG_DATA_HOME", "~/.local/share"),
+        ("XDG_STATE_HOME", "~/.local/state"),
+        ("XDG_CACHE_HOME", "~/.cache"),
+    ]
+    .map(|(name, folder)| (name, fx.mkdir(folder)));
+    let before = fx.home_state();
     for home in homes {
         for case in ["alone", "folders", "file"] {
             let mut start = start().without("HOME");
@@ -254,21 +267,17 @@ fn start_with_a_missing_folder_runs_nothing() {
             }
             match case {
                 "folders" => {
-                    for (name, folder) in [
-                        ("XDG_CONFIG_HOME", "~/.config"),
-                        ("XDG_DATA_HOME", "~/.local/share"),
-                        ("XDG_STATE_HOME", "~/.local/state"),
-                        ("XDG_CACHE_HOME", "~/.cache"),
-                    ] {
-                        start = start.env(name, fx.mkdir(folder));
+                    for (name, folder) in &folders {
+                        start = start.env(name, folder);
                     }
                 }
                 "file" => start = start.env("AGENTS_BUNKER_CONFIG_FILE", &named),
                 _ => start = start.without("XDG_RUNTIME_DIR"),
             }
-            stops(start, "HOME");
+            stops(start.shielded(), "HOME");
         }
     }
+    assert_eq!(fx.home_state(), before);
 
     for (config, name) in [
         ("projects = [\"~/Projects\", \"~/none\"]\n", "/none"),
@@ -461,6 +470,18 @@ fn new_privileges(status: &str) -> &str {
         .lines()
         .find_map(|line| line.strip_prefix("NoNewPrivs:"));
     line.expect("the kernel states the value").trim()
+}
+
+/// VERIFIES jail:layout-has-safe-defaults
+#[test]
+fn private_folders_are_closed_for_other_users() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.write("~/.demo/history/old", "old\n");
+    fx.config("[jail]\nmasked = [{ path = \"~/.demo\", keep = [\"history\"] }]\n");
+    let modes = "stat -c %a /tmp /run \"$XDG_RUNTIME_DIR\" ~ ~/.demo";
+    let modes = fx.jail(&project, modes).go().exits(0).stdout;
+    assert_eq!(modes, "700\n".repeat(5));
 }
 
 /// VERIFIES jail:layout-has-safe-defaults
@@ -854,7 +875,8 @@ fn home_paths(fx: &Fixture) -> Vec<PathBuf> {
 #[test]
 fn missing_place_that_a_session_can_write_stops_the_start() {
     let start = |fx: &Fixture, folder: &Path| fx.jail(folder, RUNS).go();
-    // Stops with the name of the place, and creates nothing.
+    // Stops with the name of the place, and creates neither this place nor a git
+    // path. An empty hidden folder of an agent can be new.
     let stops = |fx: &Fixture, folder: &Path, says: &[&str]| {
         let before = home_paths(fx);
         let outcome = start(fx, folder).exits(78).never_says(&[RAN]);
@@ -869,7 +891,15 @@ fn missing_place_that_a_session_can_write_stops_the_start() {
                     .never_says(&[&empty, &named]);
             }
         }
-        assert_eq!(home_paths(fx), before, "{says:?}: a new path");
+        let mut new = home_paths(fx);
+        new.retain(|path| !before.contains(path));
+        let wrong = new.iter().find(|path| {
+            path.ends_with(".config/agents-bunker")
+                || [".gitconfig", "git", "missing"]
+                    .iter()
+                    .any(|name| path.iter().any(|part| part == *name))
+        });
+        assert_eq!(wrong, None, "{says:?}: a new path");
     };
     // A user with no git settings. The first start makes the folders of the
     // program itself.
@@ -1105,6 +1135,54 @@ fn variables_can_name_folders() {
             .exits(78)
             .stderr_says(&["TOOL_DIR"])
             .never_says(&[RAN]);
+    }
+}
+
+/// VERIFIES jail:variables-can-name-folders
+/// VERIFIES config:plain-files-on-standard-paths
+#[test]
+fn standard_folders_have_defaults() {
+    let folders = [
+        ("XDG_CONFIG_HOME", "~/.config"),
+        ("XDG_DATA_HOME", "~/.local/share"),
+        ("XDG_STATE_HOME", "~/.local/state"),
+        ("XDG_CACHE_HOME", "~/.cache"),
+    ];
+    for (name, folder) in folders {
+        let fx = Fixture::new();
+        let project = fx.repository("~/Projects/foo");
+        let config = format!("[jail]\nread_only = [\"${name}/one\"]\n");
+        fx.config(&config);
+        let other = fx.mkdir("other");
+        fx.write(
+            other.join("agents-bunker/config.toml"),
+            &format!("version = 1\n{config}"),
+        );
+        fx.write(format!("{folder}/one/note"), "of the default\n");
+        fx.write(other.join("one/note"), "of the caller\n");
+        // A relative value could name this folder.
+        fx.write(
+            project.join("near/agents-bunker/config.toml"),
+            "version = 1\n",
+        );
+        let script = format!(
+            "cat {folder}/one/note {}/one/note 2>/dev/null; true",
+            other.display()
+        );
+        let start = || fx.jail(&project, &script);
+
+        for (case, start) in [
+            ("unset", start().without(name)),
+            ("empty", start().env(name, "")),
+        ] {
+            let shown = start.go().exits(0).stdout;
+            assert_eq!(shown, "of the default\n", "{name}: {case}");
+        }
+        let shown = start().env(name, &other).go().exits(0).stdout;
+        assert_eq!(shown, "of the caller\n", "{name}");
+        let start = fx.jail(&project, RUNS).env(name, "near");
+        let outcome = start.go().exits(78).never_says(&[RAN]);
+        outcome.stderr_says(&[name]);
     }
 }
 

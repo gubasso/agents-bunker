@@ -185,6 +185,8 @@ pub struct Start<'a> {
     folder: PathBuf,
     env: BTreeMap<String, String>,
     input: Option<String>,
+    /// The command cannot reach the user who runs the tests.
+    shielded: bool,
 }
 
 impl Start<'_> {
@@ -223,8 +225,48 @@ impl Start<'_> {
         self.under(outer.map(str::to_owned).to_vec())
     }
 
+    /// Keeps the command away from the user who runs the tests, for a case with
+    /// a wrong `HOME`. The host is read-only outside the folder of the test, `/run`
+    /// is empty, the network is its own, and the user database names the home
+    /// folder of the test.
+    #[track_caller]
+    pub fn shielded(mut self) -> Self {
+        let root = self.fixture.root.display().to_string();
+        let owner = self.fixture.root.metadata().expect("the folder");
+        let line = format!(
+            "ada:x:{}:{}::{}:/bin/sh\n",
+            owner.uid(),
+            owner.gid(),
+            self.fixture.home.display()
+        );
+        let users = self.fixture.write("users", &line).display().to_string();
+        let shield = format!(
+            "bwrap --unshare-net --ro-bind / / --dev /dev --dev-bind /proc /proc --tmpfs /run \
+             --ro-bind {users} /etc/passwd --bind {root} {root} --"
+        );
+        let shield: Vec<String> = shield.split_whitespace().map(str::to_owned).collect();
+        // The proof of the shield. With no `HOME`, bash asks the C library for the
+        // home folder, as a program does.
+        let probe = format!("{root}-probe");
+        let script = format!("echo ~; if echo > {probe}; then echo open; fi 2>/dev/null");
+        let mut proof = self.fixture.start(&["bash", "-c", &script]);
+        proof.shielded = true;
+        let proof = proof.without("HOME").under(shield.clone()).go();
+        let home = format!("{}\n", self.fixture.home.display());
+        assert_eq!(proof.stdout, home, "the shield is open: {proof:#?}");
+        self.shielded = true;
+        self.under(shield)
+    }
+
     /// The command, for a test that starts it itself.
+    #[track_caller]
     pub fn command(self) -> Command {
+        let home = self.env.get("HOME").map(Path::new);
+        let own = |home: &Path| home.starts_with(&self.fixture.root) && home.is_dir();
+        assert!(
+            self.shielded || home.is_some_and(|home| home == self.fixture.home || own(home)),
+            "a command with a wrong HOME needs the shield"
+        );
         let mut command = Command::new(&self.argv[0]);
         command
             .args(&self.argv[1..])
@@ -580,6 +622,7 @@ impl Fixture {
             folder: self.home.clone(),
             env: self.env.borrow().clone(),
             input: None,
+            shielded: false,
         }
     }
 

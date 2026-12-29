@@ -465,18 +465,47 @@ fn github_graphql(seen: &Seen, pull: &Value) -> Answer {
             }),
         );
     }
+    if query.contains("projectsV2(") {
+        // The organization has the one project board.
+        let board = json!({
+            "id": "PVT_1", "title": "Roadmap", "number": 1, "closed": false,
+            "resourcePath": "/orgs/acme/projects/1", "url": "https://github.com/orgs/acme/projects/1",
+        });
+        let owners = ["organization", "viewer", "repository"];
+        let owner = owners.iter().find(|name| query.contains(**name));
+        let owner = *owner.expect("an owner of the boards");
+        let nodes = if owner == "organization" {
+            vec![board]
+        } else {
+            Vec::new()
+        };
+        let boards = json!({ "nodes": nodes, "pageInfo": { "hasNextPage": false } });
+        let data = json!({ "data": { owner: { "projectsV2": boards } } });
+        return Answer::json(200, &data);
+    }
     if query.contains("projectItems") {
         let none = json!({ "totalCount": 0, "nodes": [], "pageInfo": { "hasNextPage": false } });
         let pull = json!({ "pullRequest": { "projectItems": none } });
         return Answer::json(200, &json!({ "data": { "repository": pull } }));
     }
+    // The name that belongs to an id. Only an id of a repository has it at the top.
+    let text = seen.text();
+    let name = if text.contains("_bar") {
+        "acme/bar"
+    } else {
+        "acme/foo"
+    };
+    let node = if text.contains("\"R_") {
+        json!({ "__typename": "Repository", "nameWithOwner": name })
+    } else {
+        json!({ "__typename": "Issue", "repository": { "nameWithOwner": name } })
+    };
     let mut data = json!({
         "viewer": { "login": "ada", "id": "U_ada" },
         "repository": repository,
         "repo_000": repository,
-        // The name that belongs to an id.
-        "node": { "__typename": "Repository", "nameWithOwner": "acme/foo",
-                  "repository": { "nameWithOwner": "acme/foo" } },
+        "node": node,
+        "addProjectV2ItemById": { "item": { "id": "PVTI_1" } },
         "createIssue": { "issue": { "id": "I_1", "url": "https://github.com/acme/foo/issues/1" } },
         "createPullRequest": { "pullRequest": pull },
         "addComment": { "commentEdge": { "node": { "url": "https://github.com/acme/foo/issues/1#1" } } },

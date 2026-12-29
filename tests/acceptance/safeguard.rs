@@ -206,6 +206,15 @@ fn failed_save_refuses_the_command() {
     ] {
         hook(&fx, &project, command).exits(0);
     }
+
+    // A relative value names no folder for the saves.
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.write(project.join("README.md"), "changed\n");
+    fx.set_env("XDG_STATE_HOME", "state");
+    let outcome = hook(&fx, &project, "git reset --hard").exits(2);
+    outcome.stderr_says(&["XDG_STATE_HOME"]);
+    hook(&fx, &project, "git status").exits(0);
 }
 
 /// VERIFIES safeguard:broken-hook-lets-git-go-on
@@ -339,6 +348,38 @@ fn force_push_has_one_safe_form() {
     // The clone knows no default branch.
     fx.git(&clone, &["remote", "set-head", "origin", "--delete"]);
     refuses("git push --force-with-lease origin main");
+}
+
+/// VERIFIES safeguard:work-is-saved-before-the-command
+#[test]
+fn links_and_changed_files_are_saved_as_they_are() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    // Git holds this file with other line ends than the worktree.
+    fx.write(project.join(".gitattributes"), "*.txt text eol=crlf\n");
+    let changed = fx.write(project.join("changed.txt"), "one\r\n");
+    let outside = fx.write("~/kept/outside", "of the user\n");
+    let tracked = fx.link("README.md", project.join("tracked"));
+    fx.git(&project, &["add", "--all"]);
+    fx.git(&project, &["commit", "--quiet", "-m", "more"]);
+    let text = "one\r\ntwo\nthree\r\n";
+    fx.write(&changed, text);
+    fs::remove_file(&tracked).expect("the old link");
+    fx.link(&outside, &tracked);
+    let new = fx.link("no/such/place", project.join("new"));
+
+    let id = save(&fx, &project, "git reset --hard && git clean -fd");
+    fx.git(&project, &["reset", "--quiet", "--hard"]);
+    fx.git(&project, &["clean", "--quiet", "-fd"]);
+    assert!(fs::symlink_metadata(&new).is_err(), "the new link is there");
+    fx.write(&outside, "a later text\n");
+    restore(&fx, &project, &id, &[]).exits(0);
+
+    assert_eq!(fx.read(&changed), text);
+    let target = |link: &Path| fs::read_link(link).expect("a link");
+    assert_eq!(target(&tracked), outside);
+    assert_eq!(target(&new), Path::new("no/such/place"));
+    assert_eq!(fx.read(&outside), "a later text\n");
 }
 
 /// VERIFIES safeguard:agent-file-holds-the-hook-entry

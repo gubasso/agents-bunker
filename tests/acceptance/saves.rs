@@ -1,7 +1,7 @@
 //! The tests of `SPEC-saves.md`.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use crate::support::Fixture;
@@ -109,9 +109,16 @@ fn saves_can_be_found_and_restored() {
     restore(&fx, &project, &newest, &["src/a.rs"]).exits(0);
     assert_eq!(fx.read(&file), "later\n");
 
-    // A file that is in no save stays.
+    // A file that is in no save stays, and one with the state of the save too.
     let kept = fx.write(project.join("kept.txt"), "kept\n");
+    restore(&fx, &project, &first, &["src/a.rs"]).exits(0);
+    let state = || {
+        let data = fs::metadata(&file).expect("the file");
+        (data.ino(), data.modified().expect("a time"))
+    };
+    let equal = state();
     restore(&fx, &project, &first, &[]).exits(0);
+    assert_eq!(state(), equal, "the restore wrote an equal file again");
     assert_eq!([fx.read(&readme), fx.read(&kept)], ["saved\n", "kept\n"]);
 
     // A restore replaces no branch, and writes through no link.
@@ -190,4 +197,40 @@ fn saves_are_open_and_tokens_are_closed() {
     let back = format!("\"$AB\" safeguard restore '{}'", id(&in_session[0]));
     fx.jail(&project, &back).go().exits(0);
     assert_eq!(fx.read(&file), "of the session\n");
+}
+
+/// VERIFIES saves:saves-are-open-and-tokens-are-closed
+#[test]
+fn state_folder_stays_closed_in_a_writable_home() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    assert!(fx.exists("~/.gitconfig") && fx.exists("~/.config/git"));
+    // With an opened home folder, this login of git stops the start.
+    fs::remove_file(fx.path("~/.config/git/credentials")).expect("no login of git");
+    fx.config("[jail]\nwritable = [\"~/\"]\n");
+    assert!(!fx.exists("~/.local/state"));
+    let mut session = fx.session(&project);
+
+    assert!(session.can("echo a > ~/new"));
+    assert!(!session.can("mv ~/.local ~/moved"));
+    fx.write(format!("{STATE}/tokens/demo"), &fx.secret("stored"));
+    fx.follow(&project, &mut session);
+    let search = "grep -rls 'plante[d]-' ~/.local ~/moved || true";
+    assert_eq!(session.run(search), (0, String::new()));
+}
+
+/// VERIFIES saves:saves-are-open-and-tokens-are-closed
+/// VERIFIES jail:failed-start-runs-nothing
+#[test]
+fn state_folder_behind_a_link_to_nothing_stops_the_start() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.mkdir("~/.local");
+    let gone = fx.path("disk/gone");
+    fx.link(&gone, "~/.local/state");
+    let outcome = fx.jail(&project, "echo mark-$((6 * 7))").go().exits(70);
+    outcome
+        .never_says(&["mark-42"])
+        .stderr_says(&["/.local/state"]);
+    assert!(!gone.exists(), "the target of the link");
 }

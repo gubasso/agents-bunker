@@ -903,14 +903,52 @@ fn project_of_a_folder_needs_both_sides() {
 
 /// The value of `TEST_SERVER` in a session that starts in the folder.
 #[track_caller]
-fn server_in(fx: &Fixture, folder: &Path) -> String {
+pub fn server_in(fx: &Fixture, folder: &Path) -> String {
     let session = fx.jail(folder, "echo \"${TEST_SERVER-unset}\"");
     session.go().exits(0).stdout.trim_end().to_owned()
 }
 
 /// A project table that sets `TEST_SERVER`.
-fn server_table(folder: &str, value: &str) -> String {
+pub fn server_table(folder: &str, value: &str) -> String {
     format!("[projects.\"{folder}\".env]\nTEST_SERVER = \"{value}\"\n")
+}
+
+/// VERIFIES config:context-comes-from-the-folder
+#[test]
+fn tables_for_one_project_have_no_effect() {
+    let fx = Fixture::new();
+    let real = fx.mkdir("~/data/all");
+    fx.link(&real, "~/work");
+    fx.link(fx.path("~/data"), "~/disk");
+    let foo = fx.repository("~/data/all/foo");
+    let bar = fx.repository("~/data/all/bar");
+    fx.link(&foo, "~/data/all/current");
+    let lists = "[jail]\nprojects = [\"~/data/all\", \"~/work\", \"~/disk/all\"]\n";
+    let of_foo = ["~/data/all/foo", "~/work/foo", "~/disk/all/foo"];
+    let with = |names: &[&str]| {
+        let tables: Vec<String> = names
+            .iter()
+            .map(|name| server_table(name, "of-foo"))
+            .collect();
+        fx.config(&format!(
+            "{lists}{}{}",
+            tables.concat(),
+            server_table("~/work/bar", "of-bar")
+        ));
+        // The one table of the neighbor counts in each case.
+        assert_eq!(server_in(&fx, &bar), "of-bar", "{names:?}");
+        server_in(&fx, &foo)
+    };
+    for name in of_foo {
+        assert_eq!(with(&[name]), "of-foo", "{name}");
+        // The link in its name keeps a table out of the comparison.
+        let other = "~/data/all/current";
+        assert_eq!(with(&[name, other]), "of-foo", "{name} and {other}");
+    }
+    for names in [&of_foo[..2], &of_foo[1..], &of_foo[..]] {
+        assert_eq!(with(names), "unset", "{names:?}");
+        fx.ab(&["config", "list"]).dir(&foo).go().exits(0);
+    }
 }
 
 /// VERIFIES config:context-comes-from-the-folder

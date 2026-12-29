@@ -1,12 +1,14 @@
 //! The tests of `SPEC-write-set.md`.
 
-use std::fs;
+use std::fs::{self, Permissions};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use crate::config::changed_link_gives_no_variables;
 use crate::support::Fixture;
 use crate::support::fixture::{RAN, RUNS};
 use crate::support::links::{LINKED_PROJECTS, LinkedProjects};
+use crate::support::process::Session;
 
 /// VERIFIES write-set:projects-are-read-only
 #[test]
@@ -23,6 +25,164 @@ fn projects_are_read_only() {
     ];
     assert_eq!(fx.can(&foo, &commands), [true, false, false, true]);
     assert_eq!(fx.read(bar.join("README.md")), "a project\n");
+}
+
+/// An agent file that opens `~/x` for writing, and one that opens nothing.
+fn agents_with_a_folder(fx: &Fixture) {
+    for (name, list) in [("open", "writable = [\"~/x\"]\n"), ("closed", "")] {
+        fx.catalog(
+            &format!("agents/{name}"),
+            &format!("description = \"An agent\"\ncommand = \"{name}\"\n{list}"),
+        );
+    }
+}
+
+/// A list of projects folders, with a pattern of the user or without one.
+fn projects(fx: &Fixture, more: &str, lines: &str) {
+    fx.config(&format!(
+        "[jail]\nprojects = [\"~/Projects\", \"{more}\"]\n{lines}"
+    ));
+}
+
+/// Requires that the start in `foo` stops with the name of the link and of its
+/// real place, and that no command runs.
+#[track_caller]
+fn link_stops_the_start(fx: &Fixture, foo: &Path, start: &[&str], names: [&str; 2]) {
+    let args = [&["run"], start, &["--", "sh", "-c", RUNS]].concat();
+    let outcome = fx.ab(&args).dir(foo).go().exits(78).never_says(&[RAN]);
+    let names = names.map(|name| fx.path(name).display().to_string());
+    let short = |name: &str| name.replace(fx.home.to_str().expect("a path of text"), "");
+    let [link, place] = names.each_ref().map(|name| short(name));
+    outcome.stderr_says(&[&link, &place, "jail.projects"]);
+}
+
+/// VERIFIES write-set:projects-are-read-only
+/// VERIFIES jail:read-only-inside-writable
+#[test]
+fn projects_folder_behind_a_changeable_link_stops_the_start() {
+    let fx = Fixture::new();
+    let foo = fx.repository("~/Projects/foo");
+    fx.write("~/private/deep/a.key", &fx.secret("private"));
+    agents_with_a_folder(&fx);
+    fx.link(fx.path("~/private"), "~/x/ext");
+    // This link stands where no session can change it, and leads to the other one.
+    fx.link(fx.path("~/x/ext"), "~/safe");
+    for path in ["~/x/ext", "~/x/ext/deep", "~/safe", "~/safe/deep"] {
+        projects(&fx, path, "");
+        let open = ["--profile", "open"];
+        link_stops_the_start(&fx, &foo, &open, ["~/x/ext", "~/private"]);
+        // No link on the way is in a place that this session can write.
+        let args = ["run", "--profile", "closed", "--", "sh", "-c", RUNS];
+        fx.ab(&args).dir(&foo).go().exits(0).says(&[RAN]);
+    }
+
+    // A place that the configuration opens, and the folder of the session.
+    fx.link(fx.path("~/private"), "~/y/ext");
+    projects(&fx, "~/y/ext", "writable = [\"~/y\"]\n");
+    link_stops_the_start(&fx, &foo, &[], ["~/y/ext", "~/private"]);
+    fx.link(fx.path("~/private"), foo.join("ext"));
+    projects(&fx, "~/Projects/foo/ext", "");
+    link_stops_the_start(&fx, &foo, &[], ["~/Projects/foo/ext", "~/private"]);
+}
+
+/// VERIFIES write-set:projects-are-read-only
+/// VERIFIES jail:read-only-inside-writable
+#[test]
+fn link_that_no_list_names_stops_nothing() {
+    let fx = Fixture::new();
+    let foo = fx.repository("~/Projects/foo");
+    let real = fx.mkdir("~/data/ext");
+    fx.write(real.join("file"), "a file\n");
+    agents_with_a_folder(&fx);
+    for link in ["~/Projects/ext", "~/Projects/foo/ext", "~/x/ext"] {
+        fx.link(&real, link);
+    }
+    projects(&fx, "~/data/ext", "");
+    let args = [
+        "run",
+        "--profile",
+        "open",
+        "--",
+        "cat",
+        "../../data/ext/file",
+    ];
+    let outcome = fx.ab(&args).dir(&foo).go().exits(0);
+    assert_eq!(outcome.stdout, "a file\n");
+}
+
+/// VERIFIES write-set:projects-are-read-only
+/// VERIFIES jail:read-only-inside-writable
+#[test]
+fn folder_above_a_projects_folder_stays_in_place() {
+    let fx = Fixture::new();
+    let foo = fx.repository("~/Projects/foo");
+    let file = fx.write("~/x/a/b/ext/bar/file", "a file\n");
+    agents_with_a_folder(&fx);
+    projects(&fx, "~/x/a/b/ext", "");
+    let args = ["run", "--profile", "open", "--", "sh"];
+    let mut session = Session::start(fx.ab(&args).dir(&foo).command());
+
+    assert!(session.can("echo a > ~/x/new"), "the folder is not open");
+    assert!(!session.can("echo a > ~/x/a/b/ext/bar/file"));
+    for folder in ["~/x/a/b", "~/x/a"] {
+        fx.stays_in_place(&mut session, folder);
+        assert!(!session.can(&format!("rm -rf {folder}")), "{folder}");
+        assert_eq!(fx.read(&file), "a file\n", "{folder}");
+    }
+    drop(session);
+
+    let show = "ls ~/x/a/b/ext && cat ~/x/a/b/ext/bar/file";
+    let args = ["run", "--profile", "closed", "--", "sh", "-c", show];
+    let outcome = fx.ab(&args).dir(&foo).go().exits(0);
+    assert_eq!(outcome.stdout, "bar\na file\n");
+}
+
+/// Requires that a link to a projects folder stops the start in `foo`, where the
+/// link stands in a place that the session gets from its repository.
+#[track_caller]
+fn link_near_the_checkout_stops_the_start(fx: &Fixture, link: &str, lines: &str) {
+    let foo = fx.path("~/Projects/foo");
+    fx.write("~/private/a.key", &fx.secret("private"));
+    fx.link(fx.path("~/private"), link);
+    projects(fx, link, lines);
+    link_stops_the_start(fx, &foo, &[], [link, "~/private"]);
+    // Without the line of the list, the same link stops nothing.
+    fx.config(&format!("[jail]\n{lines}"));
+    fx.jail(&foo, RUNS).go().exits(0).says(&[RAN]);
+}
+
+/// VERIFIES write-set:projects-are-read-only
+/// VERIFIES jail:read-only-inside-writable
+#[test]
+fn projects_folder_behind_a_link_in_a_worktree_stops_the_start() {
+    let fx = Fixture::new();
+    let foo = fx.repository("~/Projects/foo");
+    fx.git(&foo, &["worktree", "add", "-q", "-b", "fix", "../foo@fix"]);
+    link_near_the_checkout_stops_the_start(&fx, "~/Projects/foo@fix/ext", "");
+}
+
+/// VERIFIES write-set:projects-are-read-only
+/// VERIFIES jail:read-only-inside-writable
+#[test]
+fn projects_folder_behind_a_link_in_an_opened_neighbor_stops_the_start() {
+    let fx = Fixture::new();
+    fx.repository("~/Projects/foo");
+    fx.mkdir("~/Projects/open.ws");
+    let lines = "write_projects = [\"~/Projects/*.ws\"]\n";
+    link_near_the_checkout_stops_the_start(&fx, "~/Projects/open.ws/ext", lines);
+}
+
+/// VERIFIES write-set:projects-are-read-only
+/// VERIFIES write-set:sibling-worktree-can-be-created
+#[test]
+fn projects_folder_that_is_a_link_beside_the_checkout_stops_the_start() {
+    let fx = Fixture::new();
+    fx.repository("~/Projects/foo");
+    let other = fx.repository("~/Projects/deep/other");
+    link_near_the_checkout_stops_the_start(&fx, "~/Projects/ext", "");
+    // This session gets no place beside `foo`.
+    projects(&fx, "~/Projects/ext", "");
+    fx.jail(&other, RUNS).go().exits(0).says(&[RAN]);
 }
 
 /// VERIFIES write-set:session-writes-its-repository
@@ -288,6 +448,17 @@ fn sibling_worktree_can_be_created() {
         !fx.exists("~/Projects/foo@new"),
         "the worktree is still on the host"
     );
+    drop(session);
+
+    // A pattern of the user opens an entry that is already there.
+    fx.mkdir("~/Projects/baz.ws");
+    fx.config("[jail]\nwrite_projects = [\"~/Projects/*.ws\"]\n");
+    let commands = [
+        "echo a > ../baz.ws/a",
+        "echo a > ../bar/a",
+        "mkdir ../new && echo a > ../new/a",
+    ];
+    assert_eq!(fx.can(&foo, &commands), [true, false, true]);
 }
 
 /// VERIFIES write-set:patterns-open-more-folders
@@ -348,6 +519,31 @@ fn patterns_open_more_folders() {
         assert_eq!(fx.can(&start, &commands), expected, "{pattern}");
         assert!(!fx.exists("~/private/b"), "{pattern}");
     }
+
+    // A later pattern opens a part of what an earlier one removed.
+    fx.mkdir("~/Projects/work/a1.ws");
+    fx.config(
+        "[jail]\nwrite_projects = [\"~/Projects/**/*.ws\", \"!~/Projects/work/**\", \"~/Projects/work/a*.ws\"]\n",
+    );
+    let commands = [
+        "echo a > ~/Projects/work/a1.ws/a",
+        "echo a > ~/Projects/work/c.ws/a",
+        "echo a > ~/Projects/b.ws/c",
+    ];
+    assert_eq!(fx.can(&start, &commands), [true, false, true]);
+
+    // A pattern with no match and a closed folder stop nothing and say nothing.
+    let closed = fx.mkdir("~/Projects/closed");
+    fx.config("[jail]\nwrite_projects = [\"~/Projects/old.ws\", \"~/Projects/**/*.ws\"]\n");
+    fs::set_permissions(&closed, Permissions::from_mode(0o000)).expect("a mode");
+    let outcome = fx.jail(&start, "echo a > ~/Projects/b.ws/d").go();
+    fs::set_permissions(&closed, Permissions::from_mode(0o700)).expect("a mode");
+    outcome.exits(0).never_says(&["old.ws", "closed"]);
+
+    // The grammar has no tab.
+    fx.config("[jail]\nwrite_projects = [\"~/Projects/a\\tb.ws\"]\n");
+    let outcome = fx.jail(&start, RUNS).go().exits(78).never_says(&[RAN]);
+    outcome.stderr_says(&["jail.write_projects"]);
 }
 
 /// VERIFIES write-set:patterns-expand-once
@@ -498,7 +694,14 @@ fn git_hooks_stay_protected() {
 fn protected_files_join_the_guard() {
     let fx = Fixture::new();
     let foo = fx.repository("~/Projects/foo");
-    for file in [".envrc", ".demo/settings.json", "open.txt"] {
+    for file in [
+        ".envrc",
+        ".demo/settings.json",
+        ".bar/settings.json",
+        ".bar/hooks/one",
+        ".mine/settings.json",
+        "open.txt",
+    ] {
         fx.write(foo.join(file), "old\n");
     }
     fx.config(
@@ -510,18 +713,30 @@ fn protected_files_join_the_guard() {
     );
     fx.script(
         "bin/demo",
-        "#!/bin/sh\necho new > .demo/settings.json || echo closed\n",
+        "#!/bin/sh\nfor file in .demo/settings.json .bar/settings.json .bar/hooks/one .bar/hooks/new open.txt; do\n\
+         (echo new > $file) 2>/dev/null && echo $file\ndone; true\n",
+    );
+    // Neither the command nor the configuration names this agent.
+    fx.catalog(
+        "agents/bar",
+        "description = \"Another one\"\ncommand = \"bar\"\nprotected_project_files = [\".bar/settings.json\", \".bar/hooks\"]\n",
     );
 
     let commands = [
         "echo new > .envrc",
         "echo new > open.txt",
         "echo new > .demo/settings.json",
+        "echo new > .bar/settings.json",
+        "echo new > .bar/hooks/one",
+        "echo new > .bar/hooks/new",
+        // No file of the catalog lists this one.
+        "echo new > .mine/settings.json",
     ];
-    assert_eq!(fx.can(&foo, &commands), [false, true, true]);
-    // The file of the agent is closed only while its agent file is in use.
+    // Each file counts in each session, also for a plain command.
+    let expected = [false, true, false, false, false, false, true];
+    assert_eq!(fx.can(&foo, &commands), expected);
     let agent = fx.ab(&["run", "--", "demo"]).dir(&foo).go().exits(0);
-    assert_eq!(agent.stdout, "closed\n");
+    assert_eq!(agent.stdout, "open.txt\n");
     assert_eq!(fx.read(foo.join(".envrc")), "old\n");
     assert!(!foo.join("absent").exists(), "the project has a new file");
 
@@ -587,13 +802,18 @@ writable = ["~/open"]
 "#,
     );
 
-    for outside in [&fx.home, &fx.root, &"/tmp".into()] {
-        fx.jail(outside, RUNS)
-            .go()
-            .exits(70)
-            .stderr_says(&["jail.projects"])
-            .never_says(&[RAN]);
-    }
+    // One message serves each start, with the folder and both next steps.
+    let messages = [&fx.home, &fx.root.join("srv"), &"/tmp".into()].map(|outside| {
+        let outcome = fx.jail(fx.mkdir(outside), RUNS).go().exits(70);
+        let folder = outside.to_str().unwrap();
+        let outcome = outcome.never_says(&[RAN]);
+        let text = outcome.stderr_says(&[folder, "jail.projects"]).stderr;
+        let opens = ["configuration", "jail.read_only", "jail.writable"];
+        assert!(opens.iter().any(|way| text.contains(way)), "{text}");
+        text.replace(folder, "<folder>")
+    });
+    assert_eq!(messages[0], messages[1]);
+    assert_eq!(messages[0], messages[2]);
     let commands = [
         "echo a > a",
         "mkdir new",

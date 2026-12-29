@@ -111,6 +111,42 @@ fn service_values_are_the_users() {
     }
 }
 
+/// VERIFIES services:service-values-are-the-users
+#[test]
+fn value_that_the_user_can_leave_out_takes_its_line_along() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let more = "settings = [\"app\"]\nsettings_optional = [\"login\", \"board\"]";
+    let file = "[[session.files]]\npath = \"~/.config/demo/client\"\n\
+                content = \"app: {settings.app}\\nlogin: {settings.login}\\nkind: plain\\nboard: {settings.board}\\n\"\n";
+    let url = "http://127.0.0.1:1";
+    let demo = service(&fx, "demo", url, more, &format!("{DEMO}\n{file}"));
+    for (values, content) in [
+        ("app = \"one\"\n", "app: one\nkind: plain\n"),
+        (
+            "app = \"one\"\nboard = 7\n",
+            "app: one\nkind: plain\nboard: 7\n",
+        ),
+        (
+            "app = \"one\"\nlogin = \"ada\"\nboard = 7\n",
+            "app: one\nlogin: ada\nkind: plain\nboard: 7\n",
+        ),
+    ] {
+        fx.config(&format!("{}[services.demo.settings]\n{values}", demo.table));
+        fx.ab(&["doctor", "config"]).go().exits(0);
+        let shown = fx.jail(&project, "cat ~/.config/demo/client").go();
+        assert_eq!(shown.exits(0).stdout, content, "{values}");
+    }
+
+    // A name that the file does not hold is still an error.
+    let other = format!("{}settings.nope = \"a\"\n", demo.table);
+    fx.config(&other);
+    fx.ab(&["doctor", "config"])
+        .go()
+        .exits(78)
+        .says(&["services.demo.settings.nope"]);
+}
+
 /// VERIFIES services:each-action-is-a-setting
 #[test]
 fn each_action_is_a_setting() {
@@ -237,6 +273,64 @@ allow = {{ notes = false }}
     write("acme/foo", "commits").is(200);
     write("acme/bar", "commits").is(403);
     write("acme/bar", "notes").is(403);
+
+    change_of_two_projects_needs_both();
+}
+
+/// Sends a change that two rules name, each one with the project of its field.
+#[track_caller]
+fn change_of_two_projects_needs_both() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let rules: String = ["itemId", "otherItemId"]
+        .map(|field| {
+            format!(
+                r#"
+[[rules]]
+action = "notes"
+methods = ["POST"]
+path = "/graphql"
+graphql = {{ mutations = ["linkItems"] }}
+project = {{ id_field = "{field}", lookup = {{ method = "GET", path = "/api/items/{{id}}", body = "", field = "project.name" }} }}
+reason = "A link of two items is daily work"
+"#
+            )
+        })
+        .concat();
+    let demo = service(&fx, "demo", &server.url, "", &format!("{DEMO}{rules}"));
+    fx.config(&format!(
+        "{}[services.demo.projects.\"acme/foo\"]\n",
+        demo.table
+    ));
+    let _gateway = fx.gateway(&[demo.port]);
+    let send = |query: &str, variables: &Value| {
+        let body = json!({ "query": query, "variables": variables });
+        send_json("POST", demo.port, "/graphql", &body)
+    };
+    let items = |first: &str, second: &str| json!({ "itemId": first, "otherItemId": second });
+    let link = "mutation($input: LinkInput!) { linkItems(input: $input) { id } }";
+    let both = "mutation($one: LinkInput!, $two: LinkInput!) { one: linkItems(input: $one) { id } two: linkItems(input: $two) { id } }";
+    let in_text = r#"mutation { linkItems(input: { itemId: "7", otherItemId: "9" }) { id } }"#;
+
+    send(link, &json!({ "input": items("7", "9") })).is(200);
+    for (first, second) in [("7", "8"), ("8", "7")] {
+        send(link, &json!({ "input": items(first, second) }))
+            .is(403)
+            .says(&["other/lib", "not listed"]);
+    }
+    for (one, two) in [
+        (items("7", "9"), items("7", "8")),
+        (items("8", "7"), items("9", "7")),
+    ] {
+        send(both, &json!({ "one": one, "two": two }))
+            .is(403)
+            .says(&["other/lib", "not listed"]);
+    }
+    send(in_text, &json!({}))
+        .is(403)
+        .says(&["itemId", "variables"]);
+    let passed = |line: &&String| *line == "POST /graphql";
+    assert_eq!(server.lines().iter().filter(passed).count(), 1);
 }
 
 /// VERIFIES services:setting-never-exceeds-the-credential

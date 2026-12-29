@@ -13,6 +13,9 @@ use super::http::{Answer, Reply, Seen, Server, send};
 /// `agents-bunker:agents-bunker`, the fixed login of each storage address.
 const LOGIN: &str = "Basic YWdlbnRzLWJ1bmtlcjphZ2VudHMtYnVua2Vy";
 
+/// The default configuration of rclone.
+pub const RCLONE: &str = "~/.config/rclone/rclone.conf";
+
 /// An encrypted remote with the name `vault`.
 pub struct Storage {
     pub port: u16,
@@ -25,18 +28,17 @@ impl Storage {
     /// Writes the default rclone configuration, and the table of the service.
     pub fn new(fx: &Fixture, name: &str) -> Self {
         let cloud = fx.mkdir("cloud");
-        let password = fx.secret("rclone");
-        let hidden = fx
-            .start(&["rclone", "obscure", &password])
-            .go()
-            .exits(0)
-            .stdout;
-        let hidden = hidden.trim();
-        fx.guard(hidden);
+        // The second one is the salt.
+        let [password, salt] = ["rclone", "salt"].map(|name| {
+            let start = fx.start(&["rclone", "obscure", &fx.secret(name)]);
+            let hidden = start.go().exits(0).stdout.trim().to_owned();
+            fx.guard(&hidden);
+            hidden
+        });
         fx.write(
-            "~/.config/rclone/rclone.conf",
+            RCLONE,
             &format!(
-                "[vault]\ntype = crypt\nremote = {}\npassword = {hidden}\n",
+                "[vault]\ntype = crypt\nremote = {}\npassword = {password}\npassword2 = {salt}\n",
                 cloud.display()
             ),
         );
@@ -48,6 +50,17 @@ impl Storage {
     pub fn files(&self) -> usize {
         files_under(&self.cloud).len()
     }
+}
+
+/// One check of the storage services.
+#[track_caller]
+pub fn storage_check(fx: &Fixture, id: &str) -> Value {
+    let report = fx.ab(&["doctor", "storage", "--json"]).go().json();
+    let checks = report["checks"].as_array().expect("the checks");
+    let check = checks.iter().find(|check| check["id"] == id);
+    check
+        .unwrap_or_else(|| panic!("no {id} in {report:#}"))
+        .clone()
 }
 
 /// The table of a service for a remote of rclone.
@@ -134,7 +147,7 @@ impl B2 {
     pub fn configure(&self, fx: &Fixture) {
         let key = fx.secret("b2");
         fx.write(
-            "~/.config/rclone/rclone.conf",
+            RCLONE,
             &format!(
                 "[cloud]\ntype = b2\naccount = ada\nkey = {key}\nendpoint = {}\n",
                 self.server.url

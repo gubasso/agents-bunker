@@ -3,6 +3,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -15,7 +16,7 @@ use crate::support::http::get;
 use crate::support::issuer::Issuer;
 use crate::support::process::{LIMIT, signal, until};
 use crate::support::service::{demo, demo_server};
-use crate::support::storage::Storage;
+use crate::support::storage::{RCLONE, Storage, storage_check, storage_table};
 use crate::support::terminal::Terminal;
 
 const CONFIG: &str = "~/.config/agents-bunker/config.toml";
@@ -83,9 +84,9 @@ fn setup_makes_a_host_ready() {
     fx.ab(&["doctor", "host"]).go().exits(0);
 }
 
-/// VERIFIES setup:setup-makes-a-host-ready
-#[test]
-fn setup_with_a_wrong_home_changes_nothing() {
+/// Requires each command to stop where `HOME` is wrong, and to change nothing.
+#[track_caller]
+fn stops_with_a_wrong_home(lines: &[&str]) {
     let fx = Fixture::new();
     // The current folder holds a folder with the name of the relative path.
     let current = fx.mkdir("current");
@@ -93,17 +94,9 @@ fn setup_with_a_wrong_home_changes_nothing() {
     let file = fx.write("a-file", "");
     let missing = fx.path("no-home");
     let before = fx.home_state();
-    for line in [
-        "setup",
-        "setup --yes",
-        "setup --check",
-        "setup --print",
-        "setup --remove --yes",
-        "setup tools",
-        "setup token demo",
-        "setup skills --yes",
-        "setup skills --print",
-    ] {
+    // A wrong program can take the home folder from the user database, so each
+    // start has the shield.
+    for line in lines {
         let args: Vec<&str> = line.split(' ').collect();
         for home in [
             None,
@@ -117,7 +110,7 @@ fn setup_with_a_wrong_home_changes_nothing() {
             if let Some(home) = home {
                 start = start.env("HOME", home);
             }
-            start.go().exits(78).stderr_says(&["HOME"]);
+            start.shielded().go().exits(78).stderr_says(&["HOME"]);
         }
     }
     assert!(!missing.exists(), "a new home folder");
@@ -125,6 +118,59 @@ fn setup_with_a_wrong_home_changes_nothing() {
     assert_eq!((entries(&current), entries(&current.join("home"))), (1, 0));
     assert_eq!(fx.home_state(), before);
     assert_eq!(fx.service_changes(), [""; 0]);
+}
+
+/// VERIFIES setup:setup-makes-a-host-ready
+/// VERIFIES setup:setup-shows-its-changes-first
+#[test]
+fn setup_ends_with_the_diagnosis_and_the_open_steps() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    let issuer = Issuer::start(&fx, Duration::from_mins(1));
+    let port = fx.port();
+    fx.catalog(
+        "services/later",
+        &format!(
+            "description = \"A service\"\nport = {port}\nurl = \"{0}\"\nrules = []\ncredential = {{ header = \"A\", form = \"{{token}}\", renew = {{ method = \"rotate\", url = \"{0}/rotate\", every = \"7d\", token_field = \"token\" }} }}\ntest = {{ method = \"GET\", path = \"/\", status = 200 }}\nactions.read = {{ default = true, listed_only = false, covers = \"Each read\" }}\n",
+            issuer.server.url
+        ),
+    );
+    fx.config(&format!("{}[services.later]\nrotate = true\n", demo.table));
+    // The user gave no first token of one service, and the diagnosis fails for the
+    // other one, which has no token at its place.
+    let step = ["agents-bunker setup token later"];
+    fs::remove_file(fx.path("secrets/demo")).expect("the token");
+
+    let before = fx.home_state();
+    let look = || fx.ab(&["setup", "--check"]).go().exits(0).says(&step);
+    look();
+    assert_eq!(fx.home_state(), before);
+    fx.ab(&["setup", "--yes"]).go().exits(78).says(&step);
+    fx.ab(&["doctor"]).go().exits(78);
+    // With nothing left to change, the step still waits.
+    look();
+}
+
+/// VERIFIES setup:setup-makes-a-host-ready
+#[test]
+fn setup_with_a_wrong_home_changes_nothing() {
+    stops_with_a_wrong_home(&["setup --yes"]);
+}
+
+/// VERIFIES setup:setup-makes-a-host-ready
+#[test]
+fn each_form_of_setup_needs_a_home() {
+    stops_with_a_wrong_home(&[
+        "setup",
+        "setup --check",
+        "setup --print",
+        "setup --remove --yes",
+        "setup tools",
+        "setup token demo",
+        "setup skills --yes",
+        "setup skills --print",
+    ]);
 }
 
 /// VERIFIES setup:setup-shows-its-changes-first
@@ -416,6 +462,24 @@ fn encrypted_storage_warns_about_its_keys() {
     fx.setup()
         .says(&["nextcloud", "lost", "encryption key", "back"]);
     fx.setup().never_says(&["encryption key"]);
+
+    // The diagnosis says it each time, for each encrypted remote.
+    let cloud = fx.mkdir("open").display().to_string();
+    let config = format!("{}\n[open]\ntype = local\n", fx.read(RCLONE));
+    fx.write(RCLONE, &config);
+    let remote = format!("open:{cloud}");
+    let (port, table) = storage_table(&fx, "plain", &remote, "encrypted = false\n");
+    fx.config(&format!("{}{table}", storage.table));
+    let _gateway = fx.gateway(&[storage.port, port]);
+    for _ in 0..2 {
+        fx.ab(&["doctor", "storage"])
+            .go()
+            .exits(0)
+            .says(&["nextcloud", "key", "back"]);
+        let message = storage_check(&fx, "storage-key-backup")["message"].to_string();
+        assert!(message.contains("nextcloud"), "{message}");
+        assert!(!message.contains("plain"), "{message}");
+    }
 }
 
 /// VERIFIES setup:status-names-each-listener
@@ -459,6 +523,28 @@ fn status_names_each_listener() {
         .exits(0)
         .json();
     assert_eq!(jail["scope"], "jail");
+
+    // The text says on which side the command runs, and where nothing is enabled.
+    let status = |side: &str| {
+        let outcome = if side == "jail" {
+            fx.jail(&project, "\"$AB\" status").go()
+        } else {
+            fx.ab(&["status"]).go()
+        };
+        let text = outcome.exits(0).stdout.to_lowercase();
+        let mut words = text.split(|letter: char| !letter.is_ascii_alphanumeric());
+        assert!(words.any(|word| word == side), "no {side}: {text}");
+        text
+    };
+    assert_ne!(status("host"), status("jail"));
+    fx.config("");
+    assert_eq!(states(&fx), []);
+    for side in ["host", "jail"] {
+        let text = status(side);
+        let mut words = text.split(|letter: char| !letter.is_ascii_alphanumeric());
+        assert!(words.any(|word| ["no", "none"].contains(&word)), "{text}");
+        assert!(text.contains("service"), "{text}");
+    }
 }
 
 fn sorted<T: Ord>(mut list: Vec<T>) -> Vec<T> {
@@ -510,13 +596,57 @@ fn systemctl(fx: &Fixture, args: &[&str]) -> String {
     outcome.exits(0).stdout.trim().to_owned()
 }
 
+/// VERIFIES setup:removal-leaves-the-files-of-the-user
+#[test]
+fn removal_leaves_the_files_of_the_sessions_and_a_changed_skill() {
+    let fx = Fixture::new();
+    let agents = ["claude", "codex"].map(|name| Agent::install(&fx, name));
+    fx.setup();
+    fx.ab(&["setup", "skills", "--yes"]).go().exits(0);
+    let skills = agents.each_ref().map(|agent| {
+        let folder = agent.file["skills"].as_str().expect("a folder");
+        ["agents-bunker-setup", "agents-bunker-use"]
+            .map(|name| fx.path(format!("{folder}/{name}/SKILL.md")))
+    });
+    assert!(skills.iter().flatten().all(|skill| skill.is_file()));
+    let changed = &skills[1][0];
+    let text = format!("{}\nA line of the user\n", fx.read(changed));
+    fx.write(changed, &text);
+    let beside = skills[0][0].parent().and_then(Path::parent);
+    let beside = fx.write(beside.expect("a folder").join("own/SKILL.md"), "own\n");
+    let kept = fx.write(format!("{}/prompts", agents[1].state), "hello\n");
+
+    let outcome = fx.ab(&["setup", "--remove", "--yes"]).go().exits(0);
+
+    let all = format!("{}\n{}", outcome.stdout, outcome.stderr);
+    let folder = fx.path(&agents[1].state).display().to_string();
+    assert!(
+        [&folder, &agents[1].state]
+            .iter()
+            .any(|form| all.contains(*form)),
+        "no folder of the sessions in {all}"
+    );
+    assert_eq!(fx.read(&kept), "hello\n");
+    assert_eq!(fx.read(changed), text);
+    assert_eq!(fx.read(&beside), "own\n");
+    let left: Vec<_> = skills
+        .iter()
+        .flatten()
+        .filter(|skill| skill.exists())
+        .collect();
+    assert_eq!(left, [changed]);
+}
+
 /// VERIFIES setup:gateway-starts-with-the-session
 #[test]
 fn gateway_starts_with_the_session() {
     let fx = Fixture::on_this_host();
     let server = demo_server();
     let demo = demo(&fx, &server);
-    fx.config(&demo.table);
+    let folder = fx.runtime.join("agents-bunker-test");
+    let _ = fs::remove_dir_all(&folder);
+    let opens = format!("[jail]\nwritable = [\"{}\"]\n", folder.display());
+    fx.config(&format!("{opens}{}", demo.table));
     fx.setup();
     let process = || {
         let main = systemctl(&fx, &["show", "--property=MainPID", "--value", SERVICE]);
@@ -545,6 +675,20 @@ fn gateway_starts_with_the_session() {
     assert_eq!(systemctl(&fx, &["is-enabled", SERVICE]), "enabled");
     let login = systemctl(&fx, &["list-dependencies", "--plain", "default.target"]);
     assert!(login.contains(SERVICE), "{login}");
+
+    // A boot leaves the runtime folder empty.
+    systemctl(&fx, &["stop", SERVICE]);
+    fs::remove_dir_all(&folder).expect("the folder of the setup");
+    systemctl(&fx, &["start", SERVICE]);
+    until(RESTART, "the folder is back", || {
+        folder.is_dir().then_some(())
+    });
+    let mode = folder.metadata().expect("the folder").mode();
+    assert_eq!(mode & 0o777, 0o700);
+    let project = fx.path("~/Projects/agents-bunker-test");
+    let _ = fs::remove_dir_all(&project);
+    fx.repository("~/Projects/agents-bunker-test");
+    fx.jail(&project, "true").go().exits(0);
 }
 
 /// VERIFIES setup:gateway-refuses-a-broken-start

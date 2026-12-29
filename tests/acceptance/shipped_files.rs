@@ -10,9 +10,10 @@ use toml::Table;
 use crate::support::Fixture;
 use crate::support::agent::{AGENTS, Agent, BIN};
 use crate::support::forge::{APP, Forge, INSTALLATION, shipped_file};
-use crate::support::http::{Seen, send_json};
+use crate::support::http::{Answer, Reply, Seen, Server, send, send_json};
 use crate::support::issuer::{app_key, moment_after};
 use crate::support::process::{LIMIT, until};
+use crate::support::service::token_file;
 use crate::support::ssh::SshServer;
 
 /// The address of a clone of `acme/foo` on GitHub.
@@ -31,7 +32,7 @@ const SERVICES: [(&str, i64, bool); 7] = [
 
 /// The actions of the shipped files: the name, the default, whether the project
 /// must be listed, and the services.
-const ACTIONS: [(&str, bool, bool, &str); 21] = [
+const ACTIONS: [(&str, bool, bool, &str); 22] = [
     ("read", true, false, "github gitlab jira git gitolite"),
     ("issues", true, true, "github gitlab jira"),
     ("comments", true, true, "github gitlab jira"),
@@ -53,7 +54,11 @@ const ACTIONS: [(&str, bool, bool, &str); 21] = [
     ("tokens", false, true, "github gitlab jira"),
     ("create", false, true, "gitolite"),
     ("fork", false, true, "gitolite"),
+    ("permissions", false, true, "gitolite"),
 ];
+
+/// The address of GraphQL on both forges.
+const GRAPHQL: &str = "/api/graphql";
 
 /// One request: the method, the path, the body, and the action that decides it.
 /// Where two actions decide it, `|` stands between them, and it passes only when
@@ -68,22 +73,212 @@ fn mutation(name: &str, input: &Value) -> Value {
     })
 }
 
+/// The changes of GraphQL that the file `github` names: the actions, the field
+/// that names the object, and the changes.
+const CHANGES: [(&str, &str, &[&str]); 19] = [
+    ("issues", "repositoryId", &["createIssue"]),
+    ("issues", "id", &["updateIssue"]),
+    (
+        "issues",
+        "issueId",
+        &[
+            "closeIssue",
+            "reopenIssue",
+            "pinIssue",
+            "unpinIssue",
+            "updateIssueIssueType",
+            "addSubIssue",
+            "removeSubIssue",
+            "addBlockedBy",
+            "removeBlockedBy",
+        ],
+    ),
+    (
+        "issues|pull_requests",
+        "lockableId",
+        &["lockLockable", "unlockLockable"],
+    ),
+    (
+        "issues|pull_requests",
+        "assignableId",
+        &["replaceActorsForAssignable"],
+    ),
+    ("comments", "subjectId", &["addComment"]),
+    ("comments", "id", &["updateIssueComment"]),
+    (
+        "labels",
+        "labelableId",
+        &["addLabelsToLabelable", "removeLabelsFromLabelable"],
+    ),
+    (
+        "reviews",
+        "pullRequestId",
+        &[
+            "addPullRequestReview",
+            "requestReviews",
+            "requestReviewsByLogin",
+        ],
+    ),
+    ("pull_requests", "repositoryId", &["createPullRequest"]),
+    (
+        "pull_requests",
+        "pullRequestId",
+        &[
+            "updatePullRequest",
+            "closePullRequest",
+            "reopenPullRequest",
+            "markPullRequestReadyForReview",
+            "convertPullRequestToDraft",
+        ],
+    ),
+    (
+        "merge",
+        "pullRequestId",
+        &[
+            "mergePullRequest",
+            "enablePullRequestAutoMerge",
+            "disablePullRequestAutoMerge",
+        ],
+    ),
+    ("push", "branch", &["createCommitOnBranch"]),
+    (
+        "push",
+        "repositoryId",
+        &["createRef", "updateRefs", "mergeBranch"],
+    ),
+    ("push", "refId", &["updateRef"]),
+    ("push", "issueId", &["createLinkedBranch"]),
+    (
+        "push",
+        "pullRequestId",
+        &["updatePullRequestBranch", "revertPullRequest"],
+    ),
+    ("delete", "issueId", &["deleteIssue"]),
+    ("delete", "id", &["deleteIssueComment"]),
+];
+
+/// The changes that name a second repository, and the field of it.
+const SECOND: [(&str, &str); 6] = [
+    ("addSubIssue", "subIssueId"),
+    ("removeSubIssue", "subIssueId"),
+    ("addBlockedBy", "blockingIssueId"),
+    ("removeBlockedBy", "blockingIssueId"),
+    ("closeIssue", "duplicateIssueId"),
+    ("createLinkedBranch", "repositoryId"),
+];
+
+/// The changes of a project board.
+const BOARDS: [&str; 20] = [
+    "addProjectV2DraftIssue",
+    "addProjectV2ItemById",
+    "archiveProjectV2Item",
+    "clearProjectV2ItemFieldValue",
+    "copyProjectV2",
+    "createProjectV2",
+    "createProjectV2Field",
+    "deleteProjectV2",
+    "deleteProjectV2Field",
+    "deleteProjectV2Item",
+    "linkProjectV2ToRepository",
+    "linkProjectV2ToTeam",
+    "markProjectV2AsTemplate",
+    "unarchiveProjectV2Item",
+    "unlinkProjectV2FromRepository",
+    "unlinkProjectV2FromTeam",
+    "unmarkProjectV2AsTemplate",
+    "updateProjectV2",
+    "updateProjectV2DraftIssue",
+    "updateProjectV2ItemFieldValue",
+];
+
+/// The start of the reason for a change of a project board, and its end.
+const BOARD: [&str; 2] = [
+    "a project board belongs to no repository, so no setting opens it. Only the board did not change.",
+    "If this command also creates an issue or a pull request, that one exists already, so do not create it again",
+];
+
+/// The value of a field that names an object in the repository `acme/<name>`.
+fn id(field: &str, name: &str) -> Value {
+    let start = match field {
+        "repositoryId" => "R",
+        "pullRequestId" => "PR",
+        "refId" => "REF",
+        "branch" => {
+            let whole = format!("acme/{name}");
+            return json!({ "repositoryNameWithOwner": whole, "branchName": "main" });
+        }
+        _ => "I",
+    };
+    json!(format!("{start}_{name}"))
+}
+
+/// The field of `CHANGES` for one change.
+fn field_of(change: &str) -> &'static str {
+    let found = CHANGES.iter().find(|(.., names)| names.contains(&change));
+    found.expect("a change of the list").1
+}
+
+/// One change of an object in `acme/<name>`, with more fields in its input.
+fn change(name: &str, repository: &str, more: &[(&str, Value)]) -> Value {
+    let field = field_of(name);
+    let mut input = json!({ field: id(field, repository) });
+    for (key, value) in more {
+        input[*key] = value.clone();
+    }
+    mutation(name, &input)
+}
+
+/// Each change of the list with one of these actions, in `acme/foo`.
+fn changes(actions: &[&str]) -> Vec<Asked> {
+    let mut asked = Vec::new();
+    for (action, _, names) in CHANGES.iter().filter(|row| actions.contains(&row.0)) {
+        for name in *names {
+            let optional = ["closeIssue", "createLinkedBranch"].contains(name);
+            let second = SECOND.iter().find(|row| row.0 == *name && !optional);
+            let mut more: Vec<_> = second
+                .map(|row| (row.1, id(row.1, "foo")))
+                .into_iter()
+                .collect();
+            more.push(("projectIds", json!([])));
+            asked.push(("POST", GRAPHQL, change(name, "foo", &more), *action));
+        }
+    }
+    asked
+}
+
 /// The daily work on GitHub.
 fn github_work() -> Vec<Asked> {
-    let repo = |name: &str| {
-        mutation(
-            name,
-            &json!({ "repositoryId": "R_foo", "title": "A title" }),
-        )
-    };
-    let pull = |name: &str, more: &Value| {
-        let mut input = json!({ "pullRequestId": "PR_1" });
-        input
-            .as_object_mut()
-            .unwrap()
-            .extend(more.as_object().unwrap().clone());
-        mutation(name, &input)
-    };
+    let mut work = changes(&[
+        "issues",
+        "issues|pull_requests",
+        "comments",
+        "labels",
+        "reviews",
+        "pull_requests",
+        "merge",
+    ]);
+    // A text of `gh issue create` can name the agent of the forge.
+    let text = json!("Ask copilot-swe-agent about it");
+    work.push((
+        "POST",
+        GRAPHQL,
+        change("createIssue", "foo", &[("body", text)]),
+        "issues",
+    ));
+    // Only the target repository of a pull request counts.
+    let head = ("headRepositoryId", id("repositoryId", "bar"));
+    work.push((
+        "POST",
+        GRAPHQL,
+        change("createPullRequest", "foo", &[head]),
+        "pull_requests",
+    ));
+    work.extend(github_rest());
+    work
+}
+
+/// The daily work on GitHub through REST.
+fn github_rest() -> Vec<Asked> {
     vec![
         (
             "POST",
@@ -157,30 +352,11 @@ fn github_work() -> Vec<Asked> {
             json!({ "merge_method": "squash" }),
             "merge",
         ),
-        ("POST", "/api/graphql", repo("createIssue"), "issues"),
         (
             "POST",
-            "/api/graphql",
-            repo("createPullRequest"),
+            "/api/v3/repos/acme/foo/pulls",
+            json!({ "title": "A title", "head": "other:fix", "base": "main" }),
             "pull_requests",
-        ),
-        (
-            "POST",
-            "/api/graphql",
-            mutation("addComment", &json!({ "subjectId": "I_1", "body": "Text" })),
-            "comments",
-        ),
-        (
-            "POST",
-            "/api/graphql",
-            pull("addPullRequestReview", &json!({ "event": "COMMENT" })),
-            "reviews",
-        ),
-        (
-            "POST",
-            "/api/graphql",
-            pull("mergePullRequest", &json!({ "mergeMethod": "SQUASH" })),
-            "merge",
         ),
     ]
 }
@@ -266,7 +442,8 @@ fn gitlab_work() -> Vec<Asked> {
 /// The requests to GitHub that carry a risk, except a push.
 fn github_risks() -> Vec<Asked> {
     let none = || json!({});
-    vec![
+    let mut risks = changes(&["delete"]);
+    risks.extend(vec![
         ("DELETE", "/api/v3/repos/acme/foo", none(), "delete"),
         (
             "DELETE",
@@ -284,15 +461,6 @@ fn github_risks() -> Vec<Asked> {
             "POST",
             "/api/v3/repos/acme/foo/actions/runs/1/pending_deployments",
             json!({ "environment_ids": [1], "state": "approved", "comment": "Text" }),
-            "approve",
-        ),
-        (
-            "POST",
-            "/api/graphql",
-            mutation(
-                "addPullRequestReview",
-                &json!({ "pullRequestId": "PR_1", "event": "APPROVE" }),
-            ),
             "approve",
         ),
         (
@@ -329,7 +497,8 @@ fn github_risks() -> Vec<Asked> {
             none(),
             "tokens",
         ),
-    ]
+    ]);
+    risks
 }
 
 /// The requests to GitLab that carry a risk, except a push.
@@ -422,7 +591,7 @@ fn pushes(forge: &str) -> Vec<Asked> {
                 "GET",
                 "/acme/foo.git/info/refs?service=git-receive-pack",
                 json!({}),
-                "push",
+                "push|read",
             ),
             ("POST", "/acme/foo.git/git-receive-pack", json!({}), "push"),
             (
@@ -451,7 +620,7 @@ fn pushes(forge: &str) -> Vec<Asked> {
             ),
             (
                 "POST",
-                "/api/graphql",
+                GRAPHQL,
                 mutation(
                     "commitCreate",
                     &json!({ "projectPath": "acme/foo", "branch": "main", "message": "Text", "actions": [] }),
@@ -460,7 +629,7 @@ fn pushes(forge: &str) -> Vec<Asked> {
             ),
             (
                 "POST",
-                "/api/graphql",
+                GRAPHQL,
                 mutation(
                     "createBranch",
                     &json!({ "projectPath": "acme/foo", "name": "new", "ref": "main" }),
@@ -469,13 +638,16 @@ fn pushes(forge: &str) -> Vec<Asked> {
             ),
         ];
     }
-    let branch = json!({ "repositoryNameWithOwner": "acme/foo", "branchName": "main" });
-    vec![
+    // The agent of the forge as the assignee can push to a branch.
+    let agent = "copilot-swe-agent[bot]";
+    let assigned = ("actorLogins", json!([agent]));
+    let mut pushes = changes(&["push"]);
+    pushes.extend(vec![
         (
             "GET",
             "/acme/foo.git/info/refs?service=git-receive-pack",
             json!({}),
-            "push",
+            "push|read",
         ),
         ("POST", "/acme/foo.git/git-receive-pack", json!({}), "push"),
         (
@@ -510,26 +682,37 @@ fn pushes(forge: &str) -> Vec<Asked> {
         ),
         (
             "POST",
-            "/api/graphql",
-            mutation("createCommitOnBranch", &json!({ "branch": branch })),
-            "push",
+            GRAPHQL,
+            change("replaceActorsForAssignable", "foo", &[assigned]),
+            "push|issues|pull_requests",
         ),
         (
             "POST",
-            "/api/graphql",
-            mutation(
-                "createRef",
-                &json!({ "repositoryId": "R_foo", "name": "refs/heads/new" }),
-            ),
-            "push",
+            "/api/v3/repos/acme/foo/issues/1/assignees",
+            json!({ "assignees": [agent] }),
+            "push|issues",
         ),
         (
             "POST",
-            "/api/graphql",
-            mutation("updateRef", &json!({ "refId": "REF_1", "oid": "0" })),
-            "push",
+            "/api/v3/repos/acme/foo/issues",
+            json!({ "title": "A title", "assignees": [agent] }),
+            "push|issues",
         ),
-    ]
+        (
+            "PATCH",
+            "/api/v3/repos/acme/foo/issues/1",
+            json!({ "assignees": [agent] }),
+            "push|issues",
+        ),
+        // The gateway reads a word and not its place.
+        (
+            "POST",
+            "/api/v3/repos/acme/foo/issues",
+            json!({ "title": "Ask copilot-swe-agent about it" }),
+            "push|issues",
+        ),
+    ]);
+    pushes
 }
 
 /// The forge that a shipped file serves.
@@ -546,12 +729,31 @@ fn listed(service: &str) -> String {
     format!("[services.{service}.projects.\"acme/foo\"]\n")
 }
 
+/// The lines that list `acme/foo` with each action of the service open, except
+/// one.
+fn opened(service: &str, off: &str) -> String {
+    let mut lines = listed(service);
+    for (action, _, _, services) in ACTIONS {
+        if services.split(' ').any(|name| name == service) {
+            let value = action != off;
+            lines.extend(["allow.", action, " = ", &value.to_string(), "\n"]);
+        }
+    }
+    lines
+}
+
+/// What the probe says about a request.
+#[track_caller]
+fn probe(port: u16, method: &str, path: &str, body: &Value) -> Value {
+    let request = json!({ "method": method, "path": path, "body": body.to_string() });
+    let answer = send_json("POST", port, "/__agents_bunker_probe", &request);
+    answer.is(200).json()
+}
+
 /// The decision about a request, and the action that decided it.
 #[track_caller]
 fn decision(port: u16, (method, path, body, _): &Asked) -> (String, String) {
-    let request = json!({ "method": method, "path": path, "body": body.to_string() });
-    let answer = send_json("POST", port, "/__agents_bunker_probe", &request).is(200);
-    let answer = answer.json();
+    let answer = probe(port, method, path, body);
     let text = |key: &str| answer[key].as_str().unwrap_or_default().to_owned();
     (text("decision"), text("action"))
 }
@@ -657,6 +859,58 @@ fn product_knowledge_is_only_in_files() {
 
 /// VERIFIES shipped-files:forges-and-services-are-shipped
 #[test]
+fn jira_has_rules_for_its_addresses_only() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let server = Server::start(|_| Answer::json(200, &json!({})));
+    let (_, token) = token_file(&fx, "jira");
+    let port = fx.port();
+    let table = format!(
+        "[services.jira]\nurl = \"{}\"\nport = {port}\ntoken = {token}\n",
+        server.url
+    );
+    fx.config(&table);
+    {
+        let _gateway = fx.gateway(&[port]);
+        for (method, path, status) in [
+            ("GET", "/rest/api/2/myself", 200),
+            ("POST", "/rest/api/1.0/render", 200),
+            ("GET", "/rest/agile/1.0/board", 200),
+            ("GET", "/secure/attachment/1/a.txt", 200),
+            ("GET", "/rest/other/1.0/list", 403),
+            ("GET", "/rest/api/3/myself", 403),
+            ("GET", "/rest/api/1.0/render", 403),
+            ("GET", "/rest/api/1.0/other", 403),
+            ("POST", "/secure/attachment/1/a.txt", 403),
+            ("GET", "/rest/pat/latest/tokens", 403),
+            ("PUT", "/rest/agile/1.0/sprint/1", 403),
+            ("GET", "/", 403),
+        ] {
+            server.forget();
+            send_json(method, port, path, &json!({})).is(status);
+            let line = format!("{method} {path}");
+            let expected: &[String] = if status == 200 { &[line] } else { &[] };
+            assert_eq!(server.lines(), expected, "{method} {path}");
+        }
+    }
+
+    // The client works without a login name, and its file holds the one that the
+    // user gives.
+    let show = "cat \"$JIRA_CONFIG_FILE\"";
+    let without = fx.jail(&project, show).go().exits(0).stdout;
+    let local = |text: &str| {
+        text.lines()
+            .any(|line| line.starts_with("installation:") && line.contains("Local"))
+    };
+    assert!(local(&without), "{without}");
+    assert!(!without.contains("login"), "{without}");
+    fx.config(&format!("{table}settings.login = \"ada-of-jira\"\n"));
+    let with = fx.jail(&project, show).go().exits(0).stdout;
+    assert!(local(&with) && with.contains("ada-of-jira"), "{with}");
+}
+
+/// VERIFIES shipped-files:forges-and-services-are-shipped
+#[test]
 fn forges_and_services_are_shipped() {
     let fx = Fixture::new();
     let list = fx.ab(&["catalog", "list", "services"]).go().exits(0).stdout;
@@ -738,7 +992,7 @@ fn claude_keeps_its_folder_apart(fx: &Fixture, project: &Path, folder: &str, cli
         "agents/one.md",
         "commands/one.md",
         "rules/one.md",
-        "plugins/one.json",
+        "plugins/installed_plugins.json",
         "output-styles/one.md",
         "hooks/one",
         "statusline-command.sh",
@@ -783,6 +1037,68 @@ fn claude_keeps_its_folder_apart(fx: &Fixture, project: &Path, folder: &str, cli
     );
     assert_eq!(run(&hidden), "its own\n");
     assert_eq!(fx.read(client), own);
+}
+
+/// VERIFIES shipped-files:codex-commands-cannot-read-the-login
+#[test]
+fn codex_gets_an_argument_with_the_folder_of_its_sessions() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    // Codex does not start where the argument names the folder through a link.
+    let disk = fx.mkdir("disk/share");
+    fx.mkdir("~/.local");
+    fx.link(&disk, "~/.local/share");
+    let codex = Agent::install(&fx, "codex");
+    // Takes the place of Codex, and prints each argument on a line. That the real
+    // one then refuses the folder, only a session with a real login can show.
+    let command = &codex.command;
+    fx.script(
+        format!("bin/{command}"),
+        "#!/bin/sh\nprintf '%s\\n' \"$@\"\ncd \"$CODEX_HOME\" && pwd -P\n",
+    );
+    fx.catalog(
+        "agents/mine",
+        "description = \"Codex of the user\"\nextends = \"codex\"\n\
+         login.files = [\"$CODEX_HOME/first.json\", \"$CODEX_HOME/second.json\"]\n",
+    );
+    let state = Path::new(&codex.state);
+    let inside = state
+        .strip_prefix("~/.local/share")
+        .expect("the data folder");
+    let real = disk.join(inside).display().to_string();
+    let link = fx.path("~/.local/share").display().to_string();
+
+    // The second configuration shows the link in the session.
+    let both = format!("\", \"~/.local\", \"{}\"]", disk.display());
+    for (config, linked) in [(BIN.to_owned(), false), (BIN.replace("\"]", &both), true)] {
+        fx.config(&config);
+        fx.setup();
+        for profile in ["codex", "mine"] {
+            let args = ["run", "--profile", profile, "--", command, "hello", "you"];
+            let outcome = fx.ab(&args).dir(&project).go().exits(0);
+            let mut lines: Vec<&str> = outcome.stdout.lines().collect();
+            let place = lines.pop().expect("the path in the session");
+            let split = lines.len().saturating_sub(2);
+            assert_eq!(lines[split..], ["hello", "you"], "{profile}: {lines:?}");
+            // The later one of two such arguments replaces the earlier one.
+            let named = |line: &&&str| {
+                line.split(['"', '\''])
+                    .any(|part| part.trim_end_matches('/') == place)
+            };
+            let count = lines[..split].iter().filter(named).count();
+            assert_eq!(count, 1, "{profile}: no {place} in {lines:?}");
+            // Codex makes no copy of a shell that a planted file can start.
+            let off = "--config=features.shell_snapshot=false";
+            assert!(lines[..split].contains(&off), "{profile}: {lines:?}");
+            if linked {
+                assert_eq!(place, real, "{profile}");
+                assert!(!outcome.stdout.contains(&link), "{profile}: {lines:?}");
+            }
+            for text in ["{$", "$CODEX_HOME", "login_file"] {
+                assert!(!outcome.stdout.contains(text), "{profile}: {lines:?}");
+            }
+        }
+    }
 }
 
 /// VERIFIES shipped-files:four-agents-are-shipped
@@ -912,6 +1228,202 @@ fn direnv_trust_stays_in_the_jail() {
     assert_ne!(blocked.code, 0, "{blocked:#?}");
 }
 
+/// Merges a pull request that the forge refuses, in a listed project and in
+/// another one, through both parts of the API.
+#[track_caller]
+fn merges_reach_the_forge_only_on_a_listed_project(github: &Forge) {
+    github.forget();
+    let merge = |name: &str| {
+        let path = format!("/api/v3/repos/acme/{name}/pulls/1/merge");
+        let change = change("mergePullRequest", name, &[]);
+        [
+            send_json("PUT", github.port, &path, &json!({})),
+            send_json("POST", github.port, GRAPHQL, &change),
+        ]
+    };
+    let sent = || {
+        let merges = |seen: &&Seen| {
+            seen.path.ends_with("/merge") || seen.text().contains("mergePullRequest")
+        };
+        github.api.seen().iter().filter(merges).count()
+    };
+    for (reply, status) in merge("foo").into_iter().zip([405, 200]) {
+        reply
+            .is(status)
+            .says(&["At least 1 approving review is required"]);
+    }
+    assert_eq!(sent(), 2);
+    for reply in merge("bar") {
+        reply.is(403).says(&["acme/bar", "not listed"]);
+    }
+    assert_eq!(sent(), 2);
+}
+
+/// Creates an issue with a project board: the issue exists, and the board does
+/// not change.
+#[track_caller]
+fn board_stays_closed(fx: &Fixture, github: &Forge, clone: &Path) {
+    let gateway = fx.gateway(&[github.port]);
+    github.forget();
+    let command = "gh issue create --title Title --body Text --project Roadmap";
+    let outcome = fx.jail(clone, command).go();
+    outcome.stderr_says(&BOARD);
+    let sent = |name: &str| {
+        let holds = |seen: &&Seen| seen.text().contains(name);
+        github.api.seen().iter().filter(holds).count()
+    };
+    assert_eq!(sent("createIssue"), 1, "{:?}", github.api.seen());
+    assert_eq!(sent("addProjectV2ItemById"), 0);
+    assert!(
+        !gateway.log().contains("unnamed mutation"),
+        "{}",
+        gateway.log()
+    );
+}
+
+/// Requires that a change of two repositories passes only where both are listed.
+#[track_caller]
+fn second_repository_counts(fx: &Fixture, github: &Forge) {
+    fx.config(&format!(
+        "{}{}allow.push = true\n",
+        github.table,
+        listed("github")
+    ));
+    let _gateway = fx.gateway(&[github.port]);
+    let ask = |body: &Value| {
+        let answer = probe(github.port, "POST", GRAPHQL, body);
+        answer["decision"].as_str().expect("a decision").to_owned()
+    };
+    for (name, field) in SECOND {
+        for (first, second, decided) in [
+            ("foo", "foo", "allow"),
+            ("foo", "bar", "refuse"),
+            ("bar", "foo", "refuse"),
+        ] {
+            let body = change(name, first, &[(field, id(field, second))]);
+            assert_eq!(ask(&body), decided, "{name} of {first} and {second}");
+        }
+    }
+    // This change has no way to name a duplicate, and `closeIssue` is the way.
+    for second in ["I_foo", "I_bar"] {
+        let state = json!({ "value": "CLOSED", "duplicateIssueId": second });
+        let body = change("updateIssue", "foo", &[("stateInput", state)]);
+        assert_eq!(ask(&body), "refuse", "updateIssue with {second}");
+    }
+}
+
+/// Requires that no setting opens the changes with the action `never`.
+#[track_caller]
+fn never_opens(fx: &Fixture, github: &Forge) {
+    fx.config(&format!("{}{}", github.table, opened("github", "")));
+    let gateway = fx.gateway(&[github.port]);
+    let never = |body: &Value| {
+        let answer = probe(github.port, "POST", GRAPHQL, body);
+        assert_eq!(answer["decision"], "refuse", "{body}: {answer:#}");
+        assert_eq!(answer["action"], "never", "{body}: {answer:#}");
+        answer["reason"].as_str().expect("a reason").to_owned()
+    };
+
+    for (name, field, value) in [
+        ("createIssue", "parentIssueId", json!("I_foo")),
+        (
+            "addSubIssue",
+            "subIssueUrl",
+            json!("https://github.com/acme/foo/issues/2"),
+        ),
+        ("createIssue", "projectV2Ids", json!(["PVT_1"])),
+        ("updateIssue", "projectV2Ids", json!(["PVT_1"])),
+        (
+            "createIssue",
+            "agentAssignment",
+            json!({ "baseRef": "main" }),
+        ),
+        (
+            "updateIssue",
+            "agentAssignment",
+            json!({ "baseRef": "main" }),
+        ),
+        (
+            "replaceActorsForAssignable",
+            "agentAssignment",
+            json!({ "baseRef": "main" }),
+        ),
+    ] {
+        // A text that only quotes the field is refused too, and REST takes it.
+        let quote = json!(format!("The field {field} is new"));
+        for more in [(field, value), ("body", quote.clone())] {
+            let mut more = vec![more];
+            if name == "addSubIssue" {
+                more.push(("subIssueId", id("subIssueId", "foo")));
+            }
+            let reason = never(&change(name, "foo", &more));
+            assert!(
+                reason.contains(field) && reason.contains("REST"),
+                "{name}: {reason}"
+            );
+        }
+        let path = "/api/v3/repos/acme/foo/issues";
+        let answer = probe(github.port, "POST", path, &json!({ "body": quote }));
+        assert_eq!(answer["decision"], "allow", "{field}: {answer:#}");
+    }
+
+    for name in BOARDS {
+        let body = mutation(
+            name,
+            &json!({ "projectId": "PVT_1", "repositoryId": "R_foo" }),
+        );
+        let reason = never(&body);
+        for part in BOARD {
+            assert!(reason.contains(part), "{name}: {reason}");
+        }
+        send_json("POST", github.port, GRAPHQL, &body).is(403);
+    }
+    assert!(
+        !gateway.log().contains("unnamed mutation"),
+        "{}",
+        gateway.log()
+    );
+
+    // The file does not open a move to another repository.
+    let body = mutation(
+        "transferIssue",
+        &json!({ "issueId": "I_foo", "repositoryId": "R_foo" }),
+    );
+    let answer = probe(github.port, "POST", GRAPHQL, &body);
+    assert_eq!(answer["decision"], "refuse", "{answer:#}");
+}
+
+/// VERIFIES services:session-gets-only-enabled-services
+#[test]
+fn setting_of_gh_stays_for_the_next_session() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let github = Forge::github(&fx);
+    fx.config(&github.table);
+    let login = fx.secret("login");
+    let own = [
+        (
+            "hosts.yml",
+            format!("github.com:\n    oauth_token: {login}\n"),
+        ),
+        ("config.yml", "aliases:\n    mine: issue list\n".to_owned()),
+    ];
+    for (name, text) in &own {
+        fx.write(format!("~/.config/gh/{name}"), text);
+    }
+    let run = |script: &str| fx.jail(&project, script).go().exits(0).stdout;
+
+    // `gh` has the alias `co` from the start, so this one has another name.
+    run("gh alias set look 'pr view'");
+    let list = run("gh alias list");
+
+    assert!(list.contains("look:") && list.contains("pr view"), "{list}");
+    assert!(!list.contains("mine"), "a setting of the host: {list}");
+    for (name, text) in &own {
+        assert_eq!(&fx.read(format!("~/.config/gh/{name}")), text, "{name}");
+    }
+}
+
 /// VERIFIES shipped-files:daily-work-passes-by-default
 #[test]
 fn daily_work_passes_by_default() {
@@ -948,10 +1460,120 @@ fn daily_work_passes_by_default() {
         decides(github.port, &github_work(), "allow");
         let (method, path, body, _) = &gitlab_work()[0];
         send_json(method, gitlab.port, path, body).is(201);
+
+        merges_reach_the_forge_only_on_a_listed_project(&github);
     }
 
+    board_stays_closed(&fx, &github, &clone);
+    second_repository_counts(&fx, &github);
+    never_opens(&fx, &github);
     needs_both(&fx, &github, "github", &github_work());
     needs_both(&fx, &gitlab, "gitlab", &gitlab_work());
+}
+
+/// Sends the bytes of a JSON body.
+#[track_caller]
+fn send_text(port: u16, path: &str, body: &str) -> Reply {
+    let kind = [("content-type", "application/json")];
+    send("POST", port, path, &kind, body.to_owned())
+}
+
+/// The bodies of a GraphQL request that hold one change in each form: alone,
+/// under an alias, in a fragment, as the second one, and with JSON escapes.
+fn forms_of(name: &str, input: &Value) -> [String; 5] {
+    let body = |query: &str| {
+        let comment = json!({ "subjectId": "I_foo", "body": "Text" });
+        let variables = json!({ "input": input, "comment": comment });
+        json!({ "query": query, "variables": variables }).to_string()
+    };
+    let call = format!("{name}(input: $input) {{ clientMutationId }}");
+    let head = "mutation Do($input: Input!, $comment: AddCommentInput!)";
+    let first = "addComment(input: $comment) { clientMutationId }";
+    let alone = body(&format!("{head} {{ {call} }}"));
+    // Each letter of the name and of the value of an approval, as an escape.
+    let mut escaped = alone.clone();
+    for word in [name, "APPROVE"] {
+        let letters = word
+            .bytes()
+            .map(|sign| format!("\\u{sign:04x}"))
+            .collect::<Vec<_>>();
+        escaped = escaped.replace(word, &letters.concat());
+    }
+    [
+        alone,
+        body(&format!("{head} {{ addComment: {call} }}")),
+        body(&format!(
+            "{head} {{ ...Part }} fragment Part on Mutation {{ {call} }}"
+        )),
+        body(&format!("{head} {{ {first} {call} }}")),
+        escaped,
+    ]
+}
+
+/// Tries each form of an approval and of a delete on GitHub, a text that only
+/// quotes one, and a body with no clear action.
+#[track_caller]
+fn forms_of_a_risk(github: &Forge) {
+    let review = "/api/v3/repos/acme/foo/pulls/1/reviews";
+    let comments = "/api/v3/repos/acme/foo/issues/1/comments";
+    let approves = "services.github.allow.approve";
+    github.forget();
+    let refused = |path: &str, body: &str, word: &str| {
+        send_text(github.port, path, body).is(403).says(&[word]);
+        let changed = |seen: &Seen| {
+            let question = seen.path == "/graphql" && !seen.text().contains("mutation");
+            seen.method != "GET" && !question
+        };
+        let seen = github.api.seen();
+        assert!(!seen.iter().any(changed), "{body}: {seen:?}");
+    };
+
+    for body in [r#"{"event":"APPROVE"}"#, r#"{"event":"\u0041PPROV\u0045"}"#] {
+        refused(review, body, approves);
+    }
+    let input = json!({ "pullRequestId": "PR_foo", "event": "APPROVE" });
+    for body in forms_of("addPullRequestReview", &input) {
+        refused(GRAPHQL, &body, approves);
+    }
+    let id = json!({ "id": "PR_foo" });
+    for query in [
+        "mutation($id: ID!) { addPullRequestReview(input: {pullRequestId: $id, event: APPROVE}) { clientMutationId } }",
+        "mutation($id: ID!, $event: PullRequestReviewEvent = APPROVE) { addPullRequestReview(input: {pullRequestId: $id, event: $event}) { clientMutationId } }",
+    ] {
+        let body = json!({ "query": query, "variables": id }).to_string();
+        refused(GRAPHQL, &body, approves);
+    }
+    let input = json!({ "workflowRunId": "WFR_1", "environmentIds": ["EN_1"] });
+    for body in forms_of("approveDeployments", &input) {
+        refused(GRAPHQL, &body, "approve");
+    }
+
+    let deletes = "services.github.allow.delete";
+    for body in forms_of("deleteIssue", &json!({ "issueId": "I_foo" })) {
+        refused(GRAPHQL, &body, deletes);
+    }
+
+    // No clear action.
+    for (path, body) in [
+        (review, r#"{"event":"#),
+        (GRAPHQL, r#"{"query":"#),
+        (GRAPHQL, r#"{"query":"mutation { addComment("}"#),
+        (GRAPHQL, r#"{"variables":{}}"#),
+    ] {
+        refused(path, body, "agents-bunker");
+    }
+    assert_eq!(github.web.lines(), [""; 0]);
+
+    // A text that only quotes the word of an approval or of a delete.
+    let comment = |text: &str| change("addComment", "foo", &[("body", json!(text))]);
+    let quoted = json!({ "event": "COMMENT", "body": "Say APPROVE" });
+    refused(GRAPHQL, &comment("APPROVE").to_string(), approves);
+    refused(review, &quoted.to_string(), approves);
+    send_json("POST", github.port, comments, &json!({ "body": "APPROVE" })).is(201);
+    send_json("POST", github.port, GRAPHQL, &comment("deleteIssue")).is(200);
+    let seen = github.api.seen();
+    let holds = |text: &str| seen.iter().any(|seen| seen.text().contains(text));
+    assert!(holds("APPROVE") && holds("deleteIssue"), "{seen:?}");
 }
 
 /// VERIFIES shipped-files:risky-actions-are-refused-by-default
@@ -979,6 +1601,8 @@ fn risky_actions_are_refused_by_default() {
             "the review reached the forge"
         );
     }
+
+    forms_of_a_risk(&github);
 
     for (forge, risks) in [(&github, github_risks()), (&gitlab, gitlab_risks())] {
         decides(forge.port, &risks, "refuse");
@@ -1013,6 +1637,13 @@ fn push_covers_every_way_to_change_a_ref() {
                     .is(403)
                     .says(&[&format!("services.{name}.allow.push")]);
             }
+            if name == "github" {
+                let more = ("agentAssignment", json!({ "baseRef": "main" }));
+                let body = change("createIssue", "foo", &[more]);
+                send_json("POST", forge.port, GRAPHQL, &body)
+                    .is(403)
+                    .says(&["agentAssignment"]);
+            }
             assert_eq!(forge.pushes(), 0);
         }
 
@@ -1020,6 +1651,140 @@ fn push_covers_every_way_to_change_a_ref() {
         let _gateway = fx.gateway(&[forge.port]);
         decides(forge.port, &pushes(name), "allow");
     }
+}
+
+/// The commands of a text for GitLab, and the action of each one.
+const COMMANDS: [(&str, &str); 9] = [
+    ("/approve", "approve"),
+    ("/submit_review requested_changes", "approve"),
+    ("/tag v1.0.0", "tags"),
+    ("/run_pipeline", "workflows"),
+    ("/rebase", "push"),
+    ("/create_merge_request fix", "push"),
+    ("/merge", "merge"),
+    ("/move acme/bar", "never"),
+    ("/clone acme/bar", "never"),
+];
+
+/// Requires that each command counts as its action, in each text of GitLab.
+#[track_caller]
+fn commands_have_their_actions(fx: &Fixture, gitlab: &Forge) {
+    let texts = [
+        ("POST", "issues", "description"),
+        ("PUT", "issues/1", "description"),
+        ("POST", "merge_requests", "description"),
+        ("PUT", "merge_requests/1", "description"),
+        ("POST", "issues/1/notes", "body"),
+        ("PUT", "issues/1/notes/2", "body"),
+        ("POST", "merge_requests/1/notes", "body"),
+        ("PUT", "merge_requests/1/notes/2", "body"),
+        ("POST", "issues/1/discussions", "body"),
+        ("POST", "merge_requests/1/discussions", "body"),
+        ("POST", "merge_requests/1/discussions/3/notes", "body"),
+        ("POST", "merge_requests/1/draft_notes", "note"),
+        ("PUT", "merge_requests/1/draft_notes/2", "note"),
+        ("POST", "repository/commits/main/comments", "note"),
+    ];
+    // Everything is open except the one action.
+    for off in ["approve", "tags", "workflows", "push", "merge", "never"] {
+        fx.config(&format!("{}{}", gitlab.table, opened("gitlab", off)));
+        let _gateway = fx.gateway(&[gitlab.port]);
+        for (method, place, field) in texts {
+            let path = format!("/api/v4/projects/acme%2Ffoo/{place}");
+            for (command, action) in COMMANDS {
+                let body = json!({ field: format!("Text\n{command}") });
+                let answer = probe(gitlab.port, method, &path, &body);
+                let refused = action == off || action == "never";
+                let decided = if refused { "refuse" } else { "allow" };
+                assert_eq!(
+                    answer["decision"], decided,
+                    "{method} {place} {command} with {off} off: {answer:#}"
+                );
+                assert!(
+                    !refused || answer["action"] == action,
+                    "{method} {place} {command}: {answer:#}"
+                );
+            }
+            let body = json!({ field: "Text\n/merged /approve" });
+            let answer = probe(gitlab.port, method, &path, &body);
+            assert_eq!(answer["decision"], "allow", "{method} {place}: {answer:#}");
+        }
+        // REST does the work of these changes.
+        for name in [
+            "createNote",
+            "updateNote",
+            "createDiscussion",
+            "createDiffNote",
+            "createImageDiffNote",
+            "createLatestDiffNote",
+            "updateImageDiffNote",
+            "workItemCreate",
+            "workItemUpdate",
+            "createIssue",
+            "updateIssue",
+            "mergeRequestCreate",
+            "mergeRequestUpdate",
+        ] {
+            let input = json!({ "projectPath": "acme/foo", "body": "Text" });
+            let answer = probe(gitlab.port, "POST", GRAPHQL, &mutation(name, &input));
+            assert_eq!(answer["decision"], "refuse", "{name}: {answer:#}");
+        }
+    }
+}
+
+/// VERIFIES shipped-files:gitlab-commands-count-as-actions
+#[test]
+fn gitlab_commands_count_as_actions() {
+    let fx = Fixture::new();
+    let gitlab = Forge::gitlab(&fx);
+    fx.config(&format!("{}{}", gitlab.table, listed("gitlab")));
+    let notes = "/api/v4/projects/acme%2Ffoo/issues/1/notes";
+    let json = "application/json";
+    let form = "application/x-www-form-urlencoded";
+    {
+        let _gateway = fx.gateway(&[gitlab.port]);
+        let comment = |path: &str, kind: &str, body: &str| {
+            let headers = [("content-type", kind)];
+            send("POST", gitlab.port, path, &headers, body.to_owned())
+        };
+        let in_query = format!("{notes}?body=%2Fapprove");
+        let part =
+            "--x\r\ncontent-disposition: form-data; name=\"body\"\r\n\r\n/approve\r\n--x--\r\n";
+        for (path, kind, body) in [
+            (notes, json, r#"{"body":"/approve"}"#),
+            (notes, json, r#"{"body":"\u002fappr\u006fve"}"#),
+            (&in_query, json, "{}"),
+            (notes, form, "body=%2Fapprove"),
+            (notes, json, r#"{"body":"Text\n/approve"}"#),
+            (notes, json, r#"{"body":"Text\r/approve"}"#),
+            (notes, form, "body=Text%0D%0A%2Fapprove"),
+            (notes, json, r#"{"body":" \t /approve"}"#),
+            (notes, json, r#"{"body":"/APPROVE"}"#),
+            (notes, "multipart/form-data; boundary=x", part),
+        ] {
+            comment(path, kind, body).is(403);
+        }
+        assert_eq!(gitlab.web.lines(), [""; 0]);
+
+        // The spaces and the escapes stand there for the comparison.
+        for (kind, body) in [
+            (json, r#"{ "body":  "See docs\u002fapprove" }"#),
+            (json, r#"{ "body":  "docs/approve" }"#),
+            (
+                json,
+                r#"{"body": "https://gitlab.com/acme/foo/-/tags/v1" }"#,
+            ),
+            (json, r#"{"body": "Do not write /approve here" }"#),
+            (json, r#"{"body": "/merged yesterday" }"#),
+            (form, "body=docs%2fapprove+it"),
+        ] {
+            gitlab.forget();
+            comment(notes, kind, body).is(201);
+            let seen = gitlab.web.seen();
+            assert_eq!(seen.last().expect("a comment").text(), body);
+        }
+    }
+    commands_have_their_actions(&fx, &gitlab);
 }
 
 /// VERIFIES shipped-files:gh-works-inside-a-clone
@@ -1162,11 +1927,11 @@ fn gitlab_token_is_rotated() {
         "[services.gitlab]\nport = {}\nrotate = true\n",
         gitlab.port
     ));
+    let before = moment_after(TWO_WEEKS);
     fx.ab(&["setup", "token", "gitlab"])
         .stdin(&format!("{}\n", gitlab.token))
         .go()
         .exits(0);
-    let before = moment_after(TWO_WEEKS);
 
     let _gateway = fx.gateway(&[gitlab.port]);
     // The rotation can end after the gateway listens.

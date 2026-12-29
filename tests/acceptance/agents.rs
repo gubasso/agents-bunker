@@ -1,6 +1,6 @@
 //! The tests of `SPEC-agents.md`.
 
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Component, Path, PathBuf};
 
@@ -75,6 +75,82 @@ fn arguments_reach_the_command_unchanged() {
         let outcome = fx.ab(&line).dir(&project).go().exits(0);
         let expected = [before, args].concat().join("\n") + "\n";
         assert_eq!(outcome.stdout, expected, "{line:?}");
+    }
+}
+
+/// VERIFIES agents:needed-login-is-an-accepted-risk
+#[test]
+fn folder_of_the_sessions_stands_in_an_argument() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    // Prints its arguments, and then the real path that the folder has here.
+    let show = "#!/bin/sh\nprintf '%s\\n' \"$@\"\ncd \"$FOO_HOME\" && pwd -P\n";
+    fx.script("bin/foo", show);
+    fx.script("bin/more", show);
+    let agent = |args: &str| {
+        let text = format!(
+            "description = \"An agent\"\ncommand = \"foo\"\nargs = [{args}]\nsession.folders = {{ FOO_HOME = \"data\" }}\n"
+        );
+        fx.catalog("agents/foo", &text);
+    };
+    agent(r#"'--deny={"{$FOO_HOME}"=1}', '--log={$FOO_HOME}/log', '$FOO_HOME'"#);
+    fx.catalog(
+        "agents/more",
+        "description = \"Another one\"\nextends = \"foo\"\ncommand = \"more\"\n",
+    );
+    fx.config(BIN);
+    let start = |command: &str| {
+        fx.ab(&["run", "--", command, "of-the-caller"])
+            .dir(&project)
+    };
+    // Requires the argument with that path, and returns the path.
+    let folder_of = |outcome: Outcome| {
+        let text = outcome.exits(0).stdout;
+        let folder = text.lines().last().expect("a path").to_owned();
+        let expected = format!(
+            "--deny={{\"{folder}\"=1}}\n--log={folder}/log\n$FOO_HOME\nof-the-caller\n{folder}\n"
+        );
+        assert_eq!(text, expected);
+        PathBuf::from(folder)
+    };
+    let own = "agents-bunker/clients/foo/data";
+
+    let odd = fx.mkdir("srv/a, b");
+    for command in ["foo", "more"] {
+        let outcome = start(command).env("XDG_DATA_HOME", &odd).go();
+        assert_eq!(folder_of(outcome), odd.join(own), "{command}");
+    }
+
+    // A link on the way is resolved, as the session sees it.
+    let disk = fx.mkdir("disk/share");
+    fx.mkdir("~/.local");
+    fx.link(&disk, "~/.local/share");
+    folder_of(start("foo").go());
+    let both = format!("\", \"~/.local\", \"{}\"]", disk.display());
+    fx.config(&BIN.replace("\"]", &both));
+    assert_eq!(folder_of(start("foo").go()), disk.join(own));
+    // The same for a folder of the caller.
+    let link = fx.link(fx.mkdir("disk/kept"), "srv/link");
+    fx.config(&format!("{BIN}writable = [\"$FOO_HOME\"]\n"));
+    folder_of(start("foo").env("FOO_HOME", &link).go());
+    fx.config(BIN);
+
+    // Another program can read these characters in another way.
+    for name in ["a\"b", "a*b", "a\\b"] {
+        let folder = fx.mkdir(format!("srv/{name}"));
+        let outcome = start("foo").env("XDG_DATA_HOME", &folder).go();
+        let outcome = outcome.exits(78).never_says(&["--deny", "of-the-caller"]);
+        let path = folder.display().to_string();
+        let forms = [path.escape_debug().to_string(), path];
+        let named = forms.iter().any(|form| outcome.stderr.contains(form));
+        assert!(named, "{name}: {}", outcome.stderr);
+    }
+
+    // The file names a folder that it does not have, or does not end the name.
+    for args in ["'{$OTHER_HOME}'", "'a{$FOO_HOME'"] {
+        agent(args);
+        let outcome = start("foo").go().exits(78).never_says(&["of-the-caller"]);
+        outcome.stderr_says(&["agents/foo.toml"]);
     }
 }
 
@@ -343,6 +419,10 @@ const LAYOUT: [&str; 19] = [
 /// single agent.
 const SHARED: [&str; 4] = ["~/.cache", "~/.local", "~/.local/share", "~/.local/state"];
 
+/// The folder in which Claude Code keeps a login for each profile. The name of a
+/// profile is free, so the agent file names the folder and no file.
+const PROFILES: [&str; 2] = ["~/.config/anthropic", "$ANTHROPIC_CONFIG_DIR"];
+
 /// The full path of an entry of a catalog file, with no `.`, `..`, or `/` at the
 /// end. A variable with no default of its own stays as it is.
 fn expand(fx: &Fixture, entry: &str) -> PathBuf {
@@ -425,13 +505,24 @@ fn agent_file_holds_only_its_own_needs() {
             .flat_map(paths_of)
             .map(|path| expand(&fx, &path))
             .collect();
+        let hidden = agent.file.get("hidden_folders");
+        let hidden: Vec<PathBuf> = hidden
+            .into_iter()
+            .flat_map(paths_of)
+            .map(|path| expand(&fx, &path))
+            .collect();
         // A login of this agent, a folder that holds one, or a file beside one in
         // a folder of the agent.
         let own = |path: &Path| {
-            logins.iter().any(|login| {
-                let folder = login.parent().expect("a folder");
-                login.starts_with(path) || (!in_layout(folder) && path.starts_with(folder))
-            })
+            let profiles = PROFILES.map(|folder| expand(&fx, folder));
+            let of_claude =
+                *name == "claude" && profiles.iter().any(|folder| path.starts_with(folder));
+            of_claude
+                || hidden.iter().any(|folder| path.starts_with(folder))
+                || logins.iter().any(|login| {
+                    let folder = login.parent().expect("a folder");
+                    login.starts_with(path) || (!in_layout(folder) && path.starts_with(folder))
+                })
         };
         assert!(
             listed.iter().any(|path| own(path)),
@@ -471,6 +562,52 @@ fn agent_file_holds_only_its_own_needs() {
 
 /// VERIFIES agents:login-is-hidden-where-possible
 #[test]
+fn login_of_a_profile_is_hidden() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    Agent::install(&fx, "claude");
+    fx.setup();
+    // An opened folder with the login of git stops the start.
+    std::fs::remove_file(fx.path("~/.config/git/credentials")).expect("no login of git");
+    // Claude Code keeps a login for each profile, whose name is free. The user
+    // opens the folder above.
+    for (opened, folder, named) in [
+        ("~/.config", "~/.config/anthropic", false),
+        ("~/kept", "~/kept/anthropic", true),
+    ] {
+        if named {
+            fx.set_env("ANTHROPIC_CONFIG_DIR", fx.mkdir(folder));
+        }
+        for exists in [false, true] {
+            for (config, args) in sessions("claude") {
+                fx.write(format!("{opened}/other"), "beside\n");
+                fx.config(&config.replace("{bin}\"", &format!("{{bin}}\", \"{opened}\"")));
+                let credentials = fx.path(format!("{folder}/credentials"));
+                let _ = std::fs::remove_dir_all(&credentials);
+                let file = credentials.join("work.json");
+                if exists {
+                    fx.write(&file, &format!("{}\n", fx.secret("login")));
+                }
+                let mut session = keep(&fx, &project, &args);
+                assert!(session.can(&format!("cat {opened}/other")));
+                let search = format!("grep -rls 'plante[d]' {folder} || true");
+                let nothing = (0, String::new());
+                let mut plain = fx.session(&project);
+                assert_eq!(session.run(&search), nothing, "{args:?}: {opened}");
+                assert_eq!(plain.run(&search), nothing, "no agent: {opened}");
+                // The host creates or replaces the login during the session.
+                fx.replace(&file, &format!("{}\n", fx.secret("login")));
+                fx.follow(&project, &mut session);
+                assert_eq!(session.run(&search), nothing, "{args:?}: {opened}, later");
+                fx.follow(&project, &mut plain);
+                assert_eq!(plain.run(&search), nothing, "no agent: {opened}, later");
+            }
+        }
+    }
+}
+
+/// VERIFIES agents:login-is-hidden-where-possible
+#[test]
 fn login_is_hidden_where_possible() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -485,7 +622,8 @@ fn login_is_hidden_where_possible() {
 
     for agent in &agents {
         let hidden = agent.login("visible_reason").is_none();
-        for file in agent.login_files() {
+        // The jail can show the folder of the sessions at another path.
+        for file in agent.login_files_in_the_jail() {
             let script =
                 format!("!if grep -qs 'plante[d]' {file}; then echo open; else echo closed; fi");
             let outcome = prompt(&fx, &project, &agent.command, &script).exits(0);
@@ -827,8 +965,9 @@ fn keep(fx: &Fixture, project: &Path, args: &[String]) -> Session {
     Session::start(fx.ab(&args).dir(project).command())
 }
 
-/// A server of `OpenCode` on the host, whose files name it in the two folders.
-fn server_of_opencode(state: &str, config: &str, named: bool) {
+/// A server of `OpenCode` on the host, whose files name it in the two folders. A
+/// variable can name them, and the user can open the state folder.
+fn server_of_opencode(state: &str, config: &str, named: bool, opened: bool) {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
     let password = fx.secret("server");
@@ -850,6 +989,11 @@ fn server_of_opencode(state: &str, config: &str, named: bool) {
             ),
             fx.replace(
                 format!("{}/service.json", folders[1]),
+                &format!("{{{login}}}\n"),
+            ),
+            // Each terminal has a file of its own.
+            fx.replace(
+                format!("{}/pty/one/service.json", folders[0]),
                 &format!("{{{login}}}\n"),
             ),
         ]
@@ -874,7 +1018,11 @@ fn server_of_opencode(state: &str, config: &str, named: bool) {
         fx.set_env("XDG_CONFIG_HOME", fx.mkdir(config));
     }
     let configure = |text: &str| {
-        let written = fx.config(text);
+        let written = if opened {
+            fx.config(&text.replace("{bin}\"", &format!("{{bin}}\", \"{state}\"")))
+        } else {
+            fx.config(text)
+        };
         if named {
             fx.write(
                 format!("{config}/agents-bunker/config.toml"),
@@ -883,9 +1031,9 @@ fn server_of_opencode(state: &str, config: &str, named: bool) {
         }
         fx.setup();
     };
-    // Outside the jail, the agent uses the server, and the search finds both
+    // Outside the jail, the agent uses the server, and the search finds all
     // files. There, /tmp also holds the files of other tests.
-    let outside = |files: &[PathBuf; 2]| {
+    let outside = |files: &[PathBuf; 3]| {
         let look = fx.start(&["look"]).dir(&project).env("FOLDERS", &fx.home);
         let outcome = look.go().exits(0);
         let (answer, found) = outcome.stdout.split_once("== files\n").expect("files");
@@ -1041,6 +1189,7 @@ fn supervisor_of_claude() {
     }
     outer.push("--".to_owned());
 
+    state_of_claude(&fx, "~/.claude");
     let host = fx.start(&["keep"]).under(outer.clone()).go().exits(0);
     assert_eq!(host.stdout, format!("{shown}/demo/control.sock\n"));
     for (config, args) in sessions("claude") {
@@ -1056,8 +1205,9 @@ fn supervisor_of_claude() {
 #[test]
 fn agent_uses_no_server_outside() {
     // The user can also name the folders of an agent by a variable.
-    server_of_opencode("~/.local/state", "~/.config", false);
-    server_of_opencode("~/kept/state", "~/kept/config", true);
+    server_of_opencode("~/.local/state", "~/.config", false, false);
+    server_of_opencode("~/kept/state", "~/kept/config", true, false);
+    server_of_opencode("~/.local/state", "~/.config", false, true);
     supervisor_of_claude();
 }
 
@@ -1066,6 +1216,466 @@ fn agent_uses_no_server_outside() {
 fn codex_uses_no_server_outside() {
     server_of_codex("~/.codex", false);
     server_of_codex("~/kept/codex", true);
+}
+
+/// The configuration that opens a folder for reading or for writing.
+fn opens(list: &str, folder: &str) -> String {
+    if list == "writable" {
+        format!("{BIN}writable = [\"{folder}\"]\n")
+    } else {
+        BIN.replace("\"]", &format!("\", \"{folder}\"]"))
+    }
+}
+
+/// VERIFIES agents:agent-uses-no-server-outside
+#[test]
+fn opened_home_shows_an_empty_folder_of_the_host_agent() {
+    for (name, folder, login) in [
+        ("codex", "~/.codex", "auth.json"),
+        ("pi", "~/.pi", "agent/auth.json"),
+    ] {
+        for list in ["writable", "read_only"] {
+            // The host can have the agent, or no folder of it.
+            for exists in [true, false] {
+                let case = format!("{name}, {list}, {exists}");
+                let fx = Fixture::new();
+                let project = fx.repository("~/Projects/foo");
+                std::fs::remove_file(fx.path("~/.config/git/credentials")).expect("no login");
+                let agent = Agent::install(&fx, name);
+                let login = format!("{folder}/{login}");
+                let secret = format!("{}\n", fx.secret("login"));
+                if exists {
+                    fx.write(&login, &secret);
+                }
+                fx.config(&opens(list, "~/"));
+
+                let script = format!("!stat -c %a {folder}; ls -A {folder}; echo end");
+                for turn in 1..=2 {
+                    let outcome = prompt(&fx, &project, &agent.command, &script).exits(0);
+                    let expected = format!("answer {turn}\n700\nend\n");
+                    assert_eq!(outcome.stdout, expected, "{case}");
+                }
+                if exists {
+                    assert_eq!(fx.read(&login), secret, "{case}");
+                } else {
+                    let new = fx.path(folder);
+                    let mode = new.metadata().expect("the folder").mode();
+                    assert_eq!(mode & 0o777, 0o700, "{case}");
+                    let count = std::fs::read_dir(&new).expect("the folder").count();
+                    assert_eq!(count, 0, "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// VERIFIES agents:agent-uses-no-server-outside
+/// VERIFIES agents:sessions-have-a-folder-of-their-own
+#[test]
+fn folder_of_the_sessions_stands_on_a_hidden_folder() {
+    // The file `own` extends `tool`, which names the folder too and is not in use.
+    for command in ["opencode", "tool", "own"] {
+        let name = if command == "own" { "tool" } else { command };
+        for list in ["", "writable", "read_only"] {
+            let case = format!("{command}, {list}");
+            let fx = Fixture::new();
+            let project = fx.repository("~/Projects/foo");
+            let folder = format!("~/.local/share/{name}");
+            let (command, state) = if name == "opencode" {
+                let agent = Agent::install(&fx, name);
+                (agent.command, agent.state)
+            } else {
+                fx.catalog(
+                    "agents/tool",
+                    "description = \"A tool\"\ncommand = \"tool\"\n\
+                     hidden_folders = [\"$XDG_DATA_HOME/tool\"]\n\
+                     session.folders = { \"$XDG_DATA_HOME/tool\" = \"data\" }\n",
+                );
+                let script = format!(
+                    "#!/bin/sh\necho one >> {folder}/prompts || exit 1\n\
+                     echo \"answer $(grep -c . {folder}/prompts)\"\neval \"${{1#?}}\"\n"
+                );
+                fx.catalog(
+                    "agents/own",
+                    "description = \"A tool\"\nextends = \"tool\"\ncommand = \"own\"\n",
+                );
+                fx.script(format!("bin/{command}"), &script);
+                (command.to_owned(), format!("{CLIENTS}/tool/data"))
+            };
+            let secret = format!("{}\n", fx.secret("login"));
+            let host = ["auth.json", "opencode.db"].map(|file| format!("{folder}/{file}"));
+            for file in &host {
+                fx.write(file, &secret);
+            }
+            fx.write("~/.local/share/other/note", "a note\n");
+            fx.config(&if list.is_empty() {
+                BIN.to_owned()
+            } else {
+                opens(list, "~/.local/share")
+            });
+
+            let script = "!grep -rs 'plante[d]-' ~/.local/share || echo none";
+            for turn in 1..=2 {
+                let outcome = prompt(&fx, &project, &command, script).exits(0);
+                let expected = format!("answer {turn}\nnone\n");
+                assert_eq!(outcome.stdout, expected, "{case}");
+            }
+            for file in &host {
+                assert_eq!(fx.read(file), secret, "{case}");
+            }
+            assert!(!fx.exists(format!("{folder}/prompts")), "{case}: the host");
+            let prompts = fx.read(format!("{state}/prompts"));
+            assert_eq!(prompts.lines().count(), 2, "{case}");
+            let read = ["grep -q note ~/.local/share/other/note"];
+            assert_eq!(fx.can(&project, &read), [!list.is_empty()], "{case}");
+        }
+    }
+}
+
+/// The user opens folders with no login of git in them.
+fn without_git_login(fx: &Fixture) {
+    std::fs::remove_file(fx.path("~/.config/git/credentials")).expect("no login of git");
+}
+
+/// The files of a server and a login of `OpenCode` on the host.
+const SERVER: [&str; 4] = [
+    "~/.local/share/opencode/auth.json",
+    "~/.local/state/opencode/service.json",
+    "~/.local/state/opencode/pty/one/service.json",
+    "~/.config/opencode/service.json",
+];
+
+/// Starts such a server, or replaces its files. Each one holds the password.
+fn server_files(fx: &Fixture) {
+    let password = fx.secret("server");
+    for file in SERVER {
+        fx.replace(file, &format!("{{\"password\": \"{password}\"}}\n"));
+    }
+}
+
+/// The configuration that opens the folders above these files.
+const ABOVE: &str = "writable = [\"~/.config\", \"~/.local/share\", \"~/.local/state\"]\n";
+
+/// Finds each planted secret in the opened folders.
+const SEARCH: &str = "grep -rls 'plante[d]-' ~/.config ~/.local || true";
+
+/// VERIFIES agents:agent-uses-no-server-outside
+#[test]
+fn each_session_hides_the_server_of_another_agent() {
+    let nothing = || (0, String::new());
+    // A line for the file or the folder itself opens nothing either.
+    let lines = [
+        ABOVE,
+        "writable = [\"~/.config\", \"~/.local\", \"~/.config/opencode\", \"~/.local/share/opencode\", \"~/.local/state/opencode/pty\"]\n",
+    ];
+    for (case, args) in [
+        ("no agent", &["run", "--", "keep"][..]),
+        ("codex", &["run", "--profile", "codex", "--", "keep"]),
+        ("a user file", &["run", "--profile", "mine", "--", "keep"]),
+    ] {
+        for line in lines {
+            let fx = Fixture::new();
+            let project = fx.repository("~/Projects/foo");
+            without_git_login(&fx);
+            fx.catalog(
+                "agents/mine",
+                "description = \"An agent\"\ncommand = \"mine\"\nwritable = [\"~/.config/mine\"]\n",
+            );
+            fx.mkdir("~/.config/mine");
+            server_files(&fx);
+            fx.write("~/.config/opencode/opencode.json", &fx.secret("settings"));
+            fx.config(&format!("{BIN}{line}"));
+            let args: Vec<String> = args.iter().map(|&arg| arg.to_owned()).collect();
+            let mut session = keep(&fx, &project, &args);
+            assert_eq!(session.run(SEARCH), nothing(), "{case}: {line}");
+            assert!(session.can("echo a > ~/.config/a"), "{case}: {line}");
+            assert_eq!(fx.read("~/.config/a"), "a\n", "{case}: {line}");
+
+            // The server replaces its files, and writes one more.
+            server_files(&fx);
+            fx.write("~/.local/state/opencode/more.json", &fx.secret("more"));
+            fx.follow(&project, &mut session);
+            assert_eq!(session.run(SEARCH), nothing(), "{case}, later: {line}");
+        }
+    }
+}
+
+/// VERIFIES agents:agent-uses-no-server-outside
+#[test]
+fn missing_hidden_folder_stops_nothing() {
+    const FOLDERS: [&str; 5] = [
+        "~/.config/opencode",
+        "~/.local/state/opencode",
+        "~/.local/share/opencode",
+        "~/.codex",
+        "~/.pi",
+    ];
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    without_git_login(&fx);
+    fx.mkdir("~/.local/share");
+    fx.mkdir("~/.local/state");
+    let made = |when: &str, expected: &[&str]| {
+        let found = FOLDERS.iter().filter(|folder| fx.exists(folder));
+        let found: Vec<&str> = found.copied().collect();
+        assert_eq!(found, expected, "{when}");
+    };
+
+    // Nothing opens a folder above.
+    let quiet = |outcome: Outcome| {
+        let outcome = outcome.exits(0).says(&[RAN]);
+        outcome.never_says(&["opencode", ".codex", ".pi", "anthropic"]);
+    };
+    quiet(fx.jail(&project, RUNS).go());
+    let read = FOLDERS.map(|folder| format!("ls -d {folder}"));
+    let read = read.each_ref().map(String::as_str);
+    assert_eq!(fx.can(&project, &read), [false; 5]);
+    made("with no list", &[]);
+
+    // A list makes those in the opened folders, for the server that starts later.
+    // A variable can name a folder that does not exist.
+    fx.config(&format!("[jail]\n{ABOVE}"));
+    let gone = fx.path("~/gone");
+    quiet(
+        fx.jail(&project, RUNS)
+            .env("ANTHROPIC_CONFIG_DIR", &gone)
+            .go(),
+    );
+    assert!(!gone.exists(), "a new folder for the variable");
+    made("with a list", &FOLDERS[..3]);
+    for folder in &FOLDERS[..3] {
+        let rights = fx.path(folder).metadata().expect("the folder").mode();
+        assert_eq!(rights & 0o777, 0o700, "{folder}");
+        std::fs::remove_dir(fx.path(folder)).expect("an empty folder");
+    }
+    let mut session = fx.session(&project);
+    server_files(&fx);
+    fx.follow(&project, &mut session);
+    assert_eq!(session.run(SEARCH), (0, String::new()));
+
+    // Such a folder that cannot come could show the files of a later server.
+    let shut = fx.mkdir("~/shut");
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o500)).expect("the mode");
+    fx.catalog(
+        "agents/mine",
+        "description = \"An agent\"\ncommand = \"mine\"\nhidden_folders = [\"~/shut/mine\"]\n",
+    );
+    fx.config("[jail]\nread_only = [\"~/shut\"]\n");
+    let outcome = fx.jail(&project, RUNS).go().exits(70);
+    outcome.never_says(&[RAN]).stderr_says(&["/shut/mine"]);
+    fx.config(&format!("[jail]\n{ABOVE}"));
+
+    // The present rule on the value of a variable holds here too.
+    let start = fx.jail(&project, RUNS).env("ANTHROPIC_CONFIG_DIR", "docs");
+    let outcome = start.go().exits(78).never_says(&[RAN]);
+    outcome.stderr_says(&["ANTHROPIC_CONFIG_DIR"]);
+}
+
+/// VERIFIES agents:agent-uses-no-server-outside
+/// VERIFIES jail:read-only-inside-writable
+#[test]
+fn hidden_folder_behind_a_link_stays_hidden() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    without_git_login(&fx);
+    let real = fx.mkdir("~/Projects/dotfiles/opencode");
+    fx.link(&real, "~/.config/opencode");
+    let search = "grep -rls 'plante[d]-' ~/Projects ~/.config || true";
+    for config in ["", "[jail]\nread_only = [\"~/.config\"]\n"] {
+        fx.config(config);
+        server_files(&fx);
+        let mut session = fx.session(&project);
+        assert_eq!(session.run(search), (0, String::new()), "{config}");
+        server_files(&fx);
+        fx.follow(&project, &mut session);
+        assert_eq!(session.run(search), (0, String::new()), "{config}, later");
+    }
+    assert!(
+        real.join("service.json").exists(),
+        "the file is in its place"
+    );
+
+    // A session can change this link.
+    fx.config("[jail]\nwritable = [\"~/.config\"]\n");
+    let outcome = fx.jail(&project, RUNS).go().exits(78).never_says(&[RAN]);
+    outcome.stderr_says(&["/.config/opencode"]);
+}
+
+/// VERIFIES agents:agent-uses-no-server-outside
+/// VERIFIES agents:sessions-have-a-folder-of-their-own
+#[test]
+fn list_or_variable_opens_no_hidden_folder() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    without_git_login(&fx);
+    fx.write("~/.foo/login", "a login\n");
+    fx.write("~/.foo/open", "open\n");
+    fx.write("~/.foo/inner/b", "b\n");
+    let run = "#!/bin/sh\nfor script; do :; done\neval \"$script\"\n";
+    let agent = |name: &str, text: &str| {
+        fx.script(format!("bin/{name}"), run);
+        let text = format!("description = \"An agent\"\ncommand = \"{name}\"\n{text}\n");
+        fx.catalog(&format!("agents/{name}"), &text);
+    };
+    let hides = "hidden_folders = [\"~/.foo\"]\n";
+    agent(
+        "first",
+        &format!("{hides}session.folders = {{ FOO_HOME = \"data\" }}"),
+    );
+    agent("above", "extends = \"first\"\nread_only = [\"~/\"]");
+    // Only a line for a path inside the folder counts, with an agent in use that
+    // names the folder.
+    agent(
+        "inside",
+        "extends = \"first\"\nread_only = [\"~/.foo/open\"]",
+    );
+    agent("whole", &format!("{hides}read_only = [\"~/.foo\"]"));
+    agent("other", "read_only = [\"~/.foo\"]");
+    fx.config(BIN);
+    let script = "for file in login open inner/b; do cat ~/.foo/$file 2>/dev/null; done; true";
+    for (name, shown) in [
+        ("first", ""),
+        ("above", ""),
+        ("inside", "open\n"),
+        ("whole", ""),
+        ("other", ""),
+    ] {
+        let start = fx.ab(&["run", "--", name, script]).dir(&project);
+        assert_eq!(start.go().exits(0).stdout, shown, "{name}");
+    }
+    // The same holds for the lists of the configuration.
+    let all = "~/\", \"~/.foo\", \"~/.foo/inner";
+    for (line, shown) in [
+        ("~/.foo/", ""),
+        ("~/", ""),
+        ("~/.foo/open", "open\n"),
+        (all, "b\n"),
+    ] {
+        fx.config(&BIN.replace("\"]", &format!("\", \"{line}\"]")));
+        for (args, shown) in [
+            (&["run", "--", "sh", "-c", script][..], ""),
+            (&["run", "--", "other", script], ""),
+            (&["run", "--", "first", script], shown),
+        ] {
+            let outcome = fx.ab(args).dir(&project).go().exits(0);
+            assert_eq!(outcome.stdout, shown, "{line}, {args:?}");
+        }
+    }
+
+    // The caller gives a session such a folder, or one inside it. No line helps.
+    let line = "writable = [\"$FOO_HOME\"]\n";
+    fx.link(fx.path("~/.foo"), "~/way");
+    fx.link(fx.path("~/.foo/inner"), "~/inside");
+    for config in [
+        BIN.replace("\"]", "\", \"~/.foo/\"]"),
+        format!("{BIN}{line}"),
+        format!("{BIN}writable = [\"~/.foo\", \"~/.foo/inner\"]\n"),
+    ] {
+        fx.config(&config);
+        for folder in ["~/.foo", "~/.foo/inner", "~/way", "~/inside"] {
+            let start = fx.ab(&["run", "--", "first", RUNS]).dir(&project);
+            let outcome = start.env("FOO_HOME", fx.path(folder)).go().exits(78);
+            let outcome = outcome.never_says(&[RAN, "writable = ", "read_only = "]);
+            outcome.stderr_says(&["FOO_HOME", "unset", "copy"]);
+        }
+    }
+    // The same for the shipped files.
+    for (name, variable, folder) in [
+        ("codex", "CODEX_HOME", "~/.codex"),
+        ("pi", "PI_CODING_AGENT_DIR", "~/.pi/agent"),
+    ] {
+        let agent = Agent::install(&fx, name);
+        fx.config(&format!("{BIN}writable = [\"${variable}\"]\n"));
+        let start = fx.ab(&["run", "--", &agent.command, "hello"]).dir(&project);
+        let outcome = start.env(variable, fx.mkdir(folder)).go().exits(78);
+        let outcome = outcome.never_says(&["answer", "writable = "]);
+        outcome.stderr_says(&[variable, "unset", "copy"]);
+    }
+}
+
+/// VERIFIES agents:sessions-have-a-folder-of-their-own
+/// VERIFIES jail:masked-folder-keeps-named-parts
+#[test]
+fn folder_of_the_sessions_is_closed_to_another_agent() {
+    for list in ["writable", "read_only"] {
+        let fx = Fixture::new();
+        let project = fx.repository("~/Projects/foo");
+        let codex = Agent::install(&fx, "codex");
+        let other = Agent::install(&fx, "pi");
+        fx.config(&opens(list, "~/.local/share"));
+        fx.mkdir("~/.local/share");
+        let data = fx.path("~/.local/share/agents-bunker");
+        fx.jail(&project, "true").go().exits(0);
+        let mode = data.metadata().expect("the data folder").mode();
+        assert_eq!(mode & 0o777, 0o700, "{list}");
+
+        let ask = |agent: &Agent, script: &str| {
+            let outcome = prompt(&fx, &project, &agent.command, &format!("!{script}"));
+            outcome.exits(0).stdout
+        };
+        let secret = fx.secret("login");
+        let login = fx.write(format!("{}/auth.json", codex.state), &secret);
+        // A later start with a line for a part of the folder.
+        let part = codex.state.clone();
+        for line in ["~/.local/share", &part] {
+            fx.config(&opens(list, line));
+            let case = format!("{list}, {line}");
+            let search = "grep -rls 'plante[d]-' ~/.local/share || true";
+            let plant = format!("mkdir -p {part}; echo new > {part}/hooks.json; true");
+            let script = format!("{search}; {plant}");
+            let plain = fx.jail(&project, &script).go().exits(0);
+            assert_eq!(plain.stdout, "", "{case}");
+            let answer = ask(&other, &script);
+            assert_eq!(answer.lines().count(), 1, "{case}: {answer}");
+            // The next session of the agent has its login, and no file of the others.
+            fx.config(&opens(list, "~/.local/share"));
+            let look = format!("ls {part}/hooks.json 2>/dev/null; grep -c . {part}/auth.json");
+            let answer = ask(&codex, &look);
+            assert!(answer.ends_with("\n1\n"), "{case}: {answer}");
+            assert_eq!(answer.lines().count(), 2, "{case}: {answer}");
+        }
+        assert_eq!(fx.read(&login), secret, "{list}");
+        assert!(!fx.exists(format!("{part}/hooks.json")), "{list}");
+    }
+}
+
+/// VERIFIES agents:sessions-have-a-folder-of-their-own
+#[test]
+fn one_login_file_is_enough() {
+    const REASON: &str = "The tool renews its login in this place";
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.script("bin/tool", "#!/bin/sh\necho ran\n");
+    fx.catalog(
+        "agents/tool",
+        &format!(
+            "description = \"A tool\"\ncommand = \"tool\"\nsession.folders = {{ TOOL_HOME = \"home\" }}\n\
+             login = {{ files = [\"$TOOL_HOME/auth\", \"$TOOL_HOME/servers\"], visible_reason = \"{REASON}\" }}\n"
+        ),
+    );
+    fx.config(BIN);
+    let own = format!("{CLIENTS}/tool/home");
+    let start = || {
+        let start = fx.ab(&["run", "--", "tool"]).dir(&project);
+        start.go().exits(0).says(&["ran"])
+    };
+    let place = "agents-bunker/clients/tool/home";
+    for name in ["servers", "auth"] {
+        let file = fx.write(format!("{own}/{name}"), "a login\n");
+        start().never_says(&[REASON]);
+        std::fs::remove_file(file).expect("the login goes");
+        start().stderr_says(&[REASON, place]);
+    }
+
+    // The shipped files name a second one for the logins of MCP servers.
+    for (name, files) in [
+        ("codex", ["auth.json", ".credentials.json"]),
+        ("pi", ["auth.json", "mcp-auth.json"]),
+    ] {
+        let agent = Agent::install(&fx, name);
+        let files = files.map(|file| format!("{}/{file}", agent.state));
+        assert_eq!(agent.login_files(), files, "{name}");
+    }
 }
 
 /// The content of each file below some paths of the host, and the folders. Two
@@ -1121,14 +1731,18 @@ fn session_changes_no_code_of_its_agent() {
         }
         let path = |name: &str| format!("{folder}/{name}");
         let text = "{ \"kept\": true }\n";
-        for name in ["settings.json", "skills/one/SKILL.md", "plugins/one/run"] {
+        for name in [
+            "settings.json",
+            "skills/one/SKILL.md",
+            "plugins/cache/one/run",
+        ] {
             fx.write(path(name), text);
         }
         fx.write("~/.claude.json", text);
         let present = [
             path("settings.json"),
             path("skills/one/SKILL.md"),
-            path("plugins/one/run"),
+            path("plugins/cache/one/run"),
         ];
         let missing = [
             "workflows/one.md",
@@ -1166,6 +1780,15 @@ fn session_changes_no_code_of_its_agent() {
     }
 }
 
+/// Creates the state that a session of Claude Code keeps. With a part missing,
+/// no session starts.
+fn state_of_claude(fx: &Fixture, folder: &str) {
+    for name in ["projects", "plans", "tasks"] {
+        fx.mkdir(format!("{folder}/{name}"));
+    }
+    fx.write(format!("{folder}/history.jsonl"), "");
+}
+
 /// VERIFIES agents:session-changes-no-code-of-its-agent
 #[test]
 fn session_reads_the_scripts_of_its_agent() {
@@ -1173,7 +1796,11 @@ fn session_reads_the_scripts_of_its_agent() {
         let fx = Fixture::new();
         let project = fx.repository("~/Projects/foo");
         fx.script("bin/claude", "#!/bin/sh\nexec sh\n");
-        let folder = fx.mkdir(folder);
+        // The agent file names the usual folder too.
+        for folder in ["~/.claude", folder] {
+            state_of_claude(&fx, folder);
+        }
+        let folder = fx.path(folder);
         if named {
             fx.set_env("CLAUDE_CONFIG_DIR", &folder);
         }
@@ -1190,6 +1817,59 @@ fn session_reads_the_scripts_of_its_agent() {
             }
             let root = folder.to_str().expect("a path of text");
             changes_nothing(&fx, &mut session, &[root], &scripts);
+        }
+    }
+}
+
+/// VERIFIES agents:session-changes-no-code-of-its-agent
+#[test]
+fn data_of_a_plugin_stays_on_its_side() {
+    for (folder, named) in [("~/.claude", false), ("~/.claude-work", true)] {
+        let fx = Fixture::new();
+        let project = fx.repository("~/Projects/foo");
+        fx.script("bin/claude", "#!/bin/sh\nexec sh\n");
+        for folder in ["~/.claude", folder] {
+            state_of_claude(&fx, folder);
+        }
+        if named {
+            fx.set_env("CLAUDE_CONFIG_DIR", fx.path(folder));
+        }
+        let plugins = fx.path(format!("{folder}/plugins"));
+        let script = plugins.join("cache/shop/one/hook");
+        fx.script(&script, "#!/bin/sh\necho kept\n");
+        let mut files = vec![script.display().to_string()];
+        for name in [
+            "marketplaces/shop/list.json",
+            "installed_plugins.json",
+            "known_marketplaces.json",
+        ] {
+            let file = fx.write(plugins.join(name), "kept\n");
+            files.push(file.display().to_string());
+        }
+        // A plugin can keep a login of its own, and only the four parts show.
+        let token = format!("{}\n", fx.secret("plugin"));
+        let login = fx.write(plugins.join("data/one/token"), &token);
+        fx.write(plugins.join("other.json"), &token);
+        for (config, args) in sessions("claude") {
+            fx.config(&config);
+            fx.setup();
+            let mut session = keep(&fx, &project, &args);
+            for file in &files {
+                assert!(session.can(&format!("grep -q kept {file}")), "{file}");
+            }
+            assert_eq!(session.run(&files[0]), (0, "kept\n".to_owned()));
+            let root = plugins.display().to_string();
+            changes_nothing(&fx, &mut session, &[&root], &files);
+
+            let search = format!("grep -rls 'plante[d]' {root} || true");
+            assert_eq!(session.run(&search), (0, String::new()), "{args:?}");
+            assert!(!session.can(&format!("test -e {root}/data/one/token")));
+            let data = format!("{root}/data/one");
+            let write = format!("mkdir -p {data} && echo new > {data}/state && cat {data}/state");
+            assert_eq!(session.run(&write), (0, "new\n".to_owned()), "{args:?}");
+            drop(session);
+            assert_eq!(fx.read(&login), token);
+            assert!(!plugins.join("data/one/state").exists(), "{args:?}");
         }
     }
 }

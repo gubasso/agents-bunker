@@ -120,16 +120,16 @@ action = "notes"
 methods = ["POST"]
 path = "/graphql"
 graphql = { mutations = ["addNote"] }
-project = { id_field = "variables.project", lookup = { method = "GET", path = "/api/items/{id}", body = "", field = "project.name" } }
+project = { id_field = "project", lookup = { method = "GET", path = "/api/items/{id}", body = "", field = "project.name" } }
 reason = "A note through GraphQL is daily work"
 "#;
 
-/// Answers as the service of `DEMO`: the item 7 belongs to `acme/foo`, the item
-/// 8 to `other/lib`, and no other item exists.
+/// Answers as the service of `DEMO`: the items 7 and 9 belong to `acme/foo`, the
+/// item 8 to `other/lib`, and no other item exists.
 pub fn demo_server() -> Server {
     let item = |name: &str| Answer::json(200, &json!({ "project": { "name": name } }));
     Server::start(move |seen| match seen.path.as_str() {
-        "/api/items/7" => item("acme/foo"),
+        "/api/items/7" | "/api/items/9" => item("acme/foo"),
         "/api/items/8" => item("other/lib"),
         path if path.starts_with("/api/items/") && seen.method == "GET" => {
             Answer::json(404, &json!({ "message": "no such item" }))

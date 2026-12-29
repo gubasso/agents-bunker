@@ -1,13 +1,16 @@
 //! The tests of `SPEC-gateway.md`.
 
 use std::fmt::Write as _;
+use std::fs;
 use std::io::Write as _;
 use std::net::{Ipv4Addr, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use crate::support::broken::{Broken, read_until};
+use crate::support::fixture::base64_forms;
 use crate::support::forge::Forge;
 use crate::support::http::{Answer, Server, get, send, send_bytes, send_json, try_send};
 use crate::support::process::{LIMIT, listeners, loopback, signal, throughout};
@@ -72,6 +75,37 @@ fn credential_is_added_on_the_host() {
         !format!("{reply:?}{}", reply.text()).contains(&demo.token),
         "the client got the token"
     );
+
+    // The service wants the token in the base64 form.
+    fx.write(file, &text.replace("Bearer {token}", "Basic {basic:foo}"));
+    let other = fx.port();
+    fx.config(
+        &demo
+            .table
+            .replace(&demo.port.to_string(), &other.to_string()),
+    );
+    let mut again = fx.gateway(&[other]);
+    server.forget();
+    let reply = send("GET", other, "/api/a", &dummies, "").is(200);
+    let pair = format!("foo:{}", demo.token);
+    let forms = base64_forms(&pair);
+    let sent = server.seen()[0].header("authorization");
+    // The form in the test leaves out the last letters.
+    let start = format!("Basic {}", forms[0]);
+    let length = "Basic ".len() + pair.len().div_ceil(3) * 4;
+    assert!(
+        sent.starts_with(&start) && sent.len() == length,
+        "the credential is {sent}"
+    );
+    let refused = send("GET", other, "/api/tokens/self", &dummies, "").is(403);
+    let doctor = fx.ab(&["doctor", "tokens", "--json"]).go();
+    signal("TERM", again.process.0.id());
+    again.process.wait(LIMIT);
+    let printed = format!("{reply:?}{refused:?}{doctor:?}{}", again.log());
+    let printed = format!("{printed}{}{}", reply.text(), refused.text());
+    for form in forms.iter().chain([&demo.token]) {
+        assert!(!printed.contains(form.as_str()), "a message holds {form}");
+    }
 }
 
 /// VERIFIES gateway:unmatched-request-is-refused
@@ -137,8 +171,7 @@ fn unclear_request_is_refused() {
         "/api/notes",
         &json!({ "text": "no project" }),
     )
-    .is(403)
-    .says(&["project", "unknown"]);
+    .is(403);
 
     assert!(
         server.lines().iter().all(|line| line == "GET /api/items/9"),
@@ -177,6 +210,18 @@ methods = ["DELETE"]
 path = "/api/comments/**"
 reason = "A delete is the user's"
 "#;
+
+const MIB: usize = 1024 * 1024;
+
+/// A `multipart/form-data` body with the boundary `cut`: a file of that size,
+/// and after it a field with the text `delete`.
+fn upload(size: usize, field: &str) -> String {
+    let head = "--cut\r\nContent-Disposition: form-data; name=";
+    let file = "x".repeat(size);
+    format!(
+        "{head}\"file\"; filename=\"a\"\r\n\r\n{file}\r\n{head}\"{field}\"\r\n\r\ndelete\r\n--cut--\r\n"
+    )
+}
 
 /// VERIFIES gateway:ambiguous-request-is-refused
 #[test]
@@ -221,16 +266,22 @@ fn ambiguous_request_is_refused() {
         (&absolute, host.clone(), ""),
         (get, with("Connection: Upgrade\r\nUpgrade: websocket"), ""),
         (post, with("Transfer-Encoding: gzip, chunked"), chunks),
+        (
+            post,
+            with("Content-Length: 11\r\nTransfer-Encoding: chunked"),
+            chunks,
+        ),
+        (post, with("Content-Length: 1\r\nContent-Length: 2"), "ab"),
         ("GET /api/items%zz", host.clone(), ""),
         ("GET /api/items%2", host.clone(), ""),
         ("GET /api/items%00", host.clone(), ""),
         ("GET /api/items%c0%ae", host.clone(), ""),
         ("GET /api/items%ff", host.clone(), ""),
     ] {
-        // The rule gives no status here, and no answer is a refusal too.
+        // A request that is not valid HTTP can also get a 400.
         let status = send(line, &headers, body);
         assert!(
-            status.is_none_or(|status| (400..600).contains(&status)),
+            matches!(status, Some(400 | 403)),
             "{line} {headers:?}: {status:?}"
         );
         assert_eq!(server.lines(), [""; 0], "{line} {headers:?}");
@@ -238,11 +289,7 @@ fn ambiguous_request_is_refused() {
 
     let form = ("content-type", "application/x-www-form-urlencoded");
     let parts = ("content-type", "multipart/form-data; boundary=cut");
-    let part = |name: &str| {
-        format!(
-            "--cut\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\ndelete\r\n--cut--\r\n"
-        )
-    };
+    let part = |name: &str| upload(0, name);
     let comment = |headers: &[(&str, &str)], body: &str| {
         let body = body.to_owned();
         crate::support::http::send("POST", demo.port, "/api/comments/7", headers, body)
@@ -261,9 +308,14 @@ fn ambiguous_request_is_refused() {
         (form, "_method=delete".to_owned()),
         (form, "text=a&%5Fmethod=delete".to_owned()),
         (parts, part("_method")),
+        // The field stands after a large file, or beyond the limit of a form.
+        (parts, upload(20 * MIB, "_method")),
+        (form, format!("text={}&_method=delete", "a".repeat(8 * MIB))),
+        (form, "text=%zz".to_owned()),
     ] {
         comment(&[kind], &body).is(403);
     }
+    comment(&[form, ("content-encoding", "gzip")], "text=a").is(403);
     assert_eq!(server.lines(), [""; 0]);
 }
 
@@ -326,7 +378,28 @@ fn paths_match_after_decoding() {
     }
     assert_eq!(server.lines(), [""; 0]);
 
-    get(demo.port, "/%61pi/x/../a").is(200);
+    // The gateway sends the path that it matched, and `service explain` reads a
+    // path in the same way.
+    for path in ["/%61pi/x/../a", "//api///a"] {
+        server.forget();
+        get(demo.port, path).is(200);
+        assert_eq!(server.lines(), ["GET /api/a"], "{path}");
+    }
+    server.forget();
+    for path in [
+        "/api//tokens/self",
+        "/api%2Ftokens/self",
+        "/api/x%2f..%2Ftokens/self",
+    ] {
+        get(demo.port, path).is(403);
+        let address = format!("{}{path}", server.url);
+        let explain = ["service", "explain", "GET", &address, "--json"];
+        let decision = fx.ab(&explain).go().json()["decision"].clone();
+        assert_eq!(decision, "refuse", "{path}");
+    }
+    assert_eq!(server.lines(), [""; 0]);
+    // The gateway decodes a path one time.
+    get(demo.port, "/api/%2574okens/self").is(200);
     // An encoded slash can stay in the name of a project.
     send_json(
         "POST",
@@ -335,42 +408,198 @@ fn paths_match_after_decoding() {
         &json!({}),
     )
     .is(200);
+    let sent = server.lines().pop().expect("a request").to_lowercase();
+    assert_eq!(sent, "post /api/projects/acme%2ffoo/notes");
+    send_json(
+        "POST",
+        demo.port,
+        "/api/projects/other%2Flib/notes",
+        &json!({}),
+    )
+    .is(403)
+    .says(&["other/lib"]);
 }
+
+/// Rules that read the body, beside an address that no rule reads.
+const WORDS: &str = r#"
+[[rules]]
+action = "never"
+methods = ["POST"]
+path = "/api/reviews/*"
+body = ["APPROVE"]
+reason = "An approval is the user's"
+
+[[rules]]
+action = "notes"
+methods = ["POST"]
+path = "/api/reviews/{id}"
+project = { lookup = { method = "GET", path = "/api/items/{id}", body = "", field = "project.name" } }
+reason = "A review is daily work"
+
+[[rules]]
+action = "read"
+methods = ["POST"]
+path = "/api/files/**"
+reason = "An upload is open here"
+"#;
 
 /// VERIFIES gateway:hidden-body-is-refused
 #[test]
 fn hidden_body_is_refused() {
     let fx = Fixture::new();
     let server = demo_server();
-    let demo = demo(&fx, &server);
+    let demo = service(&fx, "demo", &server.url, "", &format!("{DEMO}{WORDS}"));
     fx.config(&format!("{}{LISTED}", demo.table));
     let _gateway = fx.gateway(&[demo.port]);
-    let kind = ("content-type", "application/json");
+    let json = ("content-type", "application/json");
+    let form = ("content-type", "application/x-www-form-urlencoded");
+    let parts = ("content-type", "multipart/form-data; boundary=cut");
     let query = json!({ "query": "query { viewer { login } }" }).to_string();
+    let ask = |headers: &[(&str, &str)], body: Vec<u8>| {
+        send("POST", demo.port, "/graphql", headers, body)
+    };
+    let sized = |size: usize| {
+        let mut body = query.clone().into_bytes();
+        body.resize(size, b' ');
+        body
+    };
 
-    let reply = send(
-        "POST",
-        demo.port,
-        "/graphql",
-        &[kind, ("content-encoding", "gzip")],
-        query.clone(),
-    )
-    .is(403);
-    let text = reply.text().to_lowercase();
+    let packed = [json, ("content-encoding", "gzip")];
+    let text = ask(&packed, query.clone().into()).is(403).text();
+    let text = text.to_lowercase();
     assert!(
         text.contains("compress") || text.contains("gzip"),
         "no word about the compression: {text}"
+    );
+    let text = ask(&[json], sized(8 * MIB + 1)).is(403).text();
+    let text = text.to_lowercase();
+    assert!(
+        text.contains("limit") || text.contains("8 mib"),
+        "no word about the limit: {text}"
     );
     for broken in [
         "{ \"query\": ",
         "no json",
         "{\"query\":\"query { a }\",\"query\":\"mutation { addNote }\"}",
+        "{\"query\":\"mutation { addNote }\",\"query\":\"query { a }\"}",
+        "{\"query\":\"query { a }\",\"variables\":\"{}\"}",
     ] {
-        send("POST", demo.port, "/graphql", &[kind], broken).is(403);
+        ask(&[json], broken.into()).is(403);
+    }
+    let mut bytes = query.clone().into_bytes();
+    bytes.insert(12, 0xff);
+    ask(&[json], bytes).is(403);
+    ask(&[], query.clone().into()).is(403);
+    ask(&[("content-type", "text/plain")], query.clone().into()).is(403);
+    ask(&[parts], upload(0, "query").into()).is(403);
+    assert_eq!(server.lines(), [""; 0]);
+    // The largest body that the gateway reads arrives as it is.
+    ask(&[json], sized(8 * MIB)).is(200);
+    assert!(
+        server.seen()[0].body == sized(8 * MIB),
+        "another body arrived"
+    );
+
+    // A word counts in the decoded body and in the query, in a name or a value.
+    let review = |kind: (&str, &str), query: &str, body: &str| {
+        let path = format!("/api/reviews/7{query}");
+        send("POST", demo.port, &path, &[kind], body.to_owned())
+    };
+    let plain = "{\"event\":  \"COMMENT\", \"body\": \"\\u0061pprove\"}";
+    server.forget();
+    review(json, "", plain).is(200);
+    assert_eq!(server.seen().pop().expect("a request").text(), plain);
+    review(form, "?a=b", "event=approve").is(200);
+    // A request with no body passes.
+    send("POST", demo.port, "/api/reviews/7", &[], "").is(200);
+    server.forget();
+    for (kind, query, body) in [
+        (json, "", "{\"event\":\"\\u0041PPROVE\"}"),
+        (json, "", "{\"a\":[{\"x_APPROVE_x\":1}]}"),
+        (form, "", "event=%41PPROVE"),
+        (json, "?event=%41PPROVE", "{}"),
+        (json, "?a=%zz", "{}"),
+        (json, "?a=%ff", "{}"),
+        (parts, "", &upload(0, "event")),
+    ] {
+        let case = format!("{query} {body}");
+        assert_eq!(review(kind, query, body).status, 403, "{case}");
+        let lines = server.lines();
+        assert!(!lines.iter().any(|line| line.starts_with("POST")), "{case}");
     }
 
-    assert_eq!(server.lines(), [""; 0]);
-    send("POST", demo.port, "/graphql", &[kind], query).is(200);
+    // On another address, only a form can hide something, and its size is free.
+    let bytes = ("content-type", "application/octet-stream");
+    for (kind, body) in [
+        (bytes, "_method=delete ".repeat(MIB)),
+        (parts, upload(20 * MIB, "text")),
+    ] {
+        server.forget();
+        send("POST", demo.port, "/api/files/a", &[kind], body.clone()).is(200);
+        assert!(server.seen()[0].text() == body, "another body arrived");
+    }
+}
+
+/// VERIFIES gateway:hidden-body-is-refused
+#[test]
+fn full_disk_ends_only_the_upload() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let server = demo_server();
+    let demo = service(&fx, "demo", &server.url, "", &format!("{DEMO}{WORDS}"));
+    fx.config(&format!(
+        "{}{LISTED}[jail]\nread_only = [\"~/.local/state\"]\n",
+        demo.table
+    ));
+    let state = fx.mkdir("~/.local/state/agents-bunker");
+    let state = state.to_str().expect("a path of text");
+    let size = (4 * MIB).to_string();
+    let disk = [
+        "bwrap",
+        "--dev-bind",
+        "/",
+        "/",
+        "--size",
+        &size,
+        "--tmpfs",
+        state,
+        "--",
+    ];
+    let outer = disk.map(str::to_owned).to_vec();
+    let _gateway = fx.gateway_with(fx.ab(&["gateway"]).under(outer), &[demo.port]);
+    let parts = ("content-type", "multipart/form-data; boundary=cut");
+    let send = |size: usize| {
+        let body = upload(size, "text");
+        send("POST", demo.port, "/api/files/a", &[parts], body)
+    };
+
+    // The space of each upload is free again after it, also of a refused one.
+    for _ in 0..3 {
+        send(3 * MIB).is(200);
+        server.forget();
+        send(6 * MIB).is(507).says(&["disk"]);
+        assert_eq!(server.lines(), [""; 0]);
+        get(demo.port, "/api/a").is(200);
+    }
+
+    // With the real folder, an upload leaves no file, and the jail does not show
+    // the place.
+    let port = fx.port();
+    fx.config(&format!(
+        "{}{LISTED}[jail]\nread_only = [\"~/.local/state\"]\n",
+        demo.table
+            .replace(&demo.port.to_string(), &port.to_string())
+    ));
+    let _second = fx.gateway(&[port]);
+    let body = upload(MIB, "text");
+    crate::support::http::send("POST", port, "/api/files/a", &[parts], body).is(200);
+    let place = fx.path("~/.local/state/agents-bunker/requests");
+    let mode = place.metadata().expect("the folder").permissions().mode();
+    assert_eq!(mode & 0o777, 0o700, "the mode of the folder");
+    let left = fs::read_dir(&place).expect("the folder").count();
+    assert_eq!(left, 0, "a file stays");
+    let script = "test ! -e ~/.local/state/agents-bunker/requests";
+    fx.jail(&project, script).go().exits(0);
 }
 
 /// VERIFIES gateway:refusal-names-its-reason
@@ -403,6 +632,25 @@ fn refusal_names_its_reason() {
         "Ask Ada to push the branch",
     ]);
     assert_eq!(forge.branch(&fx, "acme/foo", "main"), before);
+
+    // The command that looks up a refused request works as it stands there.
+    let path = "/api/v3/repos/acme/foo/releases";
+    let setting = "services.github.allow.releases";
+    let reply = send_json("POST", forge.port, path, &json!({}));
+    let text = reply.is(403).says(&[setting]).json();
+    let text = text["message"].as_str().expect("a message").to_owned();
+    let (_, line) = text
+        .split_once("agents-bunker service explain ")
+        .unwrap_or_else(|| panic!("no command in {text}"));
+    let ends = ['`', '"', ')', '.'];
+    let words = line.split_whitespace().take(2);
+    let words: Vec<&str> = words.map(|word| word.trim_matches(ends)).collect();
+    assert_eq!(words[0], "POST", "{text}");
+    assert!(words[1].contains("acme/foo/releases"), "{text}");
+    let explain = [&["service", "explain"], &words[..], &["--json"]].concat();
+    let object = fx.ab(&explain).go().json();
+    assert_eq!(object["decision"], "refuse", "{object:#}");
+    assert_eq!(object["setting"], setting, "{object:#}");
 }
 
 /// VERIFIES gateway:refusal-has-the-form-of-the-client
@@ -863,6 +1111,10 @@ fn body_can_name_the_project() {
         json!({ "query": "mutation($project: ID!) { addNote(input: { project: $project }) { id } }",
                 "variables": { "project": id } })
     };
+    let ask = |query: &str, variables: Value| {
+        let body = json!({ "query": query, "variables": variables });
+        send_json("POST", demo.port, "/graphql", &body)
+    };
     let field = |name: &str| json!({ "target": { "project": name } });
 
     send_json("POST", demo.port, "/graphql", &mutation("7")).is(200);
@@ -894,6 +1146,45 @@ fn body_can_name_the_project() {
     send_json("POST", demo.port, "/api/notes", &field("other/lib")).is(403);
     assert_eq!(server.lines(), [""; 0]);
     send_json("POST", demo.port, "/api/notes", &field("acme/foo")).is(200);
+
+    // Each change of a request counts by its own field, also under an alias, and
+    // the whole input can be a variable.
+    let two = "mutation($a: ID!, $b: ID!) { x: addNote(input: { project: $a }) { id } \
+               y: addNote(input: { project: $b }) { id } }";
+    let whole = "mutation($input: AddNoteInput!) { addNote(input: $input) { id } }";
+    ask(two, json!({ "a": "7", "b": "7" })).is(200);
+    ask(whole, json!({ "input": { "project": "7" } })).is(200);
+    server.forget();
+    for (a, b) in [("7", "8"), ("8", "7")] {
+        ask(two, json!({ "a": a, "b": b }))
+            .is(403)
+            .says(&["other/lib"]);
+    }
+
+    // The gateway does not find the field, and says so.
+    for (query, variables) in [
+        (
+            "mutation { addNote(input: { project: \"7\" }) { id } }",
+            json!({}),
+        ),
+        (
+            "mutation($project: ID! = \"7\") { addNote(input: { project: $project }) { id } }",
+            json!({}),
+        ),
+        (whole, json!({ "input": { "text": "a" } })),
+    ] {
+        ask(query, variables)
+            .is(403)
+            .says(&["project", "variables"]);
+    }
+    send_json("POST", demo.port, "/api/notes", &json!({ "text": "a" }))
+        .is(403)
+        .says(&["target.project"]);
+    let lines = server.lines();
+    assert!(
+        !lines.iter().any(|line| line.starts_with("POST")),
+        "{lines:?}"
+    );
 }
 
 /// VERIFIES gateway:unnamed-mutation-is-refused
@@ -903,7 +1194,7 @@ fn unnamed_mutation_is_refused() {
     let server = demo_server();
     let demo = demo(&fx, &server);
     fx.config(&format!("{}{LISTED}", demo.table));
-    let _gateway = fx.gateway(&[demo.port]);
+    let gateway = fx.gateway(&[demo.port]);
     let ask = |query: &str| {
         let body = json!({ "query": query, "variables": { "project": "7" }, "operationName": "A" });
         send_json("POST", demo.port, "/graphql", &body)
@@ -924,6 +1215,42 @@ fn unnamed_mutation_is_refused() {
     );
 
     ask("query A { viewer { login } }").is(200);
+
+    // A probe, and a refusal for another reason, write no line. Then a request
+    // with two such changes writes one for each.
+    let archive = "mutation { archiveProject(id: 7) { id } }";
+    let probe = json!({ "method": "POST", "path": "/graphql", "body": { "query": archive } });
+    send_json("POST", demo.port, PROBE, &probe);
+    get(demo.port, "/api/tokens/self").is(403);
+    let wide = "a".repeat(70);
+    let last = format!(
+        "query A {{ viewer {{ login }} }} mutation B {{ note: closeProject(text: \"marked-text\") {{ id }} {wide} }}"
+    );
+    ask(&last).is(403).says(&["closeProject"]);
+    let lines = || -> Vec<String> {
+        let log = gateway.log();
+        let named = log.lines().filter_map(|line| {
+            let (_, rest) = line.split_once("unnamed mutation ")?;
+            Some(rest.to_owned())
+        });
+        named.collect()
+    };
+    let archived = "demo archiveProject".to_owned();
+    let mut expected = vec![archived; 4];
+    expected.extend([
+        "demo closeProject".to_owned(),
+        format!("demo {}", &wide[..64]),
+    ]);
+    until(LIMIT, "the lines of the log", || {
+        (lines().len() >= expected.len()).then_some(())
+    });
+    let mut found = lines();
+    found.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(found, expected);
+    for text in ["note", "marked-text", "viewer"] {
+        assert!(!gateway.log().contains(text), "the log holds {text}");
+    }
 }
 
 /// VERIFIES gateway:probe-tells-a-decision

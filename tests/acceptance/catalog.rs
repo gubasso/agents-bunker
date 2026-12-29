@@ -402,3 +402,30 @@ fn broken_entry_is_named() {
     fx.write(path, &format!("{text}reason = \"A read is open\"\n"));
     fx.ab(&["doctor", "config"]).go().exits(0);
 }
+
+/// VERIFIES catalog:broken-entry-is-named
+#[test]
+fn broken_agent_file_stops_each_command() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.write(
+        "~/.config/agents-bunker/agents/foo.toml",
+        "version = 1\ndescription = \"An agent\"\nnope = true\ncommand = \"foo\"\n",
+    );
+    // No session of this user uses the file, a plain command included.
+    for args in [
+        &["run", "--", "sh", "-c", RUNS][..],
+        &["run", "--profile", "claude", "--", "sh", "-c", RUNS],
+        &["run", "--profile", "foo", "--", "sh", "-c", RUNS],
+    ] {
+        let outcome = fx.ab(args).dir(&project).go().exits(78);
+        let outcome = outcome.never_says(&[RAN]).names_line(3);
+        outcome.stderr_says(&["agents/foo.toml", "nope", "agents-bunker doctor config"]);
+    }
+    // The same holds for each other command that reads the configuration.
+    let outcome = fx.ab(&["config", "list"]).go().exits(78).names_line(3);
+    outcome.stderr_says(&["agents/foo.toml", "nope"]);
+    // The diagnosis still runs, and names the error in its output.
+    let outcome = fx.ab(&["doctor", "config"]).go().exits(78).names_line(3);
+    outcome.says(&["agents/foo.toml", "nope"]);
+}
