@@ -35,6 +35,24 @@ The jail MUST show the folders of `jail.projects` read-only, except for the writ
 - WHEN a command writes to `~/Projects/bar/README.md`
 - THEN the write fails, and the file is readable
 
+#### Scenario: A projects folder behind a link that a session can change
+
+- GIVEN the agent file in use opens `~/x` for writing, `~/x/ext` is a link to `~/private`, which holds `a.key`, and `jail.projects` is `["~/Projects", "~/x/ext"]`
+- WHEN the user starts that agent in `~/Projects/foo`, and it wants to read `~/private/a.key`
+- THEN the exit code is 78, stderr names `~/x/ext`, `~/private`, and the line of `jail.projects`, and no command reads the file
+
+#### Scenario: A link that no list names
+
+- GIVEN `~/Projects/ext` is a link to `/data/ext`, `jail.projects` is `["~/Projects", "/data/ext"]`, and `~/Projects/foo` is a repository
+- WHEN the user runs `agents-bunker run -- true` in `~/Projects/foo`
+- THEN the exit code is 0
+
+#### Scenario: A renamed folder above a projects folder
+
+- GIVEN the agent file in use opens `~/x` for writing, `jail.projects` is `["~/Projects", "~/x/a/ext"]`, and no link is on the way
+- WHEN a command in a session renames `~/x/a`, and the next session starts with another agent file
+- THEN the rename fails, and the next session sees the files of `~/x/a/ext` as before
+
 Verify: `cargo nextest run --test acceptance -E 'test(=write_set::projects_are_read_only)'`
 
 ### `write-set:session-writes-its-repository` — A session writes its own repository
@@ -113,7 +131,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::session_writes
 
 ### `write-set:sibling-worktree-can-be-created` — A session can create a sibling worktree
 
-When a session starts in a git repository whose main checkout is strictly inside a projects folder, the write set MUST let it create an entry beside the main checkout, and keep each entry that is already there read-only, except the worktrees of that repository, each entry that a pattern of the user opens, and each symbolic link. A session can replace a link there, and the user documentation states this risk.
+When a session starts in a git repository whose main checkout is strictly inside a projects folder, the write set MUST let it create an entry beside the main checkout, and keep each entry that is already there read-only, except the worktrees of that repository, each entry that a pattern of the user opens, and each symbolic link. A session can replace a link there, and the user documentation states this risk. Where a path of `jail.projects`, as the list writes it, goes through such a link, the start stops, by `jail:read-only-inside-writable`.
 
 The user documentation states one more risk. A tool that looks for its files in the folders above a project can take a new entry that a session created beside its own project. Such files are the settings of an agent such as OpenCode, `.cargo/config.toml`, and the instruction files of Claude Code, pi, and OpenCode. The first two can start a command on the host in each neighbor project. The instructions weigh more where an agent runs with bypassed permissions, because no question stands between the text and a command. A repository in a folder of its own, such as `~/Projects/foo.ws/foo`, keeps the new entries in that folder.
 

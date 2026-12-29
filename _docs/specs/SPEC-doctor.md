@@ -184,7 +184,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=doctor::permissions_behav
 
 When the user runs `agents-bunker doctor config`, the program MUST print the context, the values in use, each problem by `doctor:config-check-survives-a-broken-file`, and each permission that is more open than its default.
 
-The check `project-tables` runs on the host only. It names each table `projects."<folder>"` that has no effect because of a link in its name, by `config:context-comes-from-the-folder`, and warns. It says to write the real path of the project in place of the name, for example the output of `realpath .` in its main checkout, and to make sure that it is the right project, because a session can change a link. While the configuration holds an error, the check does not run, and on the host, `skipped[]` names it.
+The check `project-tables` runs on the host only. It names each table `projects."<folder>"` that has no effect because of a link in its name, by `config:context-comes-from-the-folder`, and warns. It says to write the real path of the project in place of the name, for example the output of `realpath .` in its main checkout, and to make sure that it is the right project, because a session can change a link. It also names tables that have no effect because they name the same folder, and says to join them into one. While the configuration holds an error, the check does not run, and on the host, `skipped[]` names it.
 
 Each value prints as a line of `config list`. While the configuration holds an error, the output holds only what `doctor:config-check-survives-a-broken-file` names.
 
@@ -197,8 +197,8 @@ Each value prints as a line of `config list`. While the configuration holds an e
 #### Scenario: A table that has no effect
 
 - GIVEN `~/work` is a link to `/data/projects`, `jail.projects` is `["/data/projects"]`, and the configuration holds `projects."~/work/foo".env`
-- WHEN the user runs `agents-bunker doctor config`
-- THEN `project-tables` warns, and its text names `~/work/foo` and `realpath`, and the exit code is 0
+- WHEN the user runs `agents-bunker doctor config`, and then again with `~/work` in `jail.projects` too and with `projects."/data/projects/foo".env`
+- THEN `project-tables` warns, and its text names `~/work/foo` and `realpath`, and the exit code is 0. The second time, it names both tables and says to join them, the exit code is 0, and no session in `foo` has a variable of either one
 
 Verify: `cargo nextest run --test acceptance -E 'test(=doctor::config_shows_the_context)'`
 
