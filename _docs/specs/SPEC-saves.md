@@ -96,7 +96,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=saves::saves_can_be_found
 
 The program MUST keep each save of a session in `saves/`, which the jail shows writable, and each save of the host in `saves-unjailed/`, which the jail never shows.
 
-The jail shows nothing else of `$XDG_STATE_HOME/agents-bunker/`. The program creates both folders with mode 0700 before the start. On the host, the program never opens `saves/`, because a session can write there. `list`, `show`, and `restore` read only the saves of the side where they run. On the host, `list` also prints `agents-bunker run -- agents-bunker safeguard list`, which shows the saves of the sessions.
+The jail shows nothing else of `$XDG_STATE_HOME/agents-bunker/`. The program creates both folders with mode 0700 before the start. On the host, the program never opens `saves/`, because a session can write there. `list`, `show`, and `restore` read only the saves of the side where they run. On the host, `list` without `--json` also prints `agents-bunker run -- agents-bunker safeguard list`, which shows the saves of the sessions.
 
 A session can read, change, and delete the saves of other sessions. A save of the host can hold a tracked file that the jail hides. The user documentation states both.
 

@@ -18,7 +18,7 @@ The public interface of `SPEC-safeguard.md` and `SPEC-saves.md`.
 
 ## Git commands
 
-The strictest answer in a text wins: `refuse`, then `save`, then `run`. A row names the forms that decide. An option that no row names changes nothing.
+The strictest answer in a text wins: `refuse`, then `save`, then `run`. A row names the forms that decide. The short and the long form of an option count as the same. An option that no row names changes nothing where another row matches. A git command that matches no row above the last one has the answer of the last one.
 
 | Command                                                                                                                                                                                                                                                                                                  | Form                                                                                                         | Answer   |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | -------- |
@@ -48,7 +48,7 @@ The strictest answer in a text wins: `refuse`, then `save`, then `run`. A row na
 | `push`                                                                                                                                                                                                                                                                                                   | `--force-with-lease` with no branch, or to the trunk or a release line                                       | `refuse` |
 | `commit`, `am`                                                                                                                                                                                                                                                                                           | `--no-verify`, `-n`                                                                                          | `refuse` |
 | `merge`, `pull`, `rebase`, `push`                                                                                                                                                                                                                                                                        | `--no-verify`                                                                                                | `refuse` |
-| each other command or subcommand, an alias included                                                                                                                                                                                                                                                      | each                                                                                                         | `save`   |
+| each other command, subcommand, or form, an alias included                                                                                                                                                                                                                                               | each                                                                                                         | `save`   |
 
 ### How the hook reads a text
 
@@ -143,7 +143,7 @@ These commands serve `safeguard:rebase-workflow-passes`: `fetch`, `switch -c`, `
 | `2`             | The hook refuses the command             | `safeguard:hook-gives-one-of-three-answers` |
 | each other code | The hook is broken, and the command runs | `safeguard:broken-hook-lets-git-go-on`      |
 
-The other commands use [the exit codes of the program](../SPEC-program/interface-contract.md#exit-codes). A restore that would replace a branch or leave the worktree exits with 77.
+The other commands use [the exit codes of the program](../SPEC-program/interface-contract.md#exit-codes). A restore that would replace a branch or a tag, or leave the worktree, exits with 77.
 
 ## Facts about the hooks of the agents
 
