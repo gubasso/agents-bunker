@@ -245,13 +245,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::variables_can_name_
 
 Where an entry masks a folder, the jail MUST show an empty private folder that holds only the subfolders that the entry keeps, the paths inside it that an entry of `read_only` or `writable` names, and each client file that the jail shows there.
 
-Where the masked folder does not exist and its parent is visible in the jail, the program creates it on the host with mode 0700 before the start, so that it stays hidden when the host fills it later. Both sentences hold inside a read-only folder and inside a writable one. The program also creates each missing subfolder that the entry keeps, so that its files stay after the session. The state folder of agents-bunker counts as a masked folder that the configuration names, also for `jail:read-only-inside-writable`. The program creates it before the start, by `saves:saves-are-open-and-tokens-are-closed`.
+Where the masked folder does not exist and its parent is visible in the jail, the program creates it on the host with mode 0700 before the start, so that it stays hidden when the host fills it later. Both sentences hold inside a read-only folder and inside a writable one. The program also creates each missing subfolder that the entry keeps, so that its files stay after the session. A kept part can be a link on the host. It then counts as a writable path in `jail:links-stay-links`, `jail:read-only-inside-writable`, and `jail:missing-path-is-handled-by-its-kind`, so the program creates no target of a link to nothing. A protected or a hidden path wins, also behind the link. The state folder of agents-bunker counts as a masked folder that the configuration names, also for `jail:read-only-inside-writable`. The program creates it before the start, by `saves:saves-are-open-and-tokens-are-closed`.
 
 #### Scenario: A state folder with a login file
 
-- GIVEN a folder holds `login.json` and `history/`, and its entry masks it and keeps `history`
-- WHEN a command lists the folder
-- THEN it sees only `history`, and a write into `history` reaches the host
+- GIVEN a folder holds `login.json`, `history/`, and `old`, which is a link to a folder that no list names, and its entry masks it and keeps `history` and `old`
+- WHEN a command lists the folder, and then writes a file into `history` and one into `old`
+- THEN it sees only `history` and `old`, and both files are on the host, the second one in the folder behind the link
 
 #### Scenario: A settings file inside a masked folder
 
@@ -277,13 +277,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::host_sockets_are_cl
 
 ### `jail:network-and-processes-are-shared` — The network and the process table are those of the host
 
-The jail MUST share the network and the process table of the host, and keep its shared memory private. A process that a command leaves behind can go on after the session, and the user documentation states this limit.
+The jail MUST share the network and the process table of the host, and keep its shared memory private. A process that a command leaves behind can go on after the session, and the user documentation states this limit. Each jail has a user namespace of its own, also where `bwrap` has the setuid bit. So a session can open neither the environment, the memory, the root folder, the current folder, nor an open file of a process outside its own jail. The start commands of these processes stay visible. The user documentation says so, and advises to put no secret into a command line.
 
-#### Scenario: A development server
+#### Scenario: A server and two processes outside the jail
 
-- GIVEN a server of the user listens on `127.0.0.1:9000`
-- WHEN a command in the jail opens that address
-- THEN it gets an answer
+- GIVEN a server of the user listens on `127.0.0.1:9000`, and the test started one process on the host and one in a second jail
+- WHEN a command in the jail opens that address, starts a process of its own, and reads the link `/proc/<pid>/ns/user` of all three processes
+- THEN the address answers, the first two reads fail with `Permission denied`, and the third one passes
 
 Verify: `cargo nextest run --test acceptance -E 'test(=jail::network_and_processes_are_shared)'`
 
