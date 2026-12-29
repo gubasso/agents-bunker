@@ -30,7 +30,7 @@ How the program gets onto a host and how the user starts and stops its backgroun
 
 When the user runs `agents-bunker setup`, the program MUST create the missing folders, each missing writable path of the jail, and the service files, start the gateway, run the diagnosis, and print each open step.
 
-The writable paths are the lines of `write` with no wildcard, those of the configuration, of each catalog file in use, and of each agent file whose command is on the host. The exit code is that of the diagnosis.
+The writable paths are the lines of `write` with no wildcard, those of the configuration, of each catalog file in use, and of each agent file whose command is on the host. The exit code is that of the diagnosis. An open step is one that the program cannot do itself and that the user must do before an enabled part works, such as to store the first token of a service. The output names the command for it or, for a system file, the correction.
 
 Where `HOME` is unset or names no folder, `agents-bunker setup` stops with exit code 78, names it, and creates and changes nothing. A relative path counts as no folder. This holds for each option and each subcommand of `setup`.
 
@@ -56,9 +56,9 @@ With `--check`, the program prints the same list and each open step, changes not
 
 #### Scenario: Look before the change
 
-- GIVEN a host with no setup
+- GIVEN a host with no setup, and GitLab is enabled with `rotate = true`
 - WHEN the user runs `agents-bunker setup --check`
-- THEN the output lists each file, each service, and each open step, no file changed, and the exit code is 0
+- THEN the output lists each file, each service, and `agents-bunker setup token gitlab`, no file changed, and the exit code is 0
 
 Verify: `cargo nextest run --test acceptance -E 'test(=setup::setup_shows_its_changes_first)'`
 

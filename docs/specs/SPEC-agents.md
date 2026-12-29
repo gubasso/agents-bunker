@@ -118,7 +118,7 @@ A login in the same file as the state of its agent stays visible, and `agents:ne
 
 #### Scenario: A login that comes later
 
-- GIVEN the home folder holds no login file of an agent
+- GIVEN the home folder holds no login file of an agent, and `~/.codex` is a link to a missing folder in `~/Projects/dotfiles`, where no session starts
 - WHEN for each shipped agent file, a session runs, the host creates the login file of that agent at its default place, and a command in the session searches for its content
 - THEN no search finds it
 
@@ -170,9 +170,9 @@ Such a server runs the tools of the agent, so its commands would run outside the
 
 An agent file names the folders that lead to such a server under `hidden_folders`. The field also takes a folder that holds a login of the agent. Each session hides them as a folder that a `!` line with no wildcard names, for each agent file of the catalog and of the user, in use or not, also for a plain command. A folder that an agent file in use names, also through `extends`, counts as closed by a `!` line of this file, by `jail:user-extends-the-layout`, also where another agent file names it. So a line of the configuration with no wildcard for a path inside it opens that path, and `session_files` and `session.folders` of this file hold there. No line opens such a folder as a whole, and none opens a part of it where no agent file in use names it.
 
-Where a list opens a folder above a missing one, the program creates it, by `jail:missing-path-is-handled-by-its-kind`. Where it cannot, `jail:failed-start-runs-nothing` holds, and stderr names the path. Where no list does, nothing stands there, nothing stops, and no message comes, also where a variable names no folder.
+A missing one follows `jail:missing-path-is-handled-by-its-kind`. Where the program cannot create it, `jail:failed-start-runs-nothing` holds, and stderr names the path. Where it creates none, nothing stops and no message comes, also where a variable names no folder.
 
-The user documentation says that a session of another agent does not see the settings and the logins of OpenCode, Codex, and pi on the host, also where the user opened a folder above them, and that a copy of a shipped agent file with no `hidden_folders` hides nothing. It also says that a hidden folder does not close the port of the server, where the password is all that protects the server. For a folder behind a link that stops a start, it says to make a real folder at that place and to link the single files in it, and to take the folder out of git where it stands in a repository of a session.
+The user documentation says that a session of another agent does not see the settings and the logins of OpenCode, Codex, and pi on the host, also where the user opened a folder above them, and that a copy of a shipped agent file with no `hidden_folders` hides nothing. It also says that a hidden folder does not close the port of the server, where the password is all that protects the server. For a folder behind a link that stops a start, it says to make a real folder at that place and to link the single files in it.
 
 #### Scenario: A server of OpenCode on the host
 
@@ -268,13 +268,13 @@ The user documentation says that a session of Codex or pi does not see the setti
 
 - GIVEN an agent file names `~/.tool/data` under `session.folders` and `hidden_folders`, a login of the host stands in that folder, and the folder of the sessions holds `private`
 - WHEN the user starts a session with `~/.tool/` under `jail.write`, and one with `["~/.tool/", "!~/.tool/data/private"]` under `jail.show`
-- THEN both sessions see the folder of the sessions at `~/.tool/data` and not the login, and the second one cannot read `private`
+- THEN both sessions see the folder of the sessions at `~/.tool/data` and not the login, and the second one cannot read the content of `private`
 
 #### Scenario: A line of the user with the same variable
 
 - GIVEN an agent file of the user names `TOOL_HOME` under `session.folders` and holds `write = ["$TOOL_HOME/"]`, `jail.show` holds `!$TOOL_HOME/private`, and both `~/foo` and the folder of the sessions hold `private`
 - WHEN the caller sets `TOOL_HOME` to `~/foo` and starts the agent, and then starts it with the variable unset
-- THEN the first session cannot read `~/foo/private`, and the second one reads `private` in the folder of the sessions
+- THEN the first session cannot read the content of `~/foo/private`, and the second one reads `private` in the folder of the sessions
 
 Verify: `cargo nextest run --test acceptance -E 'test(=agents::sessions_have_a_folder_of_their_own)'`
 

@@ -202,8 +202,8 @@ A session can write each folder of `session.folders`, and its files stay for the
 #### Scenario: A setting of gh that stays
 
 - GIVEN GitHub is enabled, and the user has a login and settings of `gh` on the host
-- WHEN a session runs `gh alias set co 'pr checkout'`, and the next one runs `gh alias list`
-- THEN the output names `co`, and the files of the user are unchanged
+- WHEN a session runs `gh alias set look 'pr view'`, and the next one runs `gh alias list`
+- THEN the output names `look`, and the files of the user are unchanged
 
 #### Scenario: A file of the program in a client folder
 

@@ -66,7 +66,7 @@ When a session starts strictly inside a projects folder and in a git repository,
 
 An agent can change the files that lead from one of these to another. A git folder, a main checkout, or a worktree that is not in the checkout of the start folder counts only when both sides name each other. The `.git` file of a worktree names its entry in the git folder, and that entry names the `.git` file. For a submodule, `core.worktree` names its folder. The program follows no other name. It resolves the links of a projects folder and of the folders above it. A name with another symbolic link in its path does not count.
 
-A folder of `jail.projects` itself never counts, and neither does a worktree that holds the main checkout. A path that a `!` line of `jail.write` closes inside one of these places stays read-only, by `jail:user-extends-the-layout`. So does the git folder of the user behind a link, also where it is one of these places itself or holds the start folder. The session then starts, and it can only read there.
+A folder of `jail.projects` itself never counts, and neither does a worktree that holds the main checkout. A path inside one of these places that a `!` line of `jail.write` closes, or that a line of `show` keeps read-only, stays read-only, by `jail:user-extends-the-layout`. So does the git folder of the user behind a link, also where it is one of these places itself or holds the start folder. The session then starts, and it can only read there.
 
 Where the `.git` of the start folder leads to a place outside its checkout that does not name it back, that place is not in the write set, unless a line of `jail.write` opens it. The session starts, and stderr names the file and the place. The user documentation says that `git worktree repair` corrects a worktree that the user moved, and that the user first makes sure that the place is the right repository.
 
@@ -80,9 +80,9 @@ The user documentation lists three limits. An agent can make a folder above the 
 
 #### Scenario: A read-only file in the repository
 
-- GIVEN `jail.show` holds `~/Projects/foo/deploy.sh`, and a session starts in `foo`, and then again with the printed line under `jail.write`
+- GIVEN `jail.show` holds `~/Projects/foo/deploy.sh`, and a session starts in `foo`
 - WHEN a command writes to `deploy.sh`, renames it, and creates another file beside it
-- THEN the first exit code is 78, and stderr holds `!~/Projects/foo/deploy.sh`. In the second session, the write and the rename fail, and the new file is on the host
+- THEN stderr of the start does not name `deploy.sh`, the write and the rename fail, and the new file is on the host
 
 #### Scenario: A bare repository in a hidden folder
 
