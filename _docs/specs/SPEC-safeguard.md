@@ -47,7 +47,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::hook_gives_one
 
 When the answer is to save, the hook MUST finish a save of each worktree that the command names before it exits with 0.
 
-A save holds what git would track: each tracked file as it is, and each new file that git does not ignore. It also holds each stash entry, each branch, and each tag as they are. An ignored file, such as `.env`, is in no save and stops no command. The user documentation says that the user keeps a copy of ignored files in another way.
+A save holds what git would track: each tracked file as it is, and each new file that git does not ignore. It also holds each stash entry, each branch, and each tag as they are. Two hooks at the same time each end with a complete save. An ignored file, such as `.env`, is in no save and stops no command. The user documentation says that the user keeps a copy of ignored files in another way.
 
 #### Scenario: Each way to lose work
 
@@ -151,7 +151,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::force_push_has
 
 When the user runs `agents-bunker safeguard entry <agent>`, the program MUST print the file, the exact entry, and each step that the agent needs after it, and change nothing.
 
-The shipped files of Claude Code, Codex, and pi hold the entry. The one of OpenCode holds none on purpose, and the command then exits with 64 and says so. `agents-bunker doctor agents` notes for each agent if its file holds the entry.
+The shipped files of Claude Code, Codex, and pi hold the entry. The one of OpenCode holds none on purpose, and the command then exits with 64 and says so. For Codex, a step and the user documentation say that no save exists until the user trusts the hook, and again after each change of the entry. `agents-bunker doctor agents` notes for each agent if its file holds the entry.
 
 #### Scenario: Set up one agent
 

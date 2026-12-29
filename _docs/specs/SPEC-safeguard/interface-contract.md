@@ -147,13 +147,13 @@ The other commands use [the exit codes of the program](../SPEC-program/interface
 
 ## Facts about the hooks of the agents
 
-These facts serve `safeguard:agent-file-holds-the-hook-entry` and `safeguard:failed-save-refuses-the-command`. They come from the documentation of each agent of 2026-12-28, and nobody measured them.
+These facts serve `safeguard:agent-file-holds-the-hook-entry` and `safeguard:broken-hook-lets-git-go-on`. They come from measurements of 2026-12-29 with Claude Code 2.1.358, Codex 0.167.0, and pi 1.11.0.
 
-- Claude Code runs a `PreToolUse` hook with the matcher `Bash` before each shell command. It sends the command under `tool_input.command` and the folder under `cwd`. Exit code 2 stops the command, and the agent reads stderr. Another code than 0 and 2 does not stop it. The entry stands in `settings.json`.
-- Claude Code sends a command that a skill injects to the event `PreSkillShellCommand`, from 2.1.332, and not to `PreToolUse`. It has the same two input fields, and exit code 2 stops it too. So the entry holds both events.
-- Codex has the same event, matcher, input fields, and exit code 2. By the source of 0.167.0, exit code 2 with an empty stderr does not stop the command. So each refusal prints its reason. The entry stands in `$CODEX_HOME/hooks.json`. Codex skips a new or changed hook until the user trusts it.
-- In both agents, a hook that reaches its `timeout` does not stop the command. So the entry sets a `timeout` of 120 seconds, which is longer than the limit of a save.
-- pi has no entry for a command. It loads each file in `~/.pi/agent/extensions/`. An extension gets the event `tool_call` before a tool runs, and stops it with `{ block: true, reason }`. So the entry for pi is a small extension that starts `agents-bunker safeguard hook` with the same input.
+- In each agent, exit code 2 with a reason on stderr stops the command, and the model reads the reason. In Codex, exit code 2 with an empty stderr does not stop it, so each refusal prints its reason.
+- In each agent, another exit code, a missing program, and a hook that reaches its timeout let the command run. The model sees no stderr of such a hook. So the entry sets a timeout of 120 seconds, which is longer than the limit of a save.
+- Claude Code: the entry stands in `settings.json` and holds the events `PreToolUse` and `PreSkillShellCommand` with the matcher `Bash`. The second one, from 2.1.332, gets the commands that a skill injects, which the first one never sees. Both send `tool_input.command` and `cwd`. Several hooks can run at the same time.
+- Codex: the entry stands in `$CODEX_HOME/hooks.json` and holds the event `PreToolUse` with the same matcher and input. Codex skips the hook until the user trusts it, and again after each change of the entry. `codex exec` skips it with no message.
+- pi: the entry is a small extension in `~/.pi/agent/extensions/` that starts `agents-bunker safeguard hook` with the same input. The event `tool_call` holds the command in `event.input.command`, and the folder is in `ctx.cwd`. `{ block: true, reason }` stops the command, and so does an error in the extension. pi sets no time limit. So the extension catches each error of its own and sets the limit of 120 seconds itself.
 
 ## Facts about git
 
