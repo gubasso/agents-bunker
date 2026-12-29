@@ -343,7 +343,6 @@ fn force_push_has_one_safe_form() {
 #[test]
 fn agent_file_holds_the_hook_entry() {
     let fx = Fixture::new();
-    fx.config("agents = [\"claude\", \"codex\"]\n");
     let before = fx.home_state();
     // The file, the entry, and the steps of an agent.
     let entry = |agent: &str| {
@@ -374,24 +373,38 @@ fn agent_file_holds_the_hook_entry() {
     for entry in [&claude, &codex, &pi] {
         holds(entry, &["agents-bunker", "safeguard", "hook"]);
     }
+    for entry in [&claude, &codex] {
+        let entry: Value = serde_json::from_str(entry).expect("a JSON text");
+        let keys: Vec<&String> = entry.as_object().expect("an object").keys().collect();
+        assert_eq!(keys, ["hooks"]);
+    }
     let outcome = fx.ab(&["safeguard", "entry", "opencode"]).go().exits(64);
     outcome.stderr_says(&["opencode"]);
     assert_eq!(fx.home_state(), before);
 
+    // The message about each of the three agents.
     let notes = || {
         let report = fx.ab(&["doctor", "agents", "--json"]).go().json();
         let checks = report["checks"].as_array().expect("the checks");
-        let notes = checks
+        let messages: Vec<String> = checks
             .iter()
-            .filter(|check| check["id"] == "safeguard-entry");
-        notes
+            .filter(|check| check["id"] == "safeguard-entry")
             .map(|check| check["message"].to_string().to_lowercase())
-            .collect::<String>()
+            .collect();
+        assert_eq!(messages.len(), 3, "{messages:?}");
+        ["claude", "codex", "pi"].map(|agent| {
+            let names = |message: &&String| {
+                let mut words = message.split(|letter: char| !letter.is_alphanumeric());
+                words.any(|word| word == agent)
+            };
+            let message = messages.iter().find(names);
+            message.expect("a message about the agent").clone()
+        })
     };
     fx.write(&settings, "{}\n");
     let without = notes();
     fx.write(&settings, &claude);
     let with = notes();
-    holds(&with, &["claude"]);
-    assert_ne!(with, without);
+    assert_ne!(with[0], without[0]);
+    assert_eq!(with[1..], without[1..]);
 }
