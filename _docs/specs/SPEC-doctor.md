@@ -184,6 +184,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=doctor::permissions_behav
 
 When the user runs `agents-bunker doctor config`, the program MUST print the context, the values in use, each problem by `doctor:config-check-survives-a-broken-file`, and each permission that is more open than its default.
 
+The check `project-tables` runs on the host only. It names each table `projects."<folder>"` that has no effect because of a link in its name, by `config:context-comes-from-the-folder`, and warns. It says to write the real path of the project in place of the name, for example the output of `realpath .` in its main checkout, and to make sure that it is the right project, because a session can change a link. While the configuration holds an error, the check does not run, and on the host, `skipped[]` names it.
+
 Each value prints as a line of `config list`. While the configuration holds an error, the output holds only what `doctor:config-check-survives-a-broken-file` names.
 
 #### Scenario: An open push
@@ -191,6 +193,12 @@ Each value prints as a line of `config list`. While the configuration holds an e
 - GIVEN the user allowed `push` for `acme/foo`
 - WHEN the user runs `agents-bunker doctor config --project acme/foo`
 - THEN the output lists `push` as opened, with its file and line, and the exit code is 0
+
+#### Scenario: A table that has no effect
+
+- GIVEN `~/work` is a link to `/data/projects`, `jail.projects` is `["/data/projects"]`, and the configuration holds `projects."~/work/foo".env`
+- WHEN the user runs `agents-bunker doctor config`
+- THEN `project-tables` warns, and its text names `~/work/foo` and `realpath`, and the exit code is 0
 
 Verify: `cargo nextest run --test acceptance -E 'test(=doctor::config_shows_the_context)'`
 

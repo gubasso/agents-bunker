@@ -21,6 +21,7 @@ A check id is stable. The side says where the check runs.
 | `host`    | `protocols-file`       | host | soft | `doctor:protocols-file-is-checked`             |
 | `config`  | `config-valid`         | both | hard | `doctor:config-check-survives-a-broken-file`   |
 | `config`  | `permissions-opened`   | both | note | `doctor:config-shows-the-context`              |
+| `config`  | `project-tables`       | host | soft | `doctor:config-shows-the-context`              |
 | `config`  | `shipped-file-changed` | both | soft | `catalog:update-keeps-user-files`              |
 | `jail`    | `jail-starts`          | host | hard | `doctor:host-can-start-the-jail`               |
 | `jail`    | `terminal-injection`   | host | hard | `doctor:host-can-start-the-jail`               |
@@ -90,4 +91,4 @@ While the configuration holds an error, only these checks run: `config-valid`, `
 
 While the configuration holds an error, `settings[]` and `session_env[]` are empty lists. `problems[]` then holds at least one error, so an empty list never means that nothing is set.
 
-`problems[]` holds each error that fails the check `config-valid`, except those that `doctor:config-check-survives-a-broken-file` lets the command leave out, and is empty when the check passes. Where `problems_complete` is `false`, a tool does not take `problems[]` for the complete list. The results of `permissions-opened` and `shipped-file-changed` are in `checks[]` only.
+`problems[]` holds each error that fails the check `config-valid`, except those that `doctor:config-check-survives-a-broken-file` lets the command leave out, and is empty when the check passes. Where `problems_complete` is `false`, a tool does not take `problems[]` for the complete list. The results of `permissions-opened`, `project-tables`, and `shipped-file-changed` are in `checks[]` only.

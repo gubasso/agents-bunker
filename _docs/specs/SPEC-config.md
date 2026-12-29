@@ -211,11 +211,19 @@ A value of `--project` that starts with `/`, `~`, or `.` is a folder. Each other
 
 The project of a folder in a repository is its main checkout. Another place counts only where both sides name each other, by the test of `write-set:session-writes-its-repository`. Otherwise the project is the checkout itself. This holds for each command that reads a context, and for the start of a session. The user documentation says that a checkout with a separate git folder is its own project.
 
+A table `projects."<folder>"` counts only where its name passes the test for links of `write-set:session-writes-its-repository`: the program resolves the links of a projects folder and of the folders above it, and a name with another symbolic link in its path does not count. A session can otherwise change such a link, and a later session gets the variables of another project. The user documentation says that such a table has no effect, with all its entries, also where no session can change the link. For example, `~/work` is a link to `/data/projects`, and `jail.projects` lists only `/data/projects`. Then `~/work/foo` names no table, and `/data/projects/foo` works. A projects folder can be a link itself, and the name works as the list writes it. The real path of the project works too. That is the output of `realpath .` in its main checkout, and for a project with no main checkout, such as a bare repository with worktrees, `context.project` of `agents-bunker config list --json` names the folder.
+
 #### Scenario: A changed git file that names a neighbor
 
 - GIVEN an agent changed the `.git` file of `foo@fix` so that it names the git folder of `~/Projects/bar`, or a worktree entry in it, and `projects."~/Projects/bar".env` sets `TEST_SERVER`
 - WHEN the next session starts in `foo@fix`, and the user runs `agents-bunker config list --json --project ~/Projects/foo@fix`
 - THEN the session has no `TEST_SERVER`, and `context.project` is the path of `foo@fix`
+
+#### Scenario: A link in the name of a table
+
+- GIVEN `projects."~/Projects/current".env` sets `TEST_SERVER`, and `~/Projects/current` is a link to `bar`
+- WHEN a session changes that link so that it leads to `foo`, and the next sessions start in `foo` and in `bar`
+- THEN neither session has `TEST_SERVER`
 
 #### Scenario: A linked worktree
 
