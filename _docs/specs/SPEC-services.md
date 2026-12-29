@@ -115,9 +115,9 @@ Where a service has an `ssh://` address and a `key`, the gateway MUST log in to 
 
 #### Scenario: A bare server
 
-- GIVEN a service uses the template `git` with an `ssh://` address and a key
-- WHEN an agent runs `git clone` with the SSH address of the server
-- THEN the clone passes, and the key file is not in the jail
+- GIVEN a service uses the template `git` with an `ssh://` address and a key, and `jail.read_only` opens the folder of the key
+- WHEN an agent runs `git clone` with the SSH address of the server, and then a program of the host replaces the key file
+- THEN the clone passes, and the key file is not in the jail, before and after the change
 
 Verify: `cargo nextest run --test acceptance -E 'test(=services::git_servers_over_ssh_are_served)'`
 

@@ -43,7 +43,7 @@ When a session starts strictly inside a projects folder and in a git repository,
 
 An agent can change the files that lead from one of these to another. A git folder, a main checkout, or a worktree that is not in the checkout of the start folder counts only when both sides name each other. The `.git` file of a worktree names its entry in the git folder, and that entry names the `.git` file. For a submodule, `core.worktree` names its folder. The program follows no other name. It resolves the links of a projects folder and of the folders above it. A name with another symbolic link in its path does not count.
 
-A folder of `jail.projects` itself never counts, and neither does a worktree that holds the main checkout. A path under `jail.read_only` inside one of these places stays read-only, by `jail:read-only-inside-writable`.
+A folder of `jail.projects` itself never counts, and neither does a worktree that holds the main checkout. A path under `jail.read_only` inside one of these places stays read-only, by `jail:read-only-inside-writable`. So does the git folder of the user behind a link, also where it is one of these places itself or holds the start folder. The session then starts, and it can only read there.
 
 Where the `.git` of the start folder leads to a place outside its checkout that does not name it back, that place is not in the write set, unless a pattern opens it. The session starts, and stderr names the file and the place. The user documentation says that `git worktree repair` corrects a worktree that the user moved, and that the user first makes sure that the place is the right repository.
 
@@ -113,7 +113,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::session_writes
 
 ### `write-set:sibling-worktree-can-be-created` — A session can create a sibling worktree
 
-When a session starts in a git repository whose main checkout is strictly inside a projects folder, the write set MUST let it create an entry beside the main checkout, and keep each entry that is already there read-only, except the worktrees of that repository.
+When a session starts in a git repository whose main checkout is strictly inside a projects folder, the write set MUST let it create an entry beside the main checkout, and keep each entry that is already there read-only, except the worktrees of that repository and each symbolic link. A session can replace a link there, and the user documentation states this risk.
 
 #### Scenario: A new worktree
 
@@ -249,7 +249,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::start_folder_i
 
 The write set MUST leave out each git folder, main checkout, and worktree that is outside the folders of `jail.projects`, except a path that a pattern names.
 
-The resolved path decides, so a `..` or a link in a name opens nothing outside. A `..` alone is no reason to refuse a name, because git writes relative paths too.
+The resolved path decides, so a `..` or a link in a name opens nothing outside. A `..` alone is no reason to refuse a name, because git writes relative paths too. The user documentation says that git does not work in a session in a worktree of a repository whose main checkout is outside, because the data of the repository is absent there.
 
 #### Scenario: A changed git file
 

@@ -36,7 +36,7 @@ A pattern that ends in `/**` also matches the path without that end. A request t
 - Rule: `gateway:refusal-has-the-form-of-the-client`
 
 ```json
-{ "message": "agents-bunker: the gateway refused this request, not github: a release is the user's (services.github.allow.releases)" }
+{ "message": "agents-bunker: the gateway refused this request, not github: a release is the user's (services.github.allow.releases). To look it up, run agents-bunker service explain POST https://github.com/acme/foo/releases" }
 ```
 
 ### A refusal to a git request, or on a service with no git side

@@ -73,7 +73,7 @@ These files serve `shipped-files:starting-set-of-tools`.
 
 ## The credential list
 
-The file `checks/credentials` serves `doctor:jail-shows-no-secret`. It lists the keys of SSH and GPG, the password stores, the logins of each shipped agent and tool, the client logins of each shipped service, and the sockets of the desktop, the key agents, and the container engines.
+The file `checks/credentials` serves `doctor:jail-shows-no-secret`. It lists the keys of SSH and GPG, the password stores, the logins of each shipped agent and tool, the client logins of each shipped service, and the sockets of the desktop, the key agents, the password stores, the container engines, the systemd user manager, the session bus, and each program that starts commands for a client, such as a terminal or a browser tool.
 
 ## Agent files
 

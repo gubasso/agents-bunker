@@ -63,9 +63,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::run_returns_the_sta
 
 ### `jail:failed-start-runs-nothing` — A failed start runs nothing
 
-If the jail cannot start, then `agents-bunker run` MUST exit with 70, name the cause, and leave the command unstarted.
-
-Where a program that the jail needs is missing or too old, stderr names that program and the oldest version that works. Where a `bwrap` with the setuid bit does not start, stderr names that bit as a possible cause.
+If the jail cannot start, then `agents-bunker run` MUST exit with 70, name the cause, and leave the command unstarted. Where a program that the jail needs is missing or too old, stderr names that program and the oldest version that works. Where a `bwrap` with the setuid bit does not start, stderr names that bit as a possible cause.
 
 #### Scenario: User namespaces are off
 
@@ -119,13 +117,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::two_marks_prove_the
 
 ### `jail:layout-has-safe-defaults` — The default layout is safe
 
-The default layout MUST show each path of the [interface contract](./SPEC-jail/interface-contract.md#default-layout) with the access that it states, and give the jail an empty private `/tmp`, `/run`, runtime folder, and home folder. A path of that contract inside one of these folders is still there. The jail hides `$XDG_CONFIG_HOME/git/credentials`, and where that file is a link, also the place behind it.
+The default layout MUST show each path of the [interface contract](./SPEC-jail/interface-contract.md#default-layout) with the access that it states, and give the jail an empty private `/tmp`, `/run`, runtime folder, and home folder. A path of that contract inside one of these folders is still there. Each other file of `$XDG_CONFIG_HOME/git` is absent, unless a list names it or the folder is behind a link to a place that the session sees, and `tokens:secret-file-is-hidden-in-the-jail` hides its `credentials`. The user documentation says that git ignores a missing included file with no message, and can then use another user name, so that a commit gets a wrong author. So a user with such an absent file names it under `jail.read_only`, and also its target where the file is a link. It also says that a session can show the old or the new content of a git file that a program of the host replaces, until its next start, and that a change inside `hooks` can show at once.
 
 #### Scenario: Two sessions and a temporary file
 
-- GIVEN a session wrote `/tmp/a`, and `~/.config/git/credentials` is a link to a file in a projects folder
+- GIVEN a session wrote `/tmp/a`, and `~/.config/git` holds `config`, `credentials`, and `work.inc`
 - WHEN a second session lists `/tmp`
-- THEN it does not see `a`, it cannot write to `/usr` or `/etc`, it cannot read the file behind that link, and `agents-bunker config list` and `git config user.name` give the values of the host
+- THEN it does not see `a`, it cannot write to `/usr` or `/etc`, it sees only `config` in `~/.config/git`, and `agents-bunker config list` and `git config user.name` give the values of the host
 
 Verify: `cargo nextest run --test acceptance -E 'test(=jail::layout_has_safe_defaults)'`
 
@@ -159,9 +157,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::missing_path_is_han
 
 ### `jail:links-stay-links` — A symbolic link stays a link
 
-Where a listed path is a symbolic link, the jail MUST show the same link with the same target.
-
-Where `/etc/resolv.conf` is a link into `/run`, the jail also shows its target read-only, so that names resolve.
+Where a listed path is a symbolic link, the jail MUST show the same link with the same target. Where `/etc/resolv.conf` is a link into `/run`, the jail also shows its target read-only, so that names resolve.
 
 #### Scenario: A generated file in the home folder
 
@@ -177,9 +173,9 @@ Where the configuration lists a folder under `jail.protected`, the jail MUST sho
 
 Where a path that the configuration or a catalog file names is inside a writable folder of the host, and it is read-only, masked, or hidden, no command in the jail can rename or remove a folder that leads to it from that writable folder. The same holds for a configuration or catalog file. A new entry can then never take the place of the path. A rename out of such a folder or into it fails, as between two file systems. In the private home folder, such a rename changes nothing on the host and can pass.
 
-The rule covers the commands of this session. Where another session shows the same writable folder without this protection, or a program of the host moves such a folder, a hidden file can show at its new place, and a new entry can take the old one. The same limit holds for each rule of another spec that hides a path or shows it read-only. The user documentation states this limit. It advises to end the open sessions after a change that closes a path, and to move no folder that holds a secret while a session runs.
+The rule covers the commands of this session. Where another session shows the same writable folder without this protection, or a program of the host moves such a folder, a hidden file can show at its new place, and a new entry can take the old one. The same limit holds for each rule of another spec that hides a path or shows it read-only. The user documentation states this limit. It advises to end the open sessions after a change that closes a path, and to move no folder that holds a secret while a session runs. Where a git path of the default layout, or a configuration or catalog file, is a link into a folder that the session can write, and a program of the host replaces the file behind it, such as `git config`, a command can possibly write the new file. The host or the next session then trusts it. The user documentation states this risk, and advises to change such a file only while no session can write its folder.
 
-Where a configuration or catalog file, a git path of the default layout, which is `~/.gitconfig`, the git folder, or a file in it, or a masked or hidden path is reached through links, this rule covers each link on the way and the place at the end. The jail hides that place for a masked or hidden path, and shows it read-only for each other one. Where the link of a git path leads to nothing in a folder that the session can write, the start stops with exit code 78 and names the link. Where a part of such a path inside the writable folder is a symbolic link, the start stops with exit code 78 and names the path, because a command can point the link to another place. The same holds for a path that is writable itself.
+Where a configuration or catalog file, a git path of the default layout, which is `~/.gitconfig`, the git folder, or an entry of the default layout in it, or a masked or hidden path is reached through links, this rule covers each link on the way and the place at the end. The jail hides that place for a masked or hidden path, and shows it read-only for each other one. Where `~/.gitconfig` or the git folder is missing at a place of the host that the session can write, with a link at any step of the way or not, the start stops with exit code 78. The same holds for an entry of the default layout in the git folder that is a link to nothing at such a place. The private home folder of a session is no such place. The message names the missing path, says whether to create an empty file or an empty folder, and says that a session with that place closed starts too. The program creates none of them itself. The user documentation says that `git config --global` writes into `~/.gitconfig` once that file exists. Where a part of such a path inside the writable folder is a symbolic link, the start stops with exit code 78 and names the path, because a command can point the link to another place. The same holds for a path that is writable itself.
 
 The patterns of `jail.write_projects`, and the files that `write-set:git-hooks-stay-protected` and `write-set:protected-files-join-the-guard` protect, follow `SPEC-write-set.md` in place of this rule. A path that `jail.read_only` names too follows this rule.
 
@@ -194,6 +190,18 @@ The patterns of `jail.write_projects`, and the files that `write-set:git-hooks-s
 - GIVEN `~/.gitconfig` is a link to `~/Projects/dotfiles/gitconfig`, and a session starts in `~/Projects/dotfiles`
 - WHEN a command writes to that file, and then renames it
 - THEN both fail, and `git config user.name` gives the value of the host
+
+#### Scenario: A link above a missing git folder
+
+- GIVEN `~/.config` is a link to `~/Projects/dotfiles/config`, which holds no `git`, and a session starts in `~/Projects/dotfiles`
+- WHEN the user runs `agents-bunker run -- true`, creates an empty `~/.config/git` on the host, and runs it again
+- THEN the first exit code is 78, and stderr names `~/.config/git` and an empty folder, and the second one is 0
+
+#### Scenario: A host with no git settings
+
+- GIVEN the host has no `~/.gitconfig` and no `~/.config/git`
+- WHEN the user runs `agents-bunker run -- true`, and then again with the home folder under `jail.writable`
+- THEN the first exit code is 0, the second one is 78, and nothing new is in the home folder of the host
 
 #### Scenario: A renamed parent folder
 
@@ -217,9 +225,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::read_only_inside_wr
 
 ### `jail:variables-can-name-folders` — A variable can name a folder
 
-Where a list names an environment variable in place of a path, the jail MUST use the folder that the variable holds when the session starts.
-
-A variable that is unset or empty adds nothing. Where the value is a relative path or holds a `..` part, the start stops with exit code 78 and names the variable, also when the folder does not exist.
+Where a list names an environment variable in place of a path, the jail MUST use the folder that the variable holds when the session starts. A variable that is unset or empty adds nothing. Where the value is a relative path or holds a `..` part, the start stops with exit code 78 and names the variable, also when the folder does not exist.
 
 #### Scenario: A caller picks the state folder
 
@@ -257,7 +263,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::masked_folder_keeps
 
 ### `jail:host-sockets-are-closed` — The sockets of the desktop and the key agents are closed
 
-The jail MUST remove each variable that names a socket of ssh-agent, gpg-agent, D-Bus, X11, or Wayland, and show none of those socket files. Where the kernel can scope abstract sockets, which is from Linux 6.12, the jail also closes each abstract socket that a process outside made, such as one of an X server. The user documentation names three limits. An older kernel leaves that way open. A service that is reached only over such a socket does not work in a session. A `bwrap` with the setuid bit is not proven.
+The jail MUST remove each variable that names a socket of ssh-agent, gpg-agent, D-Bus, X11, or Wayland, and show none of those socket files. Where the kernel can scope abstract sockets, which is from Linux 6.12, the jail also closes each abstract socket that a process outside made, such as one of an X server. The user documentation names four limits. Where such a variable names a link to nothing in a folder that the session sees, a socket that comes to that place later is open to the session. A command can then use the keys of an SSH agent there. An older kernel leaves the way of the abstract sockets open. A service that is reached only over such a socket does not work in a session. A `bwrap` with the setuid bit is not proven.
 
 No command in the jail can use the key store of the Linux kernel. The jail refuses the system calls `add_key`, `request_key`, and `keyctl` in each form that the processor has, such as the 32-bit form and the x32 form on x86_64. A refused call fails with `Function not implemented`, and the process goes on. A program in a form that the jail does not know does not run. The user documentation says that a tool that keeps its keys there does not work in a session, such as `keyctl` and Kerberos with a ticket cache of the type `KEYRING`. It also names each form of a processor on which no test of this refusal ran. Where the jail cannot set up this refusal, the session does not start, by `jail:failed-start-runs-nothing`.
 
@@ -283,9 +289,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::network_and_process
 
 ### `jail:jail-ends-with-its-parent` — The jail ends with its parent
 
-When the process that started the jail ends, the jail MUST end the command.
-
-After a signal of `jail:stop-signal-reaches-the-command`, the command keeps its 5 seconds, also when that process ended.
+When the process that started the jail ends, the jail MUST end the command. After a signal of `jail:stop-signal-reaches-the-command`, the command keeps its 5 seconds, also when that process ended.
 
 #### Scenario: A killed parent
 
@@ -297,9 +301,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::jail_ends_with_its_
 
 ### `jail:configuration-sets-variables` — The configuration sets variables in the jail
 
-Where the configuration, a tool file, or a service file in use sets a variable, the jail MUST give it to the command. Where two of them set the same variable, the configuration of the user wins. If two catalog files set it to different values, the program rejects the configuration and names both.
-
-A variable of `projects."<folder>".env` reaches each session of that project, its linked worktrees included, and no session of another project. The project of a session is the `context.project` of `agents-bunker config list --json`, so a linked worktree of a repository with a separate git folder is a project of its own.
+Where the configuration, a tool file, or a service file in use sets a variable, the jail MUST give it to the command. Where two of them set the same variable, the configuration of the user wins. If two catalog files set it to different values, the program rejects the configuration and names both. A variable of `projects."<folder>".env` reaches each session of that project, its linked worktrees included, and no session of another project. The project of a session is the `context.project` of `agents-bunker config list --json`, so a linked worktree of a repository with a separate git folder is a project of its own.
 
 #### Scenario: A project value
 
@@ -311,9 +313,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::configuration_sets_
 
 ### `jail:variables-of-the-caller-pass` — The variables of the caller pass
 
-When a session starts, the jail MUST give the command each variable of the caller, except those of `jail:host-sockets-are-closed`, `agents:token-variable-is-handed-over`, and `jail.remove_env`.
-
-Where the caller and the configuration or a catalog file set the same variable, the caller loses. A secret that the shell of the user holds, and that the user did not list, reaches the agent. The user documentation says so.
+When a session starts, the jail MUST give the command each variable of the caller, except those of `jail:host-sockets-are-closed`, `agents:token-variable-is-handed-over`, and `jail.remove_env`. Where the caller and the configuration or a catalog file set the same variable, the caller loses. A secret that the shell of the user holds, and that the user did not list, reaches the agent. The user documentation says so.
 
 #### Scenario: A session manager passes a value
 

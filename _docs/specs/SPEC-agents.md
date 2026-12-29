@@ -96,17 +96,15 @@ Where an agent can use the login of the user with no login file in the jail, its
 
 A provider key in a variable is another login and does not count.
 
-The file stays hidden when it is created or replaced during the session.
-
-Where the file stands directly in a folder of the host that the session can write, the start stops with exit code 78 and names the file and the folder.
+The hidden file follows `tokens:secret-file-is-hidden-in-the-jail`.
 
 A login in the same file as the state of its agent stays visible, and `agents:needed-login-is-an-accepted-risk` covers it.
 
 #### Scenario: An agent that takes its token from the caller
 
 - GIVEN Claude Code gets its token from the caller, and its login file is on the host
-- WHEN it runs in the jail
-- THEN it answers a prompt, and no file in the jail holds the login
+- WHEN it runs in the jail, and a program of the host replaces the login file during the session
+- THEN it answers a prompt, and no file in the jail holds the login, before and after the change
 
 Verify: `cargo nextest run --test acceptance -E 'test(=agents::login_is_hidden_where_possible)'`
 

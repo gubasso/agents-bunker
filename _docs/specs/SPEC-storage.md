@@ -49,13 +49,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=storage::any_remote_of_rc
 
 ### `storage:storage-secrets-stay-on-the-host` — The storage login stays on the host
 
-The jail MUST hide the rclone configuration that a storage service uses.
+The jail MUST hide the rclone configuration that a storage service uses, by `tokens:secret-file-is-hidden-in-the-jail`.
 
 #### Scenario: Read the encryption key
 
-- GIVEN a storage service is enabled
-- WHEN a command in the jail reads the rclone configuration of the user
-- THEN the file does not exist there
+- GIVEN a storage service is enabled, and `jail.read_only` opens the folder of the rclone configuration of the user
+- WHEN a command in the jail reads that file, and reads it again after a program of the host replaced it
+- THEN the file does not exist there, both times
 
 Verify: `cargo nextest run --test acceptance -E 'test(=storage::storage_secrets_stay_on_the_host)'`
 

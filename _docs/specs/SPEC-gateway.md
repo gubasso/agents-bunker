@@ -100,7 +100,7 @@ If two servers can read a request in different ways, then the gateway MUST refus
 
 Such a request is a `CONNECT`, an upgrade, or `OPTIONS *`. It holds no `Host` or more than one, or it names an absolute target. It uses a transfer coding other than `chunked`, it states the length of its body in two ways, such as `Content-Length` with `Transfer-Encoding`, or its path holds a broken escape, a NUL, or bytes that are not valid UTF-8, such as `%c0%ae`.
 
-A request that names a second method is one too. The name stands in the header `X-HTTP-Method-Override`, `X-HTTP-Method`, or `X-Method-Override`, or in the field `_method` of a form body, in the form `application/x-www-form-urlencoded` or `multipart/form-data`. This paragraph and the one before it name every such request.
+A request that names a second method is one too. The name stands in the header `X-HTTP-Method-Override`, `X-HTTP-Method`, or `X-Method-Override`, or in the field `_method` of a form body, in the form `application/x-www-form-urlencoded` or `multipart/form-data`. This paragraph and the one before it name every such request, except a path with no clear reading, by `gateway:paths-match-after-decoding`.
 
 The answer is 403. Where the request is not valid HTTP, the answer can be 400, and it then needs no reason.
 
@@ -120,9 +120,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::ambiguous_reques
 
 ### `gateway:unknown-host-is-refused` — A request for an unknown host is refused
 
-If the name in the `Host` of a request is not `127.0.0.1`, not `localhost`, and not a name under `hosts` in its service file, then the gateway MUST answer 403 and send nothing to the service.
-
-The gateway compares the name without its port and without regard to case.
+If the name in the `Host` of a request is not `127.0.0.1`, not `localhost`, and not a name under `hosts` in its service file, then the gateway MUST answer 403 and send nothing to the service. The gateway compares the name without its port and without regard to case.
 
 #### Scenario: A client that names another server
 
@@ -134,13 +132,25 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::unknown_host_is_
 
 ### `gateway:paths-match-after-decoding` — A path matches in its decoded and cleaned form
 
-The gateway MUST match each rule against the path after it decodes it and resolves each `.` and `..` segment.
+The gateway MUST match each rule, and each path pattern of `upstreams`, against the path after it decodes it, resolves each `.` and `..` segment, and merges each run of slashes into one. An encoded slash counts as a slash for the match, and it alone goes out still encoded. Otherwise the gateway sends the path that it matched. A form that it cannot bring to one clear reading is refused. `agents-bunker service explain` reads a path in the same way.
 
 #### Scenario: A hidden path
 
 - GIVEN a rule refuses `/api/tokens/**`
 - WHEN a client sends `GET /api/x/%2e%2e/tokens/self`
 - THEN the answer is 403
+
+#### Scenario: A slash that hides a refused path
+
+- GIVEN a rule allows `/api/**`, and another one refuses `/api/tokens/**`
+- WHEN a client sends `GET /api//tokens/self`, and then `GET /api%2Ftokens/self`
+- THEN the answer to both is 403, the service received nothing, and `agents-bunker service explain` says `refused` for both
+
+#### Scenario: A project name with a slash
+
+- GIVEN a rule allows the read of `/projects/{project}/issues`
+- WHEN a client sends `GET /projects/group%2Fproject/issues`
+- THEN the service receives the path with its slash still encoded, and answers for the project `group/project`
 
 Verify: `cargo nextest run --test acceptance -E 'test(=gateway::paths_match_after_decoding)'`
 
@@ -158,9 +168,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::hidden_body_is_r
 
 ### `gateway:refusal-names-its-reason` — A refusal names its reason and its source
 
-When the gateway refuses a request, the gateway MUST name the service, the reason, the setting that decides it, and that the gateway refused it.
-
-A rule of a service file states the reason. The user can set the next step that a refused push names, with the key `services.<name>.push_help`.
+When the gateway refuses a request, the gateway MUST name the service, the reason, the setting that decides it, the command `agents-bunker service explain` with the method and the address of the request, and that the gateway refused it. A rule of a service file states the reason. The user can set the next step that a refused push names, with the key `services.<name>.push_help`.
 
 #### Scenario: An agent tries to push
 
@@ -184,9 +192,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::refusal_has_the_
 
 ### `gateway:new-credential-needs-no-restart` — A new credential needs no restart
 
-When the credential of a service changes, the gateway MUST use the new one for the next request.
-
-A source with `command` follows `tokens:secret-has-a-source`.
+When the credential of a service changes, the gateway MUST use the new one for the next request. A source with `command` follows `tokens:secret-has-a-source`.
 
 #### Scenario: A token is replaced during a session
 
@@ -236,9 +242,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::gateway_has_no_r
 
 ### `gateway:gateway-answers-its-own-probe` — The gateway answers its own probe
 
-When a client sends a `GET` to the probe path of the contract on the port of a service, the gateway MUST answer 403 with its own refusal and send nothing to the service.
-
-On a storage service, a request with no login gets 401 in its place.
+When a client sends a `GET` to the probe path of the contract on the port of a service, the gateway MUST answer 403 with its own refusal and send nothing to the service. On a storage service, a request with no login gets 401 in its place.
 
 #### Scenario: The service is down
 
@@ -262,9 +266,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::one_port_serves_
 
 ### `gateway:service-can-have-a-socket` — A service can also have a Unix socket
 
-Where a service file sets `socket`, the gateway MUST also serve that service on a Unix socket of the user, with the same decisions as on its port.
-
-The jail shows the socket of each enabled service with `client_settings`, and of no other one.
+Where a service file sets `socket`, the gateway MUST also serve that service on a Unix socket of the user, with the same decisions as on its port. The jail shows the socket of each enabled service with `client_settings`, and of no other one.
 
 #### Scenario: The gateway restarts during a session
 
@@ -302,9 +304,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::unnamed_mutation
 
 ### `gateway:probe-tells-a-decision` — The probe tells a decision and forwards no request
 
-When a client sends a method, a path, and a body to the probe path with `POST`, the gateway MUST answer with the decision of that request and never forward it.
-
-To decide a request with an id, the gateway can ask for the project by `gateway:body-can-name-the-project`.
+When a client sends a method, a path, and a body to the probe path with `POST`, the gateway MUST answer with the decision of that request and never forward it. To decide a request with an id, the gateway can ask for the project by `gateway:body-can-name-the-project`.
 
 #### Scenario: Test a refused release
 

@@ -79,7 +79,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=config::project_files_cha
 
 ### `config:configuration-is-read-only-in-the-jail` — The jail shows the configuration read-only
 
-While a command runs in the jail, the jail MUST show each configuration and catalog file read-only, and the file behind each link of them too.
+While a command runs in the jail, the jail MUST show each configuration and catalog file read-only, and the file behind each link of them too. `jail:read-only-inside-writable` states the limit for a file behind a link that a program of the host replaces during the session.
 
 Where the configuration folder or a catalog folder in it does not exist, and a command can create it on the host, the start stops with exit code 78 and names the folder. Otherwise a catalog file of an agent decides what the next session sees.
 

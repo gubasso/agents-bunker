@@ -46,6 +46,8 @@ A check id is stable. The side says where the check runs.
 | `agents`  | `skills-current`       | both | soft | `skills:skills-match-the-program`             |
 | `agents`  | `safeguard-entry`      | both | note | `safeguard:agent-file-holds-the-hook-entry`   |
 
+`layout-holds` fails where a writable path of the layout is missing or read-only, where a read-only path or a folder of `jail.projects` outside the write set is writable, or where a variable that `jail:host-sockets-are-closed` removes is set. It writes nothing.
+
 While the configuration holds an error, only these checks run: `config-valid`, `system-supported`, `protocols-file`, `terminal-injection`, `desktop-closed`, and `skills-current`. Each one still runs only on its side and in its category, and `config-valid` runs with each category. `skills-current` then covers only the agents whose command is on the host.
 
 ## Machine output
@@ -71,7 +73,7 @@ While the configuration holds an error, only these checks run: `config-valid`, `
 ### `agents-bunker doctor config --json`
 
 - Stream: stdout
-- Format: the object of `doctor --json`, with the fields `context`, `settings`, and `session_env` of [`config list --json`](../SPEC-config/interface-contract.md#agents-bunker-config-list---json), and `problems[]`
+- Format: the object of `doctor --json`, with the fields `context`, `settings`, and `session_env` of [`config list --json`](../SPEC-config/interface-contract.md#agents-bunker-config-list---json), `problems[]`, and `problems_complete`
 - Rule: `doctor:config-shows-the-context`
 
 | Field                | Type            | Always present | Meaning                                                                                                                                                                                                      |
@@ -80,5 +82,6 @@ While the configuration holds an error, only these checks run: `config-valid`, `
 | `problems[].line`    | integer or null | yes            | The line in that file. For a missing key, the line where the innermost table that exists on the path of the key starts. Null where the parser gives none, and for a missing key at the top level of the file |
 | `problems[].message` | string          | yes            | What is wrong, with no secret, and with a wrong value only where `config:unknown-key-is-an-error` allows it                                                                                                  |
 | `problems[].next`    | string          | yes            | The next step                                                                                                                                                                                                |
+| `problems_complete`  | boolean         | yes            | `false` when a file does not parse or the run left out a check of the configuration, so that more problems can follow after a correction, and `true` in each other case                                      |
 
-`problems[]` holds each error that fails the check `config-valid`, and is empty when the check passes. An error that concerns several keys is in it when the program can read each of them. The results of `permissions-opened` and `shipped-file-changed` are in `checks[]` only.
+`problems[]` holds each error that fails the check `config-valid`, except those that `doctor:config-check-survives-a-broken-file` lets the command leave out, and is empty when the check passes. Where `problems_complete` is `false`, a tool does not take `problems[]` for the complete list. The results of `permissions-opened` and `shipped-file-changed` are in `checks[]` only.

@@ -53,23 +53,69 @@ Verify: `cargo nextest run --test acceptance -E 'test(=tokens::secret_has_a_sour
 
 ### `tokens:secret-file-is-hidden-in-the-jail` — A secret file is hidden in the jail
 
-The jail MUST hide each file that a secret source or a `key` names, also inside a folder that another list opens.
+The jail MUST hide each of these files, also inside a folder that another list opens: the file of a secret source, a `key`, the rclone configuration of a storage service, `~/.git-credentials`, `$XDG_CONFIG_HOME/git/credentials`, and each login file that an agent file hides.
 
-The file stays hidden when it is created or replaced during the session.
+The jail never covers the one file in a folder of the host. Where the folder of the file is not private in the jail already, a private read-only folder stands in its place and holds only the other entries. The same holds for the place behind a link. So the file stays hidden when it is created or replaced during the session.
 
-Where the file stands directly in a folder of the host that the session can write, the start stops with exit code 78 and names the file and the folder. In a read-only folder, an entry that the host adds or replaces during the session does not have to appear in its new state.
+Where the file, or the place behind its link, stands directly in a folder of the host that the session can write, or in a git repository that it can write, the start stops with exit code 78. A session in such a repository could otherwise record the absent file as deleted. The stop also holds when the file does not exist yet, except in the two cases that this rule names for git.
+
+The message names the file, and the folder or the repository, and says to move the file out of the repository where it stands in one, and out of the folder in each other case. For the login of an agent, it names two other ways out: an agent file that shows the login with its reason, or a token in a variable. It does not advise to log in first. Where a list that opens paths, such as `jail.read_only`, names the file itself, the start stops with exit code 78 too, and the message says to take the file out of that list.
+
+In a read-only folder, an entry that the host adds or replaces during the session does not have to appear in its new state.
+
+Where a link at the git folder, or at a folder above it, leads to a place that the session sees, no private folder stands for it. The link stays a link by `jail:links-stay-links`, and no file is absent there. The whole folder is read-only at its real place, by `jail:read-only-inside-writable`. The user documentation says that a `git checkout` or a `git pull` that changes a file there fails and can stop half way. It names the way out: a linked worktree of that repository has its own copy of these files, so a session edits and commits them there, and the user merges the change outside a session, after a look at the changes of the session. Where that folder is the root of its repository, its `.git` is read-only too, so a session can commit in no worktree of it, and the user changes these files outside a session.
+
+Where `credentials` of git is a link into a folder that the session sees, the start stops with exit code 78, also when the link leads to nothing. The same holds where the git folder is behind such a link and holds `credentials`, and where the user opens a folder with the git folder in it, such as `~/.config`, and `credentials` is a real file there. For `~/.git-credentials`, the same holds where it is such a link, and where the user opens the home folder itself and it is a real file there. The message is one line: the file, and `move it out of this folder`. A link to a place that the session does not see is allowed. An entry for the file under `jail.hidden` does not change this, because a hidden file shows again when the host replaces it.
+
+A missing login file of git does not stop the start in two cases: the git folder is behind a link into a folder that the session sees, or the user makes the home folder writable. A missing `~/.gitconfig` or git folder can still stop it there, by `jail:read-only-inside-writable`. The first case includes a link to nothing, at a place that the session cannot write. A command can then read a file that comes later, until the next start stops and names it. In each other case, a later file is absent in the session. git creates only `~/.git-credentials` itself. The other file comes when the user names it with `--file`, creates it by hand, or copies it. The user documentation states this limit, and advises to keep both files outside each folder that a session sees.
 
 #### Scenario: A secret in an open folder
 
 - GIVEN `jail.read_only` holds `~/secrets`, and a service names the file `~/secrets/jira`
-- WHEN a command in the jail reads that file
-- THEN the read fails
+- WHEN a command in the jail reads that file, and reads it again after a program of the host replaced it
+- THEN both reads fail
+
+#### Scenario: A file that the host replaces
+
+- GIVEN `~/.config/git` holds `config` and `credentials`
+- WHEN a session runs, a program of the host replaces `credentials` with a rename, and a command reads both files
+- THEN the read of `credentials` fails, and `config` is readable
+
+#### Scenario: A login of git that the session would see
+
+- GIVEN `~/.config/git/credentials` is a link to a file in `~/Projects/dotfiles`
+- WHEN the user runs `agents-bunker run -- true`, again with the link under `jail.hidden`, and again with a real file in its place and `~/.config` under `jail.read_only`. The user then does the same with `~/.git-credentials` and the home folder
+- THEN each exit code is 78, and stderr names the file and says `move it out of this folder`
+
+#### Scenario: A session in the repository of the git folder
+
+- GIVEN `~/.config/git` is a link to the folder `git` in the repository `~/Projects/dotfiles`, and that folder holds `config` and `work.inc`, both committed
+- WHEN the user starts a session in that repository, and a command runs `git status` and reads `~/.config/git/work.inc`
+- THEN the output names no change, and the read passes
+
+#### Scenario: The settings in the repository of the git folder
+
+- GIVEN the same link and repository, and `git/ignore` is a link to `ignore-work` in that repository
+- WHEN the user starts a session there, and a command writes to `git/config`, to `ignore-work`, and to `git/work.inc`, and creates `git/attributes`
+- THEN each write fails
+
+#### Scenario: A login of git that comes later
+
+- GIVEN `~/.config` is under `jail.read_only`, and `~/.config/git` holds no `credentials`
+- WHEN a session runs, a program of the host creates that file, and a command reads it
+- THEN the session starts, and the read fails
+
+#### Scenario: A list that names a secret
+
+- GIVEN `jail.read_only` holds `~/secrets/jira`, and a service names this file as its secret
+- WHEN the user runs `agents-bunker run -- true`
+- THEN the exit code is 78, and stderr names the file and says to take it out of `jail.read_only`
 
 #### Scenario: A secret in a writable folder
 
 - GIVEN `jail.writable` holds `~/work`, and a service names the file `~/work/token`
 - WHEN the user runs `agents-bunker run -- true`
-- THEN the exit code is 78, and stderr names the file and the folder
+- THEN the exit code is 78, and stderr names the file and the folder, and says to move the file out of it
 
 #### Scenario: A secret in the home folder
 

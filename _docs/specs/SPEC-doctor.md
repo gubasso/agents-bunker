@@ -106,7 +106,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=doctor::only_enabled_part
 
 ### `doctor:host-can-start-the-jail` — The host can start the jail
 
-While it checks the host, the program MUST prove with a real start that the jail works, and that the kernel refuses terminal injection.
+While it checks the host, the program MUST prove with a real start that the jail works, and that the kernel refuses terminal injection. Where the kernel refuses user namespaces, `jail-starts` names each kernel setting that refuses them, its value, and the value to set.
 
 #### Scenario: A kernel that allows terminal injection
 
@@ -172,7 +172,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=doctor::permissions_behav
 
 ### `doctor:config-shows-the-context` — Doctor config shows what is in use
 
-When the user runs `agents-bunker doctor config`, the program MUST print the context, the values in use, each problem, and each permission that is more open than its default.
+When the user runs `agents-bunker doctor config`, the program MUST print the context, the values in use, each problem by `doctor:config-check-survives-a-broken-file`, and each permission that is more open than its default.
 
 Each value prints as a line of `config list`.
 
@@ -186,15 +186,21 @@ Verify: `cargo nextest run --test acceptance -E 'test(=doctor::config_shows_the_
 
 ### `doctor:config-check-survives-a-broken-file` — The configuration check survives a broken file
 
-If the configuration holds errors, then `agents-bunker doctor config` MUST print each error with its file and line, and exit with 78.
+If the configuration holds errors, then `agents-bunker doctor config` MUST print each error with its file and line, except those that this rule lets it leave out, and exit with 78.
 
-An error that concerns several keys counts when the program can read each of them. The command also prints the values that it can still read, and says that no command uses them. From a file that does not parse, it reads no value, and prints the defaults of the program. While the configuration holds an error, `agents-bunker doctor` runs only the checks that the [interface contract](./SPEC-doctor/interface-contract.md#checks) lists for this case, and names each check that it left out.
+While a file does not parse, a key is unknown, a value has a wrong type, or a catalog file is broken, the command can leave out the checks that concern several keys. Each run that leaves out such a check, or that finds a file that does not parse, says so in one line, for example "Correct these first, then run `agents-bunker doctor config` again: more checks follow." With `--json`, `problems_complete` is then `false`. The exit code stays 78. The command also prints the values that it can still read, and says that no command uses them. From a file that does not parse, it reads no value, and prints the defaults of the program. It then names no other error of that file. While the configuration holds an error, `agents-bunker doctor` runs only the checks that the [interface contract](./SPEC-doctor/interface-contract.md#checks) lists for this case, and names each check that it left out.
 
 #### Scenario: Three errors
 
 - GIVEN `config.toml` holds three unknown keys
 - WHEN the user runs `agents-bunker doctor config`
 - THEN the output names all three
+
+#### Scenario: More checks follow
+
+- GIVEN `config.toml` holds an unknown key, and two enabled services with the same port
+- WHEN the user runs `agents-bunker doctor config`, and then the same command with `--json`
+- THEN both exit codes are 78 and both outputs name the unknown key. Each output also names the port, or the first one says that more checks follow and `problems_complete` in the second one is `false`
 
 Verify: `cargo nextest run --test acceptance -E 'test(=doctor::config_check_survives_a_broken_file)'`
 

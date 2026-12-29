@@ -145,6 +145,8 @@ Where a project is listed and no setting refuses it, each shipped forge file MUS
 
 The forge decides whether a merge is possible, by its own rules.
 
+One case on GitHub is an exception, by `shipped-files:risky-actions-are-refused-by-default`: a review, and each GraphQL request, such as a comment of `gh pr comment` and the text of a pull request of `gh pr create`, is refused when its text quotes a word for an approval. A comment through REST passes. The user documentation says this in one sentence.
+
 #### Scenario: A merge that the forge refuses
 
 - GIVEN `acme/foo` is listed, and the forge requires an approval
@@ -157,11 +159,45 @@ Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::daily_work
 
 Where no setting allows it, each shipped forge file MUST refuse a push, a delete, an approval, a release, a tag, a webhook, a deploy key, the start of a workflow, and each request about tokens.
 
+The gateway finds a delete in GraphQL by the mutations that the request holds, and not by a name in its text. An alias, a fragment, a second mutation in the request, or an escape in the JSON does not hide it.
+
+On GitHub, the gateway finds an approval by the word `APPROVE`, in capitals, anywhere in the body of a review or of a GraphQL request, and by `approveDeployments` anywhere in the body of a GraphQL request, with the field `body` of `gateway:unmatched-request-is-refused`.
+
 #### Scenario: An agent approves its own work
 
 - GIVEN the default configuration and a listed project
 - WHEN an agent runs `gh pr review 1 --approve`
 - THEN the answer is 403, and the reason names `approve`
+
+#### Scenario: Each form of an approval
+
+- GIVEN the default configuration and a listed project on GitHub
+- WHEN a client approves with a REST review, in plain text and with JSON escapes, and then with GraphQL: the value in the query, in `variables`, in the default value of a variable, and with JSON escapes, and the mutation under an alias, in a fragment, and as the second one
+- THEN each answer is 403, and each reason names `approve`
+
+#### Scenario: A text that quotes an approval
+
+- GIVEN the default configuration and a listed project on GitHub
+- WHEN a client sends the text `APPROVE` as a comment through REST, as a comment through GraphQL, and in a review that does not approve
+- THEN the first reaches the forge, and the other two get 403 with a reason that names `approve`
+
+#### Scenario: Each form of a delete
+
+- GIVEN the default configuration and a listed project on GitHub
+- WHEN a client sends a REST `DELETE`, and then the mutation `deleteIssue` alone, under an alias, in a fragment, as the second mutation, and with JSON escapes
+- THEN each answer is 403, and each reason names `delete`
+
+#### Scenario: A text that quotes a delete
+
+- GIVEN the default configuration and a listed project on GitHub
+- WHEN a client sends a comment through GraphQL with the text `deleteIssue`
+- THEN the comment reaches the forge
+
+#### Scenario: A body with no clear action
+
+- GIVEN the default configuration and a listed project on GitHub
+- WHEN a client sends a review and a GraphQL request that are not valid JSON, a GraphQL request with a query that does not parse, and one with no query
+- THEN each answer is 403, and the forge received nothing
 
 Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::risky_actions_are_refused_by_default)'`
 
