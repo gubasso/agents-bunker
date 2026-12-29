@@ -151,7 +151,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::force_push_has
 
 When the user runs `agents-bunker safeguard entry <agent>`, the program MUST print the file, the exact entry, and each step that the agent needs after it, and change nothing.
 
-The shipped files of Claude Code, Codex, and pi hold the entry. The one of OpenCode holds none on purpose, and the command then exits with 64 and says so. For Codex, a step and the user documentation say that no save exists until the user trusts the hook, and again after each change of the entry. `agents-bunker doctor agents` notes for each agent if its file holds the entry.
+The shipped files of Claude Code, Codex, and pi hold the entry. The one of OpenCode holds none on purpose, and the command then exits with 64 and says so. For Codex, a step and the user documentation say that no save exists until the user trusts the hook, and again after each change of the entry. `agents-bunker doctor agents` prints one check for each of the three agents, and its message names the agent and says if its file holds the entry.
 
 #### Scenario: Set up one agent
 

@@ -126,7 +126,7 @@ These commands serve `safeguard:rebase-workflow-passes`: `fetch`, `switch -c`, `
 ### `agents-bunker safeguard entry --json`
 
 - Stream: stdout
-- Format: one JSON object with `file`, `entry`, and the list `steps`
+- Format: one JSON object with `file`, `entry`, and the list `steps`. For Claude Code and Codex, `entry` is one JSON object that holds only `hooks`. It is valid as a whole file, and the user merges it into an existing one. For pi, it is the whole file of the extension
 - Rule: `safeguard:agent-file-holds-the-hook-entry`
 
 ### A refusal of the hook
