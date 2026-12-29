@@ -96,9 +96,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=catalog::list_shows_each_
 
 ### `catalog:broken-entry-is-named` — A broken entry is named
 
-If a catalog file in use holds an error, then the program MUST reject the configuration and name the file and the line.
-
-An agent file that is not in use and holds an error stops nothing. At the start of a session, a warning on stderr names the file, the line, and the error, and says that its `hidden_folders` are not hidden, by `agents:agent-uses-no-server-outside`, and that its `protected_project_files` are not protected, by `write-set:protected-files-join-the-guard`.
+If a catalog file in use or an agent file holds an error, then the program MUST reject the configuration and name the file and the line. An agent file counts also where it is not in use, because each one hides folders in each session.
 
 #### Scenario: A rule with no reason
 
@@ -110,6 +108,6 @@ An agent file that is not in use and holds an error stops nothing. At the start 
 
 - GIVEN line 3 of the user file `agents/foo.toml` holds an unknown key, and neither the configuration nor the command names `foo`
 - WHEN the user runs `agents-bunker run -- true`
-- THEN the exit code is 0, and stderr names the file, line 3, and the key
+- THEN the exit code is 78, and stderr names the file, line 3, and the key
 
 Verify: `cargo nextest run --test acceptance -E 'test(=catalog::broken_entry_is_named)'`

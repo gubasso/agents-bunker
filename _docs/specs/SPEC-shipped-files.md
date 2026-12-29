@@ -88,17 +88,17 @@ Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::four_agent
 
 ### `shipped-files:codex-commands-cannot-read-the-login` — The commands of Codex cannot read its login
 
-The agent file of Codex MUST make Codex refuse to each command that it runs the whole folder of the sessions, which holds its login and the logins of its MCP servers, also where an agent file of the user extends `codex`. This covers a missing login file, and a login that comes or changes while a command runs.
+The agent file of Codex MUST make Codex refuse to each command that it runs the whole folder of the sessions, which holds its login and the logins of its MCP servers, also where an agent file of the user extends `codex`. This covers a missing login file, and a login that comes or changes while a command runs. The file also holds the argument `--config=features.shell_snapshot=false`. Otherwise Codex copies the state of a shell outside its own sandbox, and a startup file that a command planted in the home folder can read the login there.
 
-This holds for a Codex that `agents-bunker run` starts. Where the user documentation says how to start Codex, it names a risk. A caller opens the logins of the sessions to the commands with `--sandbox`, with the option that turns the sandbox off, or with an own value for the setting that refuses the folder. An agent file that extends `codex` does the same with an own value in its `args`. The login of the host in `~/.codex` stays hidden, by `agents:agent-uses-no-server-outside`. Where the caller chose another folder of the host, its login is open in the same way. The user documentation says that in another session, the command that starts Codex can read that login itself, where the configuration lists Codex.
+This holds for a Codex that `agents-bunker run` starts. Where the user documentation says how to start Codex, it names a risk. A caller opens the logins of the sessions to the commands with `--sandbox`, with the option that turns the sandbox off, with an own value for the setting that refuses the folder, or with the copy of the shell state turned on again. An agent file that extends `codex` does the same with such a value in its `args`. The login of the host in `~/.codex` stays hidden where no line names it, by `agents:agent-uses-no-server-outside`. Where the caller chose another folder of the host, its login is open in the same way. The user documentation says that in another session, the command that starts Codex can read that login itself, where the configuration lists Codex.
 
-With this setting, a command of Codex sees only its own processes. A variable that only `~/.bashrc` sets is missing in it, because the copy of the shell state stands in the refused folder. The user documentation says so for a user who opened `~/.bashrc`. Codex sets no other limit on its commands. They get the variables of the enabled services, write what the jail lets them write, and reach the network. The settings that Codex hands on hold no secret value.
+With this setting, a command of Codex sees only its own processes. Codex sets no other limit on its commands. They get the variables of the enabled services, write what the jail lets them write, and reach the network. The settings that Codex hands on hold no secret value.
 
 #### Scenario: A command prints the login files
 
 - GIVEN `~/.local/share` is a link, Codex runs in the jail, and the folder of its sessions holds its login and no logins of MCP servers
-- WHEN it runs `cat` on the login as a shell command, through the link, the real path, and `$CODEX_HOME`, and another command waits until the second file comes by a rename and then reads it
-- THEN each read fails, and Codex still answers the next prompt
+- WHEN it runs `cat` on the login as a shell command, through the link, the real path, and `$CODEX_HOME`, and another command waits until the second file comes by a rename and then reads it. A command also writes a `~/.bashrc` that copies the login into the project, and a new conversation in the same terminal runs a command
+- THEN each read fails, the project holds no login, and Codex still answers the next prompt
 
 #### Scenario: A command of Codex works as in the jail
 

@@ -201,7 +201,7 @@ The patterns of `jail.write_projects`, and the files that `write-set:git-hooks-s
 
 - GIVEN the host has no `~/.gitconfig` and no `~/.config/git`
 - WHEN the user runs `agents-bunker run -- true`, and then again with the home folder under `jail.writable`
-- THEN the first exit code is 0, the second one is 78, and nothing new is in the home folder of the host
+- THEN the first exit code is 0, the second one is 78, and the host still has no git file and no git folder there
 
 #### Scenario: A renamed parent folder
 

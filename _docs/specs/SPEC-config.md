@@ -127,7 +127,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=config::most_specific_lev
 
 If the configuration holds an unknown key or a value of a wrong type, then the program MUST reject the whole configuration and name the key, the file, and the line.
 
-Each other error of the configuration or of a catalog file in use has the same effect, such as a missing key, a value outside its range, or a secret. Each command that needs the configuration, except `agents-bunker doctor`, then stops with exit code 78 and names `agents-bunker doctor config`. For a wrong type, the message names the expected type. It quotes a wrong value only when the value is a path, a pattern, or a name of a catalog file.
+Each other error of the configuration, of a catalog file in use, or of an agent file has the same effect, such as a missing key, a value outside its range, or a secret. Each command that needs the configuration, except `agents-bunker doctor`, then stops with exit code 78 and names `agents-bunker doctor config`. For a wrong type, the message names the expected type. It quotes a wrong value only when the value is a path, a pattern, or a name of a catalog file.
 
 #### Scenario: A misspelled permission
 
