@@ -7,7 +7,7 @@ use crate::config::types::Config;
 use crate::config::values::{Scope, Values};
 use crate::context::Context;
 use crate::domain::document::Document;
-use crate::domain::problem::Problem;
+use crate::domain::problem::{Mistakes, Problem};
 
 /// The text of a configuration that sets nothing.
 const EMPTY: &str = "version = 1\n";
@@ -36,7 +36,7 @@ impl Loaded {
 
 /// Reads the configuration, or returns each mistake in it and in the catalog
 /// files that it uses.
-pub fn load(context: &Context<'_>) -> Result<Loaded, Vec<Problem>> {
+pub fn load(context: &Context<'_>) -> Result<Loaded, Mistakes> {
     let document = document(context).map_err(|problem| vec![problem])?;
     let config: Config = document.read()?;
     let catalog = catalog(context).map_err(|problem| vec![problem])?;
@@ -83,7 +83,7 @@ mod tests {
         rules = []\n";
 
     fn load_files(files: &FakeFiles, is_named: bool) -> Result<Loaded, Vec<Problem>> {
-        load(&context(files, is_named))
+        load(&context(files, is_named)).map_err(|mistakes| mistakes.problems)
     }
 
     fn context(files: &FakeFiles, is_named: bool) -> Context<'_> {
@@ -121,16 +121,21 @@ mod tests {
         assert!(load_files(&FakeFiles::default(), true).is_err());
     }
 
+    /// VERIFIES config:plain-files-on-standard-paths
     #[test]
     fn a_link_to_nothing_is_an_error() {
-        for link in ["", "/config.toml", "/services", "/checks"] {
+        for link in [
+            "",
+            "/config.toml",
+            "/services",
+            "/checks",
+            "/services/work.toml",
+        ] {
             let home = tempfile::tempdir().expect("a folder");
             let folder = home.path().join("agents-bunker");
-            if !link.is_empty() {
-                std::fs::create_dir(&folder).expect("a folder");
-            }
-            let place = format!("{}{link}", folder.display());
-            std::os::unix::fs::symlink(home.path().join("nothing"), place).expect("a link");
+            let place = PathBuf::from(format!("{}{link}", folder.display()));
+            std::fs::create_dir_all(place.parent().expect("a folder")).expect("a folder");
+            std::os::unix::fs::symlink(home.path().join("nothing"), &place).expect("a link");
             let context = Context {
                 files: &HostFiles,
                 git: &FakeGit(None),
@@ -139,12 +144,9 @@ mod tests {
                 folder,
                 file_is_named: false,
             };
-            let problems = load(&context).expect_err("a mistake");
-            let place = problems.first().map_or_default(Problem::place);
-            assert!(
-                place.starts_with(&*context.folder.to_string_lossy()),
-                "{place}"
-            );
+            let problems = load(&context).expect_err("a mistake").problems;
+            let named = problems.first().map_or_default(Problem::place);
+            assert!(named.starts_with(&*place.to_string_lossy()), "{named}");
         }
     }
 
@@ -223,6 +225,10 @@ mod tests {
             (
                 "[services.work]\ntemplate = \"jira\"",
                 &["config.toml:2 the key `services.work.url` is missing"],
+            ),
+            (
+                "[services.box]\ntemplate = \"storage\"",
+                &["config.toml:2 the key `services.box.remote` is missing"],
             ),
             (
                 "[services.nope]",
@@ -334,6 +340,27 @@ mod tests {
             mistakes(&files),
             ["services/demo.toml:4 the value of `test.status` is wrong: it must be an integer"]
         );
+    }
+
+    #[test]
+    fn a_catalog_file_that_does_not_read_counts_only_in_use() {
+        let home = tempfile::tempdir().expect("a folder");
+        let folder = home.path().join("agents-bunker");
+        // A folder does not read as a file.
+        std::fs::create_dir_all(folder.join("tools/mine.toml")).expect("a folder");
+        for (tools, is_valid) in [("[]", true), ("[\"mine\"]", false)] {
+            let text = format!("version = 1\ntools = {tools}\n");
+            std::fs::write(folder.join("config.toml"), text).expect("a file");
+            let context = Context {
+                files: &HostFiles,
+                git: &FakeGit(None),
+                variable: &|_| None,
+                file: folder.join("config.toml"),
+                folder: folder.clone(),
+                file_is_named: false,
+            };
+            assert_eq!(load(&context).is_ok(), is_valid, "{tools}");
+        }
     }
 
     #[test]
@@ -485,7 +512,7 @@ mod tests {
     fn a_configuration_uses_the_files_that_it_names() {
         let files = user(
             "agents = [\"claude\"]\ntools = [\"uv\"]\n[services.github]\n[services.web]\ntemplate = \"firecrawl\"\n\
-             [services.jira]\nurl = \"https://jira.example\"",
+             [services.box]\ntemplate = \"storage\"\nremote = \"cloud:\"\n[services.jira]\nurl = \"https://jira.example\"",
         );
         let loaded = load_files(&files, false).expect("a valid configuration");
         // Each shipped file is in use, so each one is valid.
@@ -502,7 +529,7 @@ mod tests {
     fn a_copy_of_each_shipped_file_is_a_valid_file_of_the_user() {
         let mut files = user(
             "agents = [\"claude\"]\ntools = [\"uv\"]\n[services.github]\n[services.firecrawl]\n\
-             [services.jira]\nurl = \"https://jira.example\"",
+             [services.storage]\nremote = \"cloud:\"\n[services.jira]\nurl = \"https://jira.example\"",
         );
         let shipped = load_files(&files, false).expect("a valid configuration");
         for (kind, name, _) in shipped.catalog.iter() {

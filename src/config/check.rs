@@ -9,17 +9,13 @@ use crate::catalog::entries::{Catalog, Kind};
 use crate::catalog::types::{RenewalMethod, ServiceFile, ToolKind};
 use crate::domain::document::Document;
 use crate::domain::key::Key;
-use crate::domain::problem::{Fault, Problem, Quoted};
+use crate::domain::problem::{Fault, Mistakes, Problem, Quoted};
 use crate::domain::project::is_name;
 use crate::domain::text::PathText;
 
 /// Reads the catalog files that the configuration uses, and returns each mistake
 /// of the configuration and of these files.
-pub fn check(
-    document: &Document,
-    config: &Config,
-    catalog: &Catalog,
-) -> Result<InUse, Vec<Problem>> {
+pub fn check(document: &Document, config: &Config, catalog: &Catalog) -> Result<InUse, Mistakes> {
     let mut found = Found {
         document,
         catalog,
@@ -58,10 +54,16 @@ pub fn check(
     problems.sort_by_key(|problem| problem.line);
     match used {
         Ok(used) if problems.is_empty() => Ok(used),
-        Ok(_) => Err(problems),
+        Ok(_) => Err(Mistakes {
+            // The file of a corrected name can hold more.
+            is_complete: !problems
+                .iter()
+                .any(|it| matches!(it.fault, Fault::NoEntry { .. })),
+            problems,
+        }),
         Err(of_catalog) => {
             problems.extend(of_catalog);
-            Err(problems)
+            Err(problems.into())
         }
     }
 }
@@ -154,8 +156,12 @@ impl Found<'_> {
 
     fn service(&mut self, name: &str, service: &Service, file: &ServiceFile) {
         let url = service.url.as_ref().or(file.url.as_ref());
-        if url.is_none() {
-            self.add(&["services", name, "url"], Fault::Missing);
+        let (key, is_set) = match service.template(name) {
+            "storage" => ("remote", service.remote.is_some()),
+            _ => ("url", url.is_some()),
+        };
+        if !is_set {
+            self.add(&["services", name, key], Fault::Missing);
         }
         if service.key.is_some() && url.is_some_and(|url| !url.as_str().starts_with("ssh://")) {
             self.add(&["services", name, "key"], Fault::NoSsh);

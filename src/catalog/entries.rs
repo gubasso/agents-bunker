@@ -25,7 +25,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    const ALL: [Self; 4] = [Self::Services, Self::Tools, Self::Agents, Self::Checks];
+    pub const ALL: [Self; 4] = [Self::Services, Self::Tools, Self::Agents, Self::Checks];
 
     /// The name of the folder.
     pub const fn name(self) -> &'static str {
@@ -39,7 +39,7 @@ impl Kind {
 }
 
 /// Each shipped file, with its text.
-const SHIPPED: [(Kind, &str, &str); 6] = [
+const SHIPPED: [(Kind, &str, &str); 7] = [
     (
         Kind::Services,
         "firecrawl",
@@ -51,6 +51,11 @@ const SHIPPED: [(Kind, &str, &str); 6] = [
         include_str!("services/github.toml"),
     ),
     (Kind::Services, "jira", include_str!("services/jira.toml")),
+    (
+        Kind::Services,
+        "storage",
+        include_str!("services/storage.toml"),
+    ),
     (Kind::Tools, "uv", include_str!("tools/uv.toml")),
     (Kind::Agents, "claude", include_str!("agents/claude.toml")),
     (
@@ -110,9 +115,17 @@ impl Catalog {
                 if name.is_empty() || name.starts_with('.') {
                     continue;
                 }
+                let document = read(files, &folder.join(&file));
+                // The folder holds the name, so this is a link to nothing.
+                // SATISFIES config:plain-files-on-standard-paths
+                if let Err(problem) = &document
+                    && problem.fault == Fault::Unreadable(io::ErrorKind::NotFound)
+                {
+                    return Err(problem.clone());
+                }
                 let entry = Entry {
                     of_user: true,
-                    document: read(files, &folder.join(&file)),
+                    document,
                 };
                 entries.insert((kind, name.to_owned()), entry);
             }

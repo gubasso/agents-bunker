@@ -5,6 +5,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::domain::layout::Node;
+
 /// Reads files and folders. No function changes one.
 pub trait Files {
     /// The content of a file.
@@ -16,6 +18,9 @@ pub trait Files {
     fn is_missing(&self, path: &Path) -> bool;
     /// The absolute path of a folder, with each link followed.
     fn real_folder(&self, path: &Path) -> io::Result<PathBuf>;
+    /// What stands at a path. A path that the user cannot look at is missing,
+    /// because no command of the user can open it either.
+    fn node(&self, path: &Path) -> Node;
 }
 
 /// The files of the host.
@@ -48,6 +53,17 @@ impl Files for HostFiles {
             Ok(real)
         } else {
             Err(io::ErrorKind::NotADirectory.into())
+        }
+    }
+
+    fn node(&self, path: &Path) -> Node {
+        match fs::symlink_metadata(path) {
+            Ok(found) if found.is_symlink() => {
+                fs::read_link(path).map_or(Node::Missing, Node::Link)
+            }
+            Ok(found) if found.is_dir() => Node::Folder,
+            Ok(_) => Node::File,
+            Err(_) => Node::Missing,
         }
     }
 }
@@ -89,11 +105,20 @@ pub mod fake {
 
     /// Files in memory.
     #[derive(Default)]
-    pub struct FakeFiles(pub BTreeMap<PathBuf, Vec<u8>>);
+    pub struct FakeFiles(
+        pub BTreeMap<PathBuf, Vec<u8>>,
+        /// Each link with its target. Only `node` knows them.
+        BTreeMap<PathBuf, PathBuf>,
+    );
 
     impl FakeFiles {
         pub fn with(mut self, path: &str, content: impl Into<Vec<u8>>) -> Self {
             self.0.insert(PathBuf::from(path), content.into());
+            self
+        }
+
+        pub fn with_link(mut self, path: &str, target: &str) -> Self {
+            self.1.insert(path.into(), target.into());
             self
         }
     }
@@ -118,6 +143,19 @@ pub mod fake {
         /// Each folder exists, and no path is a link.
         fn real_folder(&self, path: &Path) -> io::Result<PathBuf> {
             Ok(path.to_owned())
+        }
+
+        fn node(&self, path: &Path) -> Node {
+            if let Some(target) = self.1.get(path) {
+                return Node::Link(target.clone());
+            }
+            if self.0.contains_key(path) {
+                Node::File
+            } else if self.is_missing(path) {
+                Node::Missing
+            } else {
+                Node::Folder
+            }
         }
     }
 }

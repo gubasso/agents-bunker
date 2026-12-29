@@ -27,7 +27,7 @@ pub fn list(context: &Context<'_>, arguments: &ListArgs) -> Result<Exit, AppErro
         description: String,
     }
 
-    let loaded = load(context).map_err(AppError::InvalidConfig)?;
+    let loaded = load(context)?;
     let entries: Vec<Row<'_>> = loaded
         .catalog
         .iter()

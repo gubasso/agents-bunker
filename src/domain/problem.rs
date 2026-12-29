@@ -17,6 +17,7 @@ pub type Origin = String;
 /// One mistake with its place.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
+    /// The file, or nothing where the problem is in no file.
     pub origin: Origin,
     pub line: Option<usize>,
     /// The key, or nothing where the whole file is wrong.
@@ -71,6 +72,8 @@ pub enum Fault {
     NoProject,
     /// The name of the key is no name of a variable.
     NoVariable,
+    /// The variable of the caller with this name holds a relative path.
+    Relative,
 }
 
 impl Fault {
@@ -115,6 +118,7 @@ impl Problem {
         let origin = printable(&self.origin);
         match self.line {
             Some(line) => format!("{origin}:{line}"),
+            None if origin.is_empty() => "the environment".to_owned(),
             None => origin,
         }
     }
@@ -177,6 +181,7 @@ impl Problem {
             Fault::NoProject => {
                 format!("the last part of `{key}` must be the name of a project, with no `:`")
             }
+            Fault::Relative => format!("the variable `{key}` holds a relative path"),
             Fault::NoVariable => format!(
                 "the last part of `{key}` must be {}",
                 OfVariableName::ACCEPTED
@@ -202,6 +207,7 @@ impl Problem {
             Fault::SamePort { .. } => format!("set `{key}` to a free port"),
             Fault::SecondCredential { .. } => format!("keep one of the two, or remove `{key}`"),
             Fault::NoRenewal { .. } => "use the key `token`".to_owned(),
+            Fault::Relative => "set the variable to an absolute path".to_owned(),
             Fault::NoSsh => "use the key `token`, or an `ssh://` address".to_owned(),
             Fault::NoFolder | Fault::NoProject | Fault::NoVariable => {
                 format!("correct the name of `{key}`")
@@ -211,6 +217,24 @@ impl Problem {
             | Fault::WrongKind { .. }
             | Fault::NoStorage
             | Fault::NoAction => format!("correct the value of `{key}`"),
+        }
+    }
+}
+
+/// The mistakes of a configuration.
+#[derive(Debug)]
+pub struct Mistakes {
+    pub problems: Vec<Problem>,
+    /// Each check ran, so no more mistakes can follow after a correction.
+    pub is_complete: bool,
+}
+
+/// A file or a value that does not read ends the checks.
+impl From<Vec<Problem>> for Mistakes {
+    fn from(problems: Vec<Problem>) -> Self {
+        Self {
+            problems,
+            is_complete: false,
         }
     }
 }

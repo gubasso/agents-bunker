@@ -2,12 +2,13 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::adapters::git::GitError;
+use crate::adapters::git::NoGit;
 use crate::catalog::check::InUse;
 use crate::config::types::Config;
 use crate::config::values::{Folder, Scope};
 use crate::context::Context;
-use crate::domain::key::printable;
+use crate::domain::key::{printable, quoted};
+use crate::domain::layout::real_place;
 use crate::domain::project::is_name;
 use crate::error::AppError;
 
@@ -15,12 +16,8 @@ use crate::error::AppError;
 pub enum Project {
     General,
     Name(String),
-    Folder {
-        /// The main checkout, or the folder itself outside a repository.
-        path: PathBuf,
-        /// The address of `origin`, which can hold a login.
-        origin: Option<String>,
-    },
+    /// The real path of a folder.
+    Folder(PathBuf),
 }
 
 impl Project {
@@ -50,47 +47,62 @@ impl Project {
         let folder = folder.and_then(|path| context.files.real_folder(&path).ok());
         let folder = folder
             .ok_or_else(|| wrong(format!("the folder {} does not exist", printable(named))))?;
-        match context.git.repository(&folder) {
-            Ok(Some(repository)) => Ok(Self::Folder {
-                path: repository.main,
-                origin: repository.origin,
-            }),
-            Ok(None) => Ok(Self::Folder {
-                path: folder,
-                origin: None,
-            }),
-            Err(GitError::NoProgram) => Err(AppError::NoProgram("git")),
-            Err(GitError::Refused) => Err(AppError::Usage {
-                message: format!(
-                    "git does not read the repository of {}",
-                    printable(&folder.to_string_lossy())
-                ),
-                next: "run `git rev-parse --git-dir` in that folder, and correct what it names"
-                    .to_owned(),
-            }),
-        }
+        Ok(Self::Folder(folder))
     }
 
-    /// Looks the project up in the configuration.
-    pub fn scope(&self, context: &Context<'_>, config: &Config, used: &InUse) -> Scope {
-        match self {
-            Self::General => Scope::General,
-            Self::Name(name) => Scope::Name(name.clone()),
-            Self::Folder { path, origin } => {
-                let is_here = |table: &&String| is_folder(context, table, path);
-                let tables = config.projects.keys().filter(is_here).cloned().collect();
-                let path = path.to_string_lossy().into_owned();
-                Scope::Folder(Folder::new(path, tables, origin.as_deref(), config, used))
-            }
-        }
+    /// Finds the project of a folder, and looks it up in the configuration.
+    pub fn scope(
+        &self,
+        context: &Context<'_>,
+        config: &Config,
+        used: &InUse,
+    ) -> Result<Scope, AppError> {
+        let folder = match self {
+            Self::General => return Ok(Scope::General),
+            Self::Name(name) => return Ok(Scope::Name(name.clone())),
+            Self::Folder(folder) => folder,
+        };
+        let projects = folders(context, config);
+        let found = context.git.repository(folder, &projects);
+        let found = found.map_err(|NoGit| AppError::NoProgram("git"))?;
+        let (path, origin) = found.map_or_else(
+            || (folder.clone(), None),
+            |found| (found.main, found.origin),
+        );
+        let is_here = |table: &&String| is_folder(context, table, &path, &projects);
+        let tables = config.projects.keys().filter(is_here).cloned().collect();
+        let path = path.to_string_lossy().into_owned();
+        let folder = Folder::new(path, tables, origin.as_deref(), config, used);
+        Ok(Scope::Folder(folder))
     }
 }
 
+/// The folders of `jail.projects`.
+fn folders(context: &Context<'_>, config: &Config) -> Vec<PathBuf> {
+    let projects = config.jail.projects.iter();
+    let projects = projects.filter_map(|path| context.path(path.as_str()));
+    projects.collect()
+}
+
+/// Each table `projects."<folder>"` that a link in its name keeps from counting.
+/// SATISFIES jail:links-stay-links
+pub fn linked_tables(context: &Context<'_>, config: &Config) -> Vec<String> {
+    let projects = folders(context, config);
+    let host = |path: &Path| context.files.node(path);
+    let is_linked = |table: &&String| {
+        let path = context.path(table);
+        path.is_some_and(|path| real_place(&path, &projects, &host).is_none())
+    };
+    let tables = config.projects.keys().filter(is_linked);
+    tables.map(|table| quoted(table)).collect()
+}
+
 /// Tells whether the name of a table `projects."<folder>"` means a folder.
-fn is_folder(context: &Context<'_>, table: &str, folder: &Path) -> bool {
+fn is_folder(context: &Context<'_>, table: &str, folder: &Path, projects: &[PathBuf]) -> bool {
     let path = context.path(table);
-    path.and_then(|path| context.files.real_folder(&path).ok())
-        .is_some_and(|path| path == folder)
+    let host = |path: &Path| context.files.node(path);
+    let path = path.and_then(|path| real_place(&path, projects, &host));
+    path.is_some_and(|path| path == folder)
 }
 
 #[cfg(test)]
@@ -176,7 +188,9 @@ env = { EDITOR = "hammer", HAMMER = "{gateway_url}" }
         general: bool,
     ) -> [String; 2] {
         let project = Project::find(context, named, general).expect("a project");
-        let scope = project.scope(context, &loaded.config, &loaded.used);
+        let scope = project
+            .scope(context, &loaded.config, &loaded.used)
+            .expect("a scope");
         plain_and_json(&scope, &loaded.values(&scope))
     }
 
@@ -406,6 +420,39 @@ env = { EDITOR = "hammer", HAMMER = "{gateway_url}" }
                 text.contains("`--project`") && !text.contains("WALNUT"),
                 "{text}"
             );
+        }
+    }
+
+    /// The configured folder of the projects is a link, below another link.
+    /// VERIFIES jail:links-stay-links
+    #[test]
+    fn a_table_counts_only_through_the_links_of_the_projects() {
+        const FOO: &str = "/disk/P/foo";
+        for (table, counts) in [
+            (FOO, true),
+            ("~/Projects/foo", true),
+            ("/data/user/Projects/foo", true),
+            ("~/link", false),
+            ("~/Projects/bar", false),
+            ("~/.d/k/l", false),
+        ] {
+            let config = format!(
+                "version = 1\njail.masked = [{{ path = \"~/.d\", keep = [\"k\"] }}]\n[projects.\"{table}\".env]\nA = \"1\"\n"
+            );
+            let files = files(&config)
+                .with("/disk/P/foo/file", "")
+                .with_link("/home", "/data")
+                .with_link("/data/user/Projects", "/disk/P")
+                .with_link("/data/user/link", "/disk/P/foo")
+                .with_link("/data/user/.d/k/l", "/disk/P/foo")
+                // A session in `foo` can replace an entry beside it.
+                .with_link("/disk/P/bar", "foo");
+            let git = clone_of(FOO, "");
+            let context = Context::new(&files, &git, &variable).expect("a context");
+            let loaded = load(&context).expect("a valid configuration");
+            let [plain, _] = output_of(&context, &loaded, None, false);
+            let found = places(&plain, "session.env.A");
+            assert_eq!(!found.is_empty(), counts, "{table}");
         }
     }
 

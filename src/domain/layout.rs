@@ -1,0 +1,1301 @@
+//! The layout of the jail: what a command sees of the host.
+//!
+//! Each list that names a path gives an [`Entry`]. The links on the way of a
+//! path stay links, and each view stands at the real place of the path. So one
+//! place has one view, whatever name a list has for it:
+//!
+//! - At one place, the strongest [`View`] wins.
+//! - Below a hidden place, nothing else counts.
+//! - Elsewhere, the closest place above a path decides.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ffi::{OsStr, OsString};
+use std::path::{Component, Path, PathBuf};
+
+/// What stands at a path of the host, with no link followed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Node {
+    Missing,
+    Folder,
+    /// A file, a socket, or a device.
+    File,
+    Link(PathBuf),
+}
+
+/// Tells what stands at a path of the host.
+pub type Host<'a> = dyn Fn(&Path) -> Node + 'a;
+
+/// Why a list names a path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// An empty folder that ends with the session.
+    Private,
+    /// The devices of the jail.
+    Devices,
+    /// The process table of the host.
+    Processes,
+    ReadOnly,
+    /// A read-only folder that a variable names. The folder behind a link counts.
+    OfVariable,
+    Writable,
+    /// Read-only inside a writable folder, and created when it is missing.
+    Protected,
+    /// A folder of `jail.projects`.
+    Projects,
+    /// A configuration or catalog file. The file behind a link counts too.
+    Configuration,
+    /// A folder of configuration or catalog files.
+    ConfigurationFolder,
+    /// A file of the settings of git. The file behind a link counts too.
+    Git,
+    /// A login file. The jail never shows it.
+    Login,
+    /// The file of the name servers, whose link can lead into `/run`.
+    NameServers,
+    /// An empty private folder that holds only these parts of the host.
+    Masked(Vec<PathBuf>),
+    /// A masked folder that keeps no part and takes no new entry. Where a link
+    /// leads to it and the session sees its place, it is only read-only.
+    Sealed,
+    /// A part that a masked folder keeps.
+    Kept,
+    Hidden,
+}
+
+impl Role {
+    /// Tells whether the place behind a link counts, where the path itself is
+    /// one. Otherwise the link stays, and the jail opens nothing through it.
+    const fn follows(&self) -> bool {
+        !matches!(self, Self::ReadOnly)
+    }
+}
+
+/// A path that a list names.
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub path: PathBuf,
+    pub role: Role,
+}
+
+/// How the jail shows a place. The last one is the strongest.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum View {
+    Link(PathBuf),
+    Private,
+    Devices,
+    Processes,
+    Writable,
+    ReadOnly,
+    Masked,
+    Sealed,
+    Hidden,
+}
+
+/// Why a session cannot start.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// A command can point a link on the way of the path to another place.
+    ChangeableLink { path: PathBuf, link: PathBuf },
+    /// A login file is in a folder that the session sees.
+    Login { path: PathBuf, folder: PathBuf },
+    /// A writable path does not exist.
+    Missing(PathBuf),
+    /// The next session trusts a path where nothing stands, and a command can
+    /// create it.
+    Creatable(&'static str, PathBuf),
+}
+
+/// One argument of `bwrap`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Argument {
+    Text(OsString),
+    /// The number of a descriptor. It is open on this path, with no link
+    /// followed, so no link can take the place of the path during the start.
+    Open(PathBuf),
+}
+
+/// The start of a jail.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Layout {
+    /// The folders to create on the host first.
+    pub create: Vec<PathBuf>,
+    /// The arguments of `bwrap`, up to the command.
+    pub arguments: Vec<Argument>,
+}
+
+/// The folder that proves the jail, beside its variable.
+pub const MARK: &str = "/run/agents-bunker";
+
+/// Gives the whole layout of a session that starts in the real folder `start`.
+///
+/// SATISFIES jail:unlisted-path-is-absent
+/// SATISFIES jail:network-and-processes-are-shared
+pub fn layout(
+    entries: &[Entry],
+    start: &Path,
+    new_terminal_session: bool,
+    host: &Host<'_>,
+) -> Result<Layout, Refusal> {
+    let views = views(entries, start, host)?;
+    let mut layout = Layout::default();
+    // The user namespace also closes the files of each host process in `/proc`.
+    layout.add(["--unshare-user", "--unshare-ipc", "--die-with-parent"]);
+    if new_terminal_session {
+        layout.add(["--new-session"]);
+    }
+    layout.mount(views, host);
+    layout.add(["--dir", MARK, "--chdir"]);
+    layout.add([start, Path::new("--")]);
+    Ok(layout)
+}
+
+/// Decides the view of each place.
+fn views(entries: &[Entry], start: &Path, host: &Host<'_>) -> Result<Views, Refusal> {
+    let ways: Vec<Way> = entries.iter().flat_map(|entry| ways(entry, host)).collect();
+    let depends = |way: &&Way| matches!(way.role, Role::Protected | Role::Sealed);
+
+    let mut views = Views::default();
+    for way in ways.iter().filter(|way| !depends(way)) {
+        views.add(way);
+    }
+    // SATISFIES write-set:projects-are-read-only
+    let is_project =
+        |way: &Way| way.role == Role::Projects && start != way.end && start.starts_with(&way.end);
+    if ways.iter().any(is_project) {
+        views.set(start, View::Writable);
+    }
+    for way in ways.iter().filter(depends) {
+        if way.role == Role::Sealed || views.is_writable(&way.end) {
+            views.add(way);
+        }
+    }
+    views.close_hidden();
+
+    // A mask over the file alone can end when the host replaces the file.
+    // SATISFIES jail:layout-has-safe-defaults
+    let is_seen = |way: &&Way| {
+        way.role == Role::Login && host(&way.path) != Node::Missing && views.shows(&way.end)
+    };
+    if let Some(way) = ways.iter().find(is_seen) {
+        return Err(Refusal::Login {
+            path: way.path.clone(),
+            folder: way.end.parent().unwrap_or(&way.end).to_owned(),
+        });
+    }
+
+    let mut judged = ways.iter();
+    if let Some((way, link)) = judged.find_map(|way| Some((way, views.changeable_link(way)?))) {
+        return Err(Refusal::ChangeableLink {
+            path: way.path.clone(),
+            link: link.to_owned(),
+        });
+    }
+    // SATISFIES config:configuration-is-read-only-in-the-jail
+    // SATISFIES jail:read-only-inside-writable
+    let is_trusted = |way: &&Way| {
+        matches!(
+            way.role,
+            Role::ConfigurationFolder | Role::Git | Role::Sealed
+        )
+    };
+    let mut missing = ways.iter().filter(|way| way.node == Node::Missing);
+    if let Some(way) = missing.find(|way| is_trusted(way) && views.is_writable(&way.end)) {
+        let is_file = way.role == Role::Git && !way.path.ends_with("hooks");
+        let kind = if is_file { "file" } else { "folder" };
+        return Err(Refusal::Creatable(kind, way.path.clone()));
+    }
+    // The program creates a missing part of a masked folder, but nothing behind a link.
+    let is_needed = |way: &Way| match way.role {
+        Role::Writable => true,
+        Role::Kept => !way.links.is_empty(),
+        _ => false,
+    };
+    let is_missing = |way: &&Way| way.node == Node::Missing && is_needed(way);
+    if let Some(way) = ways.iter().find(is_missing) {
+        return Err(Refusal::Missing(way.path.clone()));
+    }
+    Ok(views)
+}
+
+/// The way from a listed path to its real place.
+struct Way {
+    path: PathBuf,
+    role: Role,
+    /// Each link on the way, with its target.
+    links: Vec<(PathBuf, PathBuf)>,
+    end: PathBuf,
+    node: Node,
+}
+
+/// The way of an entry, and of each part that it keeps.
+fn ways(entry: &Entry, host: &Host<'_>) -> Vec<Way> {
+    let way = follow(&entry.path, entry.role.clone(), host);
+    let parts: &[PathBuf] = match &entry.role {
+        Role::Masked(parts) => parts,
+        _ => &[],
+    };
+    let kept = parts
+        .iter()
+        .map(|part| follow(&way.end.join(part), Role::Kept, host));
+    let kept: Vec<Way> = kept.collect();
+    std::iter::once(way).chain(kept).collect()
+}
+
+/// The most links on one way, as in Linux.
+const MOST_LINKS: usize = 40;
+
+fn follow(path: &Path, role: Role, host: &Host<'_>) -> Way {
+    let mut links = Vec::new();
+    let mut end = PathBuf::from("/");
+    let mut rest = parts(path);
+    while let Some(part) = rest.pop_front() {
+        if part == OsStr::new("..") {
+            end.pop();
+            continue;
+        }
+        let next = end.join(part);
+        match host(&next) {
+            Node::Link(target)
+                if (role.follows() || !rest.is_empty()) && links.len() < MOST_LINKS =>
+            {
+                if target.is_absolute() {
+                    end = PathBuf::from("/");
+                }
+                let mut parts = parts(&target);
+                parts.append(&mut rest);
+                rest = parts;
+                links.push((next, target));
+            }
+            _ => end = next,
+        }
+    }
+    let node = host(&end);
+    Way {
+        path: path.to_owned(),
+        role,
+        links,
+        end,
+        node,
+    }
+}
+
+/// What stands at the end of each link of a path.
+pub fn behind_links(path: &Path, host: &Host<'_>) -> Node {
+    follow(path, Role::Hidden, host).node
+}
+
+/// The real place of a path. Only the links on the way to a folder of the projects
+/// count, because a session can possibly change another one. So a path with another
+/// link has no place.
+/// SATISFIES jail:links-stay-links
+/// SATISFIES write-set:session-writes-its-repository
+pub fn real_place(path: &Path, projects: &[PathBuf], host: &Host<'_>) -> Option<PathBuf> {
+    let way = follow(path, Role::Hidden, host);
+    let projects = projects.iter();
+    let known = projects.flat_map(|folder| follow(folder, Role::Hidden, host).links);
+    let known: Vec<_> = known.collect();
+    let is_known = way.links.iter().all(|link| known.contains(link));
+    is_known.then_some(way.end)
+}
+
+/// The names and the `..` parts of a path.
+fn parts(path: &Path) -> VecDeque<OsString> {
+    path.components()
+        .filter(|part| matches!(part, Component::Normal(_) | Component::ParentDir))
+        .map(|part| part.as_os_str().to_owned())
+        .collect()
+}
+
+/// The view of each place. The order of the paths puts a folder before each
+/// path in it, which is the order of the mounts.
+#[derive(Default)]
+struct Views(BTreeMap<PathBuf, View>);
+
+impl Views {
+    /// The one place that decides which of two views wins.
+    fn set(&mut self, place: &Path, view: View) {
+        let known = self.0.entry(place.to_owned());
+        let known = known.or_insert_with(|| view.clone());
+        if *known < view {
+            *known = view;
+        }
+    }
+
+    fn add(&mut self, way: &Way) {
+        if way.role == Role::NameServers && !way.end.starts_with("/run") {
+            return;
+        }
+        if !matches!(way.role, Role::Hidden | Role::Login) {
+            // SATISFIES jail:links-stay-links
+            for (link, target) in &way.links {
+                self.set(link, View::Link(target.clone()));
+            }
+        }
+        let view = match (&way.role, &way.node) {
+            (Role::Private, _) => View::Private,
+            (Role::Devices, _) => View::Devices,
+            (Role::Processes, _) => View::Processes,
+            (Role::Protected, Node::Missing) => View::ReadOnly,
+            (Role::Kept, Node::Missing) => View::Writable,
+            (Role::Masked(_), _) => View::Masked,
+            (Role::Login, _) | (_, Node::Missing) => return,
+            (Role::Sealed, _) if !way.links.is_empty() && self.shows(&way.end) => View::ReadOnly,
+            (Role::Sealed, _) => View::Sealed,
+            (_, Node::Link(target)) => View::Link(target.clone()),
+            (Role::Hidden, _) => View::Hidden,
+            (Role::Writable | Role::Kept, _) => View::Writable,
+            (
+                Role::ReadOnly
+                | Role::OfVariable
+                | Role::Protected
+                | Role::Projects
+                | Role::Configuration
+                | Role::ConfigurationFolder
+                | Role::Git
+                | Role::NameServers,
+                _,
+            ) => View::ReadOnly,
+        };
+        self.set(&way.end, view);
+    }
+
+    /// The view of the closest place above a path.
+    fn around(&self, path: &Path) -> Option<&View> {
+        path.ancestors()
+            .skip(1)
+            .find_map(|folder| self.0.get(folder))
+    }
+
+    /// Tells whether a command can write at a path.
+    fn is_writable(&self, path: &Path) -> bool {
+        let view = self.0.get(path).or_else(|| self.around(path));
+        view == Some(&View::Writable)
+    }
+
+    /// Tells whether the session sees a path, or the folder that holds it. The
+    /// private folder over a folder of the host does not count.
+    fn shows(&self, path: &Path) -> bool {
+        let view = |place| self.0.get(place).filter(|view| **view != View::Sealed);
+        let above = path.ancestors().skip(1).find_map(view);
+        let mut views = [view(path), above].into_iter().flatten();
+        views.any(|view| matches!(view, View::ReadOnly | View::Writable))
+    }
+
+    /// Removes each view below a hidden place.
+    /// SATISFIES jail:user-extends-the-layout
+    fn close_hidden(&mut self) {
+        let is_hidden =
+            |(place, view): (&PathBuf, &View)| (*view == View::Hidden).then(|| place.clone());
+        let hidden: Vec<PathBuf> = self.0.iter().filter_map(is_hidden).collect();
+        self.0.retain(|place, _| {
+            !hidden
+                .iter()
+                .any(|top| place != top && place.starts_with(top))
+        });
+    }
+
+    /// A link on the way that stands in a writable folder of the host. A masked folder
+    /// around the link protects it in this session only, so it does not count.
+    /// SATISFIES jail:read-only-inside-writable
+    fn changeable_link<'a>(&self, way: &'a Way) -> Option<&'a Path> {
+        let is_link = matches!(way.node, Node::Link(_));
+        let links = way.links.iter().map(|(link, _)| link.as_path());
+        let mut links = links.chain(is_link.then_some(way.end.as_path()));
+        let is_open = |folder: &Path| {
+            let view = self.0.get(folder).filter(|view| **view != View::Masked)?;
+            Some(*view == View::Writable)
+        };
+        links.find(|link| link.ancestors().skip(1).find_map(is_open) == Some(true))
+    }
+}
+
+impl Layout {
+    fn add<T: Into<OsString>>(&mut self, texts: impl IntoIterator<Item = T>) {
+        let texts = texts.into_iter().map(|text| Argument::Text(text.into()));
+        self.arguments.extend(texts);
+    }
+
+    /// Shows a path of the host at its own place.
+    fn bind(&mut self, option: &str, path: &Path) {
+        self.add([option]);
+        self.arguments.push(Argument::Open(path.to_owned()));
+        self.add([path]);
+    }
+
+    /// Mounts each view that differs from what stands around it.
+    fn mount(&mut self, views: Views, host: &Host<'_>) {
+        let mut mounted = Views::default();
+        let mut held = BTreeSet::new();
+        let mut sealed = Vec::new();
+        for (place, view) in views.0 {
+            let is_missing = host(&place) == Node::Missing;
+            let parent_is_there = || place.parent().is_some_and(|it| host(it) == Node::Folder);
+            let around = mounted.around(&place);
+            let shows_host = matches!(around, Some(View::ReadOnly | View::Writable));
+            let needs_mount = match view {
+                // A missing part of a masked folder, which can be missing too.
+                View::Writable if is_missing => around == Some(&View::Masked),
+                View::ReadOnly | View::Writable => around != Some(&view),
+                View::Link(_) => !shows_host,
+                View::Hidden => shows_host,
+                // A folder that the host creates later must stay closed too.
+                View::Masked if is_missing => shows_host && parent_is_there(),
+                _ => true,
+            };
+            if !needs_mount {
+                continue;
+            }
+            if around == Some(&View::Writable) {
+                self.hold(&mounted, &place, &mut held);
+            }
+            let is_created = matches!(view, View::ReadOnly | View::Writable | View::Masked);
+            if is_missing && is_created {
+                self.create.push(place.clone());
+            }
+            if view == View::Sealed {
+                sealed.push(place.clone());
+            }
+            self.show(&place, &view, host);
+            mounted.0.insert(place, view);
+        }
+        // The mount of a part needs a new entry, so this comes last.
+        for place in sealed {
+            self.add([OsStr::new("--remount-ro"), place.as_os_str()]);
+        }
+    }
+
+    /// Mounts each folder between a closed place and the writable folder around
+    /// it onto itself, because Linux refuses to rename a mount point.
+    /// SATISFIES jail:read-only-inside-writable
+    fn hold(&mut self, mounted: &Views, place: &Path, held: &mut BTreeSet<PathBuf>) {
+        let above = place.ancestors().skip(1);
+        let mut between: Vec<&Path> = above
+            .take_while(|folder| !mounted.0.contains_key(*folder))
+            .collect();
+        between.reverse();
+        for folder in between {
+            if held.insert(folder.to_owned()) {
+                self.bind("--bind-fd", folder);
+            }
+        }
+    }
+
+    fn show(&mut self, place: &Path, view: &View, host: &Host<'_>) {
+        match view {
+            View::Link(target) => {
+                self.add(["--symlink"]);
+                self.add([target.as_path(), place]);
+            }
+            View::Private | View::Masked | View::Sealed => self.private(place),
+            View::Devices => {
+                self.add(["--dev"]);
+                self.add([place]);
+            }
+            View::Processes => {
+                self.add(["--bind"]);
+                self.add([place, place]);
+            }
+            View::Writable => self.bind("--bind-fd", place),
+            View::ReadOnly => self.bind("--ro-bind-fd", place),
+            View::Hidden if host(place) == Node::Folder => {
+                self.private(place);
+                self.add(["--remount-ro"]);
+                self.add([place]);
+            }
+            // The jail opens no device outside `/dev`, so each read fails.
+            View::Hidden => {
+                self.add(["--ro-bind", "/dev/null"]);
+                self.add([place]);
+            }
+        }
+    }
+
+    fn private(&mut self, place: &Path) {
+        self.add(["--perms", "0700", "--tmpfs"]);
+        self.add([place]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::Role::{Hidden, Private, Projects, Protected, ReadOnly, Writable};
+    use super::*;
+
+    /// A host with these paths. A path that ends in `/` is a folder, `a -> b` is
+    /// a link, and each folder above a path exists.
+    struct FakeHost(BTreeMap<PathBuf, Node>);
+
+    impl FakeHost {
+        fn new(paths: &[&str]) -> Self {
+            let mut nodes = BTreeMap::from([(PathBuf::from("/"), Node::Folder)]);
+            for text in paths {
+                let (path, node) = match text.split_once(" -> ") {
+                    Some((path, target)) => (path, Node::Link(target.into())),
+                    None if text.ends_with('/') => (*text, Node::Folder),
+                    None => (*text, Node::File),
+                };
+                let path: PathBuf = Path::new(path).components().collect();
+                for folder in path.ancestors().skip(1) {
+                    nodes.insert(folder.to_owned(), Node::Folder);
+                }
+                nodes.insert(path, node);
+            }
+            Self(nodes)
+        }
+
+        fn node(&self, path: &Path) -> Node {
+            self.0.get(path).cloned().unwrap_or(Node::Missing)
+        }
+
+        fn layout(&self, entries: &[Entry], start: &str) -> Result<Layout, Refusal> {
+            layout(entries, Path::new(start), false, &|path| self.node(path))
+        }
+    }
+
+    fn entries(list: &[(&str, Role)]) -> Vec<Entry> {
+        let entry = |(path, role): &(&str, Role)| Entry {
+            path: path.into(),
+            role: role.clone(),
+        };
+        list.iter().map(entry).collect()
+    }
+
+    /// Each mount as `<kind> <place>`, in the order of `bwrap`.
+    fn mounts(layout: &Layout) -> Vec<String> {
+        let mut texts = layout.arguments.iter().map(|argument| match argument {
+            Argument::Text(text) => text.to_string_lossy().into_owned(),
+            Argument::Open(path) => format!("fd:{}", path.display()),
+        });
+        let mut mounts = Vec::new();
+        while let Some(option) = texts.next() {
+            let mut value = || texts.next().unwrap_or_default();
+            mounts.push(match &*option {
+                "--bind-fd" | "--ro-bind-fd" => {
+                    let (source, place) = (value(), value());
+                    assert_eq!(source, format!("fd:{place}"));
+                    let kind = if option == "--bind-fd" { "rw" } else { "ro" };
+                    format!("{kind} {place}")
+                }
+                "--ro-bind" => format!("{} {}", value(), value()),
+                "--symlink" => {
+                    let target = value();
+                    format!("{} -> {target}", value())
+                }
+                "--tmpfs" => format!("private {}", value()),
+                "--remount-ro" => format!("closed {}", value()),
+                "--perms" => {
+                    value();
+                    continue;
+                }
+                "--dir" => break,
+                _ => continue,
+            });
+        }
+        mounts
+    }
+
+    #[track_caller]
+    fn check(paths: &[&str], list: &[(&str, Role)], start: &str, expected: &[&str]) {
+        let layout = FakeHost::new(paths).layout(&entries(list), start);
+        assert_eq!(mounts(&layout.expect("a layout")), expected);
+    }
+
+    fn masked(parts: &[&str]) -> Role {
+        Role::Masked(parts.iter().map(PathBuf::from).collect())
+    }
+
+    /// VERIFIES jail:network-and-processes-are-shared
+    /// VERIFIES program:terminal-takes-no-input-from-the-jail
+    #[test]
+    fn the_options_share_the_network_and_the_processes() {
+        let list = entries(&[("/dev", Role::Devices), ("/proc", Role::Processes)]);
+        let host = FakeHost::new(&["/dev/", "/proc/"]);
+        for new_session in [false, true] {
+            let layout = layout(&list, Path::new("/p"), new_session, &|path| host.node(path));
+            let texts = layout.expect("a layout").arguments;
+            let texts = texts.into_iter().map(|argument| match argument {
+                Argument::Text(text) => text.into_string().expect("a text"),
+                Argument::Open(path) => panic!("{path:?} is open"),
+            });
+            let expected = "--unshare-user --unshare-ipc --die-with-parent --new-session \
+                --dev /dev --bind /proc /proc --dir /run/agents-bunker --chdir /p --";
+            let expected = expected.split(' ');
+            let expected = expected.filter(|text| new_session || *text != "--new-session");
+            assert_eq!(texts.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
+        }
+    }
+
+    /// VERIFIES write-set:projects-are-read-only
+    #[test]
+    fn only_the_start_folder_of_the_projects_is_writable() {
+        let paths = ["/h/P/foo/sub/", "/h/P/bar/", "/h/x/"];
+        let list = [("/h", Private), ("/h/P", Projects)];
+        for (start, expected) in [
+            ("/h/P/foo", &["private /h", "ro /h/P", "rw /h/P/foo"][..]),
+            (
+                "/h/P/foo/sub",
+                &["private /h", "ro /h/P", "rw /h/P/foo/sub"],
+            ),
+            ("/h/P", &["private /h", "ro /h/P"]),
+            ("/h/x", &["private /h", "ro /h/P"]),
+            ("/h", &["private /h", "ro /h/P"]),
+        ] {
+            check(&paths, &list, start, expected);
+        }
+    }
+
+    /// VERIFIES write-set:session-writes-its-repository
+    #[test]
+    fn a_read_only_path_stays_so_in_the_start_folder() {
+        check(
+            &["/h/P/foo/sub/deep/", "/h/P/foo/deploy.sh"],
+            &[
+                ("/h/P", Projects),
+                ("/h/P/foo/deploy.sh", ReadOnly),
+                ("/h/P/foo/sub/deep", ReadOnly),
+            ],
+            "/h/P/foo",
+            &[
+                "ro /h/P",
+                "rw /h/P/foo",
+                "ro /h/P/foo/deploy.sh",
+                "rw /h/P/foo/sub",
+                "ro /h/P/foo/sub/deep",
+            ],
+        );
+    }
+
+    /// VERIFIES jail:user-extends-the-layout
+    #[test]
+    fn the_strongest_view_of_a_place_wins() {
+        let paths = ["/h/t/a/b/f", "/h/t/k"];
+        for (list, expected) in [
+            // Hidden wins over open.
+            (
+                &[("/h/t/a", ReadOnly), ("/h/t/a", Hidden), ("/h/t", Writable)][..],
+                &["rw /h/t", "private /h/t/a", "closed /h/t/a"][..],
+            ),
+            (
+                &[
+                    ("/h/t/a/b", Writable),
+                    ("/h/t/a", Hidden),
+                    ("/h/t", ReadOnly),
+                ],
+                &["ro /h/t", "private /h/t/a", "closed /h/t/a"],
+            ),
+            (
+                &[("/h/t/k", Hidden), ("/h/t", ReadOnly)],
+                &["ro /h/t", "/dev/null /h/t/k"],
+            ),
+            // A hidden path that no other list shows needs no mount.
+            (&[("/h/t/k", Hidden)], &[]),
+            // Protected and read-only win over writable.
+            (&[("/h/t", Protected), ("/h/t", Writable)], &["ro /h/t"]),
+            (&[("/h/t", Writable), ("/h/t", ReadOnly)], &["ro /h/t"]),
+            // The closest place decides.
+            (
+                &[("/h/t/a", Writable), ("/h/t", ReadOnly)],
+                &["ro /h/t", "rw /h/t/a"],
+            ),
+            (&[("/h/t/a", ReadOnly), ("/h/t", ReadOnly)], &["ro /h/t"]),
+            // A protected path opens nothing by itself.
+            (&[("/h/t/a", Protected)], &[]),
+        ] {
+            check(&paths, list, "/", expected);
+        }
+    }
+
+    /// VERIFIES jail:read-only-inside-writable
+    #[test]
+    fn each_folder_that_leads_to_a_closed_path_is_a_mount_point() {
+        let paths = ["/h/t/a/b/run/", "/h/t/a/c/", "/h/t/a/key"];
+        for (list, expected) in [
+            (
+                &[("/h/t", Writable), ("/h/t/a/b/run", ReadOnly)][..],
+                &["rw /h/t", "rw /h/t/a", "rw /h/t/a/b", "ro /h/t/a/b/run"][..],
+            ),
+            // One mount serves two closed paths.
+            (
+                &[
+                    ("/h/t", Writable),
+                    ("/h/t/a/b/run", Protected),
+                    ("/h/t/a/c", masked(&[])),
+                    ("/h/t/a/key", Hidden),
+                ],
+                &[
+                    "rw /h/t",
+                    "rw /h/t/a",
+                    "rw /h/t/a/b",
+                    "ro /h/t/a/b/run",
+                    "private /h/t/a/c",
+                    "/dev/null /h/t/a/key",
+                ],
+            ),
+            // A writable folder that is named inside another one leads there too.
+            (
+                &[
+                    ("/h/t", Writable),
+                    ("/h/t/a/b", Writable),
+                    ("/h/t/a/b/run", Hidden),
+                ],
+                &[
+                    "rw /h/t",
+                    "rw /h/t/a",
+                    "rw /h/t/a/b",
+                    "private /h/t/a/b/run",
+                    "closed /h/t/a/b/run",
+                ],
+            ),
+        ] {
+            check(&paths, list, "/", expected);
+        }
+    }
+
+    /// VERIFIES jail:read-only-inside-writable
+    #[test]
+    fn a_missing_path_is_handled_by_its_role() {
+        let host = FakeHost::new(&["/h/t/a/"]);
+        for (path, role, expected) in [
+            ("/h/t/run", Protected, &["/h/t/run"][..]),
+            ("/h/t/b/run", Protected, &["/h/t/b/run"]),
+            ("/h/run", Protected, &[]),
+            // The parts of a masked folder are created with it.
+            ("/h/t/run", masked(&["a"]), &["/h/t/run", "/h/t/run/a"]),
+            ("/h/t/a", masked(&["b"]), &["/h/t/a/b"]),
+            ("/h/t/b/run", masked(&["a"]), &[]),
+            ("/h/run", masked(&["a"]), &[]),
+            ("/h/t/run", ReadOnly, &[]),
+            ("/h/t/run", Hidden, &[]),
+        ] {
+            let list = entries(&[("/h", Private), ("/h/t", Writable), (path, role)]);
+            let layout = host.layout(&list, "/").expect("a layout");
+            let created: Vec<&str> = layout.create.iter().filter_map(|it| it.to_str()).collect();
+            assert_eq!(created, expected, "{path}");
+            // Each new folder is mounted, and a missing path that is not created
+            // gets no mount.
+            let mounts = mounts(&layout);
+            assert_eq!(mounts.len() > 2, !expected.is_empty(), "{mounts:?}");
+            let is_mounted = |it: &&str| mounts.iter().any(|mount| mount.ends_with(*it));
+            assert!(expected.iter().all(is_mounted), "{mounts:?}");
+        }
+        assert_eq!(
+            host.layout(&entries(&[("/h/none", Writable)]), "/"),
+            Err(Refusal::Missing("/h/none".into()))
+        );
+    }
+
+    /// VERIFIES jail:masked-folder-keeps-named-parts
+    #[test]
+    fn a_masked_folder_holds_its_parts() {
+        check(
+            &["/h/m/login", "/h/m/old/", "/h/m/set", "/h/m/skills -> /s"],
+            &[
+                ("/h", Private),
+                ("/h/m", masked(&["old", "none"])),
+                ("/h/m/set", ReadOnly),
+                ("/h/m/skills", ReadOnly),
+            ],
+            "/",
+            &[
+                "private /h",
+                "private /h/m",
+                "rw /h/m/none",
+                "rw /h/m/old",
+                "ro /h/m/set",
+                "/h/m/skills -> /s",
+            ],
+        );
+    }
+
+    /// VERIFIES jail:layout-has-safe-defaults
+    #[test]
+    fn a_sealed_folder_closes_after_its_parts() {
+        let list = [
+            ("/h", Private),
+            ("/h/git", Role::Sealed),
+            ("/h/git/config", ReadOnly),
+            ("/h/z", ReadOnly),
+        ];
+        check(
+            &["/h/git/config", "/h/git/credentials", "/h/z"],
+            &list,
+            "/",
+            &[
+                "private /h",
+                "private /h/git",
+                "ro /h/git/config",
+                "ro /h/z",
+                "closed /h/git",
+            ],
+        );
+    }
+
+    /// VERIFIES jail:links-stay-links
+    #[test]
+    fn a_link_stays_a_link_and_opens_nothing() {
+        let paths = [
+            "/h/.gitconfig -> ../store/git",
+            "/store/git",
+            "/h/.config -> dots/config",
+            "/h/dots/config/tool/secret/",
+            "/bin -> usr/bin",
+            "/usr/bin/",
+        ];
+        for (list, expected) in [
+            (
+                &[
+                    ("/h", Private),
+                    ("/h/.gitconfig", ReadOnly),
+                    ("/bin", ReadOnly),
+                    ("/usr", ReadOnly),
+                ][..],
+                &[
+                    "/bin -> usr/bin",
+                    "private /h",
+                    "/h/.gitconfig -> ../store/git",
+                    "ro /usr",
+                ][..],
+            ),
+            // A path behind a link shows at its real place, where another list
+            // can hide a part of it.
+            (
+                &[
+                    ("/h", Private),
+                    ("/h/.config/tool", ReadOnly),
+                    ("/h/dots/config/tool/secret", Hidden),
+                ],
+                &[
+                    "private /h",
+                    "/h/.config -> dots/config",
+                    "ro /h/dots/config/tool",
+                    "private /h/dots/config/tool/secret",
+                    "closed /h/dots/config/tool/secret",
+                ],
+            ),
+            // The host already shows the link.
+            (&[("/h", ReadOnly), ("/h/.gitconfig", ReadOnly)], &["ro /h"]),
+        ] {
+            check(&paths, list, "/", expected);
+        }
+    }
+
+    /// VERIFIES jail:links-stay-links
+    /// VERIFIES jail:missing-path-is-handled-by-its-kind
+    #[test]
+    fn a_writable_link_opens_the_place_behind_it() {
+        let paths = [
+            "/h/.cache/foo -> ../there",
+            "/h/there/",
+            "/h/disk -> /disk",
+            "/disk/",
+            "/h/two -> disk",
+            "/h/gone -> none",
+            // The first link is safe, and a command can change the second one.
+            "/h/far -> open/link",
+            "/h/open/link -> /disk",
+        ];
+        let list = |path| [("/h", Private), ("/h/open", Writable), (path, Writable)];
+        for (path, expected) in [
+            (
+                "/h/.cache/foo",
+                &["/h/.cache/foo -> ../there", "rw /h/open", "rw /h/there"][..],
+            ),
+            ("/h/disk", &["/h/disk -> /disk", "rw /h/open"]),
+            (
+                "/h/two",
+                &["/h/disk -> /disk", "rw /h/open", "/h/two -> disk"],
+            ),
+        ] {
+            let layout = FakeHost::new(&paths).layout(&entries(&list(path)), "/");
+            let mut mounts = mounts(&layout.expect("a layout"));
+            let outside = mounts.iter().position(|mount| mount == "rw /disk");
+            assert_eq!(outside.is_some(), path != "/h/.cache/foo", "{mounts:?}");
+            mounts.retain(|mount| !["rw /disk", "private /h"].contains(&&**mount));
+            assert_eq!(mounts, expected);
+        }
+        let refusal = |path| {
+            FakeHost::new(&paths)
+                .layout(&entries(&list(path)), "/")
+                .err()
+        };
+        assert_eq!(refusal("/h/gone"), Some(Refusal::Missing("/h/gone".into())));
+        let (path, link) = ("/h/far".into(), "/h/open/link".into());
+        assert_eq!(
+            refusal("/h/far"),
+            Some(Refusal::ChangeableLink { path, link })
+        );
+    }
+
+    /// VERIFIES jail:masked-folder-keeps-named-parts
+    /// VERIFIES jail:links-stay-links
+    #[test]
+    fn a_kept_link_opens_the_place_behind_it() {
+        let paths = [
+            "/h/.foo/old -> /disk/old",
+            "/disk/old/run/",
+            "/h/.foo/gone -> /disk/gone",
+            "/h/.foo/far -> ../open/link",
+            "/h/open/link -> /disk/old",
+        ];
+        let mounts_of = |part, more: &[(&str, Role)]| {
+            let list = [
+                ("/h", Private),
+                ("/h/open", Writable),
+                ("/h/.foo", masked(&[part])),
+            ];
+            let list = entries(&[&list[..], more].concat());
+            let layout = FakeHost::new(&paths).layout(&list, "/")?;
+            assert_eq!(layout.create.is_empty(), part != "new", "{part}");
+            Ok(mounts(&layout))
+        };
+        let masks = ["private /h", "private /h/.foo"];
+        let link = "/h/.foo/old -> /disk/old";
+        for (more, expected) in [
+            (&[][..], &["rw /disk/old"][..]),
+            (&[("/disk/old", Protected)], &["ro /disk/old"]),
+            (
+                &[("/disk/old/run", Protected)],
+                &["rw /disk/old", "ro /disk/old/run"],
+            ),
+            (&[("/disk/old", Hidden)], &[]),
+        ] {
+            let found = mounts_of("old", more).expect("a layout");
+            let expected = [expected, &[masks[0], masks[1], link, "rw /h/open"]].concat();
+            assert_eq!(found, expected, "{more:?}");
+        }
+        assert!(mounts_of("new", &[]).is_ok());
+        let missing = Refusal::Missing("/h/.foo/gone".into());
+        assert_eq!(mounts_of("gone", &[]), Err(missing));
+        let (path, link) = ("/h/.foo/far".into(), "/h/open/link".into());
+        let refusal = Refusal::ChangeableLink { path, link };
+        assert_eq!(mounts_of("far", &[]), Err(refusal));
+    }
+
+    /// Another session can change a link that this one hides.
+    /// VERIFIES jail:read-only-inside-writable
+    #[test]
+    fn a_kept_link_below_a_writable_folder_stops_the_start() {
+        let paths = ["/h/t/foo/old -> /disk/old", "/disk/old/"];
+        for (role, stops) in [(Writable, true), (ReadOnly, false), (Private, false)] {
+            let list = entries(&[
+                ("/h", Private),
+                ("/h/t", role.clone()),
+                ("/h/t/foo", masked(&["old"])),
+            ]);
+            let result = FakeHost::new(&paths).layout(&list, "/").map(drop);
+            let (path, link) = ("/h/t/foo/old".into(), "/h/t/foo/old".into());
+            let refusal = Refusal::ChangeableLink { path, link };
+            assert_eq!(result.err(), stops.then_some(refusal), "{role:?}");
+        }
+    }
+
+    /// VERIFIES jail:read-only-inside-writable
+    #[test]
+    fn a_protected_link_closes_the_place_behind_it() {
+        check(
+            &["/h/run -> state/run", "/h/state/run/"],
+            &[
+                ("/h", Private),
+                ("/h/state", Writable),
+                ("/h/run", Protected),
+            ],
+            "/",
+            &[
+                "private /h",
+                "/h/run -> state/run",
+                "rw /h/state",
+                "ro /h/state/run",
+            ],
+        );
+    }
+
+    /// VERIFIES jail:missing-path-is-handled-by-its-kind
+    #[test]
+    fn a_link_to_nothing_leads_to_nothing() {
+        let host = FakeHost::new(&["/a -> b", "/b -> none", "/c -> d", "/d"]);
+        for (path, node) in [
+            ("/a", Node::Missing),
+            ("/a/more", Node::Missing),
+            ("/none", Node::Missing),
+            ("/c", Node::File),
+        ] {
+            let found = behind_links(Path::new(path), &|path| host.node(path));
+            assert_eq!(found, node, "{path}");
+        }
+    }
+
+    /// VERIFIES jail:links-stay-links
+    #[test]
+    fn the_name_servers_show_behind_their_link() {
+        let paths = [
+            "/etc/resolv.conf -> ../run/names/stub",
+            "/run/names/stub -> real",
+            "/run/names/real",
+        ];
+        let list = |path| {
+            [
+                ("/etc", ReadOnly),
+                ("/run", Private),
+                (path, Role::NameServers),
+            ]
+        };
+        check(
+            &paths,
+            &list("/etc/resolv.conf"),
+            "/",
+            &[
+                "ro /etc",
+                "private /run",
+                "ro /run/names/real",
+                "/run/names/stub -> real",
+            ],
+        );
+        let paths = ["/etc/resolv.conf -> /srv/names", "/srv/names", "/run/"];
+        check(
+            &paths,
+            &list("/etc/resolv.conf"),
+            "/",
+            &["ro /etc", "private /run"],
+        );
+    }
+
+    /// VERIFIES jail:read-only-inside-writable
+    #[test]
+    fn a_link_that_a_command_can_change_stops_the_start() {
+        let paths = [
+            "/h/t/run -> /h/private",
+            "/h/t/now -> /h/private",
+            "/h/t/gone -> /h/none",
+            "/h/private/run/",
+            "/h/conf/config.toml -> /h/t/conf/config.toml",
+            "/h/t/conf/config.toml -> real.toml",
+            "/h/t/conf/real.toml",
+        ];
+        for (path, link) in [
+            ("/h/t/run", "/h/t/run"),
+            ("/h/t/now/run", "/h/t/now"),
+            ("/h/t/gone", "/h/t/gone"),
+            ("/h/t/gone/run", "/h/t/gone"),
+        ] {
+            for role in [Protected, ReadOnly, Hidden, Writable, masked(&[])] {
+                let list = entries(&[("/h", Private), ("/h/t", Writable), (path, role)]);
+                let refusal = Refusal::ChangeableLink {
+                    path: path.into(),
+                    link: link.into(),
+                };
+                assert_eq!(FakeHost::new(&paths).layout(&list, "/"), Err(refusal));
+            }
+        }
+        let list = entries(&[
+            ("/h/t", Writable),
+            ("/h/conf/config.toml", Role::Configuration),
+        ]);
+        assert_eq!(
+            FakeHost::new(&paths).layout(&list, "/"),
+            Err(Refusal::ChangeableLink {
+                path: "/h/conf/config.toml".into(),
+                link: "/h/t/conf/config.toml".into(),
+            })
+        );
+    }
+
+    /// VERIFIES config:configuration-is-read-only-in-the-jail
+    #[test]
+    fn a_configuration_file_behind_a_link_keeps_its_folder() {
+        check(
+            &[
+                "/h/.config/ab/config.toml -> /h/P/dots/conf/config.toml",
+                "/h/P/dots/conf/config.toml",
+            ],
+            &[
+                ("/h", Private),
+                ("/h/P", Projects),
+                ("/h/.config/ab", Role::Configuration),
+                ("/h/.config/ab/config.toml", Role::Configuration),
+            ],
+            "/h/P/dots",
+            &[
+                "private /h",
+                "ro /h/.config/ab",
+                "ro /h/P",
+                "rw /h/P/dots",
+                "rw /h/P/dots/conf",
+                "ro /h/P/dots/conf/config.toml",
+            ],
+        );
+    }
+
+    /// VERIFIES config:configuration-is-read-only-in-the-jail
+    #[test]
+    fn a_missing_configuration_folder_stops_where_a_command_can_create_it() {
+        let paths = ["/h/.config/", "/h/P/dots/", "/h/link -> P/dots/none"];
+        for (path, role, stops) in [
+            ("/h/.config/ab", Writable, true),
+            ("/h/.config/ab/agents", Writable, true),
+            // The folder comes back with each start.
+            ("/h/.config/ab", masked(&["ab"]), true),
+            ("/h/.config/ab", masked(&[]), false),
+            ("/h/.config/ab", ReadOnly, false),
+            ("/h/.config/ab", Private, false),
+            ("/h/P/dots/ab", Private, true),
+            ("/h/P/other/ab", Private, false),
+            ("/h/link", Private, true),
+        ] {
+            let list = entries(&[
+                ("/h", Private),
+                ("/h/P", Projects),
+                ("/h/.config", role.clone()),
+                (path, Role::ConfigurationFolder),
+            ]);
+            let result = FakeHost::new(&paths).layout(&list, "/h/P/dots");
+            let refusal = result.err();
+            let kind = "folder";
+            let expected = stops.then(|| Refusal::Creatable(kind, path.into()));
+            assert_eq!(refusal, expected, "{path} {role:?}");
+        }
+    }
+
+    /// VERIFIES jail:read-only-inside-writable
+    #[test]
+    fn a_missing_git_path_stops_where_a_command_can_create_it() {
+        let paths = ["/h/.config/", "/h/link -> .config/none"];
+        for (path, role, kind) in [
+            ("/h/.config/git", Role::Sealed, "folder"),
+            ("/h/link", Role::Sealed, "folder"),
+            ("/h/.config/gitconfig", Role::Git, "file"),
+            ("/h/link", Role::Git, "file"),
+            ("/h/.config/hooks", Role::Git, "folder"),
+        ] {
+            for (config, stops) in [(Writable, true), (ReadOnly, false), (Private, false)] {
+                let list = entries(&[
+                    ("/h", Private),
+                    ("/h/.config", config),
+                    (path, role.clone()),
+                ]);
+                let result = FakeHost::new(&paths).layout(&list, "/h");
+                if stops {
+                    let refusal = Refusal::Creatable(kind, path.into());
+                    assert_eq!(result, Err(refusal), "{path} {role:?}");
+                } else {
+                    // The program creates nothing on the host by itself.
+                    let create = result.expect("a layout").create;
+                    assert!(create.is_empty(), "{path} {role:?}: {create:?}");
+                }
+            }
+        }
+    }
+
+    /// VERIFIES jail:read-only-inside-writable
+    #[test]
+    fn a_hidden_or_masked_link_hides_its_end() {
+        let paths = [
+            "/h/.foo/login -> /h/P/dots/login",
+            "/h/.foo/state -> /h/P/dots/state",
+            "/h/P/dots/login",
+            "/h/P/dots/state/login",
+        ];
+        for (entry, expected) in [
+            (
+                ("/h/.foo/login", Hidden),
+                &["private /h", "ro /h/P", "/dev/null /h/P/dots/login"][..],
+            ),
+            (
+                ("/h/.foo/state", masked(&[])),
+                &[
+                    "private /h",
+                    "/h/.foo/state -> /h/P/dots/state",
+                    "ro /h/P",
+                    "private /h/P/dots/state",
+                ],
+            ),
+        ] {
+            let list = [("/h", Private), ("/h/P", Projects), entry];
+            check(&paths, &list, "/", expected);
+        }
+    }
+
+    #[test]
+    fn links_in_a_circle_end() {
+        let paths = ["/a -> b", "/b -> a"];
+        let list = [("/a/x", ReadOnly), ("/a", Hidden)];
+        check(&paths, &list, "/", &["/a -> b", "/b -> a"]);
+    }
+
+    /// What the mounts show at a path, by the last mount above it.
+    fn shown(mounts: &[String], path: &str) -> String {
+        let above = |mount: &&String| {
+            let place = mount.split(' ').nth(1).unwrap_or_default();
+            Path::new(path).starts_with(place)
+        };
+        let last = mounts.iter().rev().find(above);
+        last.and_then(|mount| mount.split(' ').next())
+            .unwrap_or("absent")
+            .to_owned()
+    }
+
+    fn place() -> impl Strategy<Value = String> {
+        prop::collection::vec(prop::sample::select(vec!["a", "b", "c"]), 1..5)
+            .prop_map(|parts| format!("/{}", parts.join("/")))
+    }
+
+    fn role() -> impl Strategy<Value = Role> {
+        prop::sample::select(vec![
+            Private,
+            ReadOnly,
+            Writable,
+            Protected,
+            Hidden,
+            masked(&["a"]),
+        ])
+    }
+
+    proptest! {
+        /// VERIFIES jail:unlisted-path-is-absent
+        /// VERIFIES jail:user-extends-the-layout
+        /// VERIFIES jail:read-only-inside-writable
+        #[test]
+        fn each_path_has_the_access_of_its_lists(
+            list in prop::collection::vec((place(), role()), 0..8),
+            path in place(),
+        ) {
+            // Each path of the lists exists, as a folder.
+            let paths: Vec<String> = list.iter().map(|(path, _)| format!("{path}/a/")).collect();
+            let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+            let list: Vec<(&str, Role)> =
+                list.iter().map(|(path, role)| (path.as_str(), role.clone())).collect();
+            let layout = FakeHost::new(&paths).layout(&entries(&list), "/").expect("a layout");
+            let mounts = mounts(&layout);
+
+            let above = |role: &Role| {
+                let is_above = |(place, other): &&(&str, Role)| {
+                    std::mem::discriminant(other) == std::mem::discriminant(role)
+                        && Path::new(&path).starts_with(place)
+                };
+                list.iter().filter(is_above).count() > 0
+            };
+            let shown = shown(&mounts, &path);
+            if above(&Hidden) {
+                prop_assert!(!["ro", "rw"].contains(&&*shown), "{}: {:?}", path, mounts);
+            }
+            if shown == "rw" {
+                prop_assert!(above(&Writable) || above(&masked(&[])), "{}: {:?}", path, mounts);
+            }
+            if shown == "ro" {
+                prop_assert!(above(&ReadOnly) || above(&Protected), "{}: {:?}", path, mounts);
+            }
+
+            // Each folder between a writable folder and a closed place in it is a
+            // mount point.
+            let places: Vec<&str> = mounts.iter().filter_map(|it| it.split(' ').nth(1)).collect();
+            for mount in &mounts {
+                let (kind, place) = mount.split_once(' ').expect("a mount");
+                let parent = Path::new(place).parent().and_then(Path::to_str).expect("a parent");
+                if kind != "rw" && self::shown(&mounts, parent) == "rw" {
+                    prop_assert!(places.contains(&parent), "{}: {:?}", place, mounts);
+                }
+            }
+        }
+    }
+}

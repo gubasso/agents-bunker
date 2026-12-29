@@ -3,17 +3,36 @@
 
 use std::fmt::Write as _;
 use std::io;
+use std::path::{Path, PathBuf};
 
-use crate::domain::problem::Problem;
+use crate::domain::key::printable;
+use crate::domain::problem::{Mistakes, Problem};
 
 /// The exit codes of the program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
 pub enum Exit {
-    Done = 0,
-    Usage = 64,
-    Unavailable = 69,
-    Config = 78,
+    Done,
+    Usage,
+    Unavailable,
+    Jail,
+    Output,
+    Config,
+    /// The status of the command of `run`.
+    Command(u8),
+}
+
+impl Exit {
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Done => 0,
+            Self::Usage => 64,
+            Self::Unavailable => 69,
+            Self::Jail => 70,
+            Self::Output => 74,
+            Self::Config => 78,
+            Self::Command(code) => code,
+        }
+    }
 }
 
 /// An error that ends a command.
@@ -29,8 +48,37 @@ pub enum AppError {
     NoProgram(&'static str),
     #[error("the configuration holds an error:{}", lines_of(.0))]
     InvalidConfig(Vec<Problem>),
+    #[error("the jail cannot start: {message}")]
+    Jail { message: String, next: String },
+    #[error("the jail does not show a program with the name {}", printable(.0))]
+    NoCommand(String),
+    #[error("the command {} is not executable", printable(.0))]
+    NotExecutable(String),
+    #[error(
+        "the path {} leads through the link {}, which a command in the jail can change",
+        shown(.path),
+        shown(.link)
+    )]
+    ChangeableLink { path: PathBuf, link: PathBuf },
+    #[error(
+        "the {0} {path} does not exist, and a command in the jail can create it",
+        path = shown(.1)
+    )]
+    Creatable(&'static str, PathBuf),
+    #[error(
+        "{} is a login file, and a session would see it in the folder {}",
+        shown(.path),
+        shown(.folder)
+    )]
+    Login { path: PathBuf, folder: PathBuf },
+    #[error("the variable of the path {} holds a relative path or a `..`", printable(.0))]
+    WrongVariable(String),
     #[error("the output cannot be written: {0}")]
     Output(#[from] io::Error),
+}
+
+fn shown(path: &Path) -> String {
+    printable(&path.to_string_lossy())
 }
 
 fn lines_of(problems: &[Problem]) -> String {
@@ -41,6 +89,12 @@ fn lines_of(problems: &[Problem]) -> String {
     })
 }
 
+impl From<Mistakes> for AppError {
+    fn from(mistakes: Mistakes) -> Self {
+        Self::InvalidConfig(mistakes.problems)
+    }
+}
+
 impl AppError {
     /// The name of the error for a program.
     pub const fn kind(&self) -> &'static str {
@@ -48,8 +102,13 @@ impl AppError {
             Self::Usage { .. } => "usage",
             Self::UnknownEntry(_) => "unknown-entry",
             Self::UnknownService(_) => "unknown-service",
-            Self::NoProgram(_) => "unsupported-system",
-            Self::InvalidConfig(_) => "invalid-config",
+            Self::NoProgram(_) => "missing-program",
+            Self::Jail { .. } | Self::NoCommand(_) | Self::NotExecutable(_) => "jail-failed",
+            Self::InvalidConfig(_)
+            | Self::ChangeableLink { .. }
+            | Self::Creatable(..)
+            | Self::Login { .. }
+            | Self::WrongVariable(_) => "invalid-config",
             Self::Output(_) => "output-failed",
         }
     }
@@ -57,22 +116,57 @@ impl AppError {
     pub const fn exit(&self) -> Exit {
         match self {
             Self::Usage { .. } | Self::UnknownEntry(_) | Self::UnknownService(_) => Exit::Usage,
-            Self::InvalidConfig(_) => Exit::Config,
-            Self::NoProgram(_) | Self::Output(_) => Exit::Unavailable,
+            Self::InvalidConfig(_)
+            | Self::ChangeableLink { .. }
+            | Self::Creatable(..)
+            | Self::Login { .. }
+            | Self::WrongVariable(_) => Exit::Config,
+            Self::Jail { .. } => Exit::Jail,
+            Self::NotExecutable(_) => Exit::Command(126),
+            Self::NoCommand(_) => Exit::Command(127),
+            Self::NoProgram(_) => Exit::Unavailable,
+            Self::Output(_) => Exit::Output,
         }
     }
 
     /// The next step of the user.
     pub fn next(&self) -> &str {
         match self {
-            Self::Usage { next, .. } => next,
+            Self::Usage { next, .. } | Self::Jail { next, .. } => next,
             Self::UnknownEntry(_) => "agents-bunker catalog list",
             Self::UnknownService(_) => "agents-bunker service list",
             Self::NoProgram(_) => "install the program, and put it on the PATH",
             Self::InvalidConfig(_) => "agents-bunker doctor config",
+            Self::NoCommand(_) => {
+                "correct the name, or show the folder of the program with `jail.read_only`"
+            }
+            Self::NotExecutable(_) => "make the file executable",
+            Self::ChangeableLink { .. } => {
+                "find out who made the link, and put a folder or a file in its place"
+            }
+            Self::Creatable(..) => {
+                "create it empty on the host, or start a session that cannot write its folder"
+            }
+            Self::Login { .. } => {
+                "move it out of this folder, or take it out of the list that names it"
+            }
+            Self::WrongVariable(_) => "set the variable to an absolute path with no `..`",
             Self::Output(_) => {
                 "make sure that the output can be written, and run the command again"
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// VERIFIES program:json-errors-are-objects
+    /// VERIFIES program:exit-codes-are-fixed
+    #[test]
+    fn a_missing_program_has_a_kind_of_its_own() {
+        let error = AppError::NoProgram("git");
+        assert_eq!((error.kind(), error.exit().code()), ("missing-program", 69));
     }
 }

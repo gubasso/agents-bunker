@@ -66,6 +66,11 @@ pub fn error(error: &AppError, as_json: bool) {
     complain(&printed);
 }
 
+/// Tells the user a fact about a session that starts.
+pub fn note(text: &str) {
+    complain(&format!("note: {text}\n"));
+}
+
 /// Prints a text on stderr. No other stream can take the error of this one.
 pub fn complain(text: &str) {
     let _ = io::stderr().write_all(text.as_bytes());
@@ -96,7 +101,8 @@ mod tests {
         let error = write(full.expect("a device"), "a").expect_err("a full disk");
         assert_eq!(
             (error.kind(), error.exit()),
-            ("output-failed", Exit::Unavailable)
+            ("output-failed", Exit::Output)
         );
+        assert_eq!(error.exit().code(), 74);
     }
 }

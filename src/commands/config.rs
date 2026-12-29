@@ -52,8 +52,8 @@ fn no_key(key: &str) -> AppError {
 /// The values in use for the project that the caller names.
 fn values(context: &Context<'_>, project: &ProjectArgs) -> Result<(Scope, Values), AppError> {
     let project = Project::find(context, project.project.as_deref(), project.general)?;
-    let loaded = load(context).map_err(AppError::InvalidConfig)?;
-    let scope = project.scope(context, &loaded.config, &loaded.used);
+    let loaded = load(context)?;
+    let scope = project.scope(context, &loaded.config, &loaded.used)?;
     let values = loaded.values(&scope);
     Ok((scope, values))
 }
@@ -204,7 +204,7 @@ pub fn options(arguments: &OptionsArgs) -> Result<Exit, AppError> {
 /// Prints the configuration as it is, because the first format is the current
 /// one.
 pub fn migrate(context: &Context<'_>) -> Result<Exit, AppError> {
-    let loaded = load(context).map_err(AppError::InvalidConfig)?;
+    let loaded = load(context)?;
     output::text(&loaded.document.text)?;
     Ok(Exit::Done)
 }

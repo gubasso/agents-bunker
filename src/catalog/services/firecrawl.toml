@@ -12,107 +12,11 @@ usage = { default = true, listed_only = false, covers = "The credit usage" }
 [[rules]]
 action = "scrape"
 methods = ["POST"]
-path = "/*/scrape"
+path = "/v2/scrape"
 reason = "Reads one page"
 
 [[rules]]
-action = "scrape"
-methods = ["POST"]
-path = "/*/batch/scrape"
-reason = "Reads a list of pages"
-
-[[rules]]
-action = "scrape"
-methods = ["POST"]
-path = "/*/crawl"
-reason = "Reads the pages of a site"
-
-[[rules]]
-action = "scrape"
-methods = ["POST"]
-path = "/*/crawl/params-preview"
-reason = "Shows the parameters of a crawl"
-
-[[rules]]
-action = "scrape"
-methods = ["POST"]
-path = "/*/map"
-reason = "Lists the pages of a site"
-
-[[rules]]
-action = "scrape"
-methods = ["POST"]
-path = "/*/search"
-reason = "Searches the web"
-
-[[rules]]
-action = "scrape"
-methods = ["POST"]
-path = "/*/search/developer"
-reason = "Searches pages for developers"
-
-[[rules]]
-action = "scrape"
-methods = ["POST"]
-path = "/*/search/gov"
-reason = "Searches pages of governments"
-
-[[rules]]
-action = "scrape"
-methods = ["POST"]
-path = "/*/extract"
-reason = "Takes data out of pages"
-
-[[rules]]
-action = "scrape"
-methods = ["POST"]
-path = "/*/agent"
-reason = "Collects data from the web"
-
-[[rules]]
-action = "scrape"
-methods = ["GET"]
-path = "/*/scrape/*"
-reason = "Shows a page that was read"
-
-[[rules]]
-action = "scrape"
-methods = ["GET"]
-path = "/*/batch/scrape/**"
-reason = "Shows the state of a batch"
-
-[[rules]]
-action = "scrape"
-methods = ["GET"]
-path = "/*/crawl/**"
-reason = "Shows the state of a crawl"
-
-[[rules]]
-action = "scrape"
-methods = ["GET"]
-path = "/*/search/**"
-reason = "Shows a result of a search"
-
-[[rules]]
-action = "scrape"
-methods = ["GET"]
-path = "/*/extract/*"
-reason = "Shows the state of an extraction"
-
-[[rules]]
-action = "scrape"
-methods = ["GET"]
-path = "/*/agent/**"
-reason = "Shows the state of a collection"
-
-[[rules]]
 action = "usage"
 methods = ["GET"]
-path = "/*/team/credit-usage/**"
-reason = "Shows what the account used"
-
-[[rules]]
-action = "usage"
-methods = ["GET"]
-path = "/*/team/token-usage/**"
+path = "/v2/team/**"
 reason = "Shows what the account used"

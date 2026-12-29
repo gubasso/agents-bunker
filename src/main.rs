@@ -16,5 +16,5 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let arguments: Vec<_> = std::env::args_os().collect();
-    ExitCode::from(commands::run(&arguments) as u8)
+    ExitCode::from(commands::run(&arguments).code())
 }

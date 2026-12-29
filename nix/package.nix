@@ -4,7 +4,9 @@
   lib,
   rustPlatform,
   aws-lc,
+  bubblewrap,
   git,
+  makeBinaryWrapper,
   pkg-config,
 }:
 
@@ -29,13 +31,22 @@ rustPlatform.buildRustPackage {
 
   # The crate aws-lc-sys links the AWS-LC library, and nixpkgs sets it to use
   # the library of the system. pkg-config finds it.
-  nativeBuildInputs = [ pkg-config ];
+  nativeBuildInputs = [
+    makeBinaryWrapper
+    pkg-config
+  ];
   buildInputs = [ aws-lc ];
 
   # The unit tests of the program. The acceptance tests have their own command.
   # A unit test reads a repository with git.
   nativeCheckInputs = [ git ];
   cargoTestFlags = [ "--bins" ];
+
+  # The program finds bwrap on its PATH.
+  postInstall = ''
+    wrapProgram $out/bin/${package.name} \
+      --prefix PATH : ${lib.makeBinPath [ bubblewrap ]}
+  '';
 
   meta = {
     inherit (package) description;

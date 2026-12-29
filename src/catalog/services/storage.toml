@@ -1,0 +1,11 @@
+version = 1
+description = "A storage service, which rclone reaches and the gateway serves as WebDAV"
+port = 48107
+projects = false
+test = { method = "PROPFIND", path = "/", status = 207 }
+rules = []
+
+[actions]
+read = { default = true, listed_only = false, covers = "Each read" }
+write = { default = true, listed_only = false, covers = "Create and change a file or a folder" }
+delete = { default = false, listed_only = false, covers = "Each delete" }

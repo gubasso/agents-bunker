@@ -1,12 +1,14 @@
 //! The arguments of each command.
 
+use std::ffi::OsString;
+
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::catalog::entries::Kind;
 
 /// Runs a coding agent in a jail, and serves its network services
 #[derive(Debug, Parser)]
-#[command(name = "agents-bunker", version, disable_help_subcommand = true)]
+#[command(name = "agents-bunker", version)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
@@ -14,6 +16,8 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Start a command in the jail
+    Run(RunArgs),
     /// Show the settings and the format of the configuration
     #[command(subcommand)]
     Config(ConfigCommand),
@@ -25,6 +29,13 @@ pub enum Command {
     Service(ServiceCommand),
     /// Find what is wrong, and name the next step
     Doctor(DoctorArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct RunArgs {
+    /// The command and its arguments
+    #[arg(required = true, trailing_var_arg = true, value_name = "COMMAND")]
+    pub command: Vec<OsString>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -113,7 +124,7 @@ pub struct ViewArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum ServiceCommand {
-    /// Print each enabled service with its port, its address, and its rules
+    /// Print each enabled service with its port, its addresses, and its rules
     List(ServiceListArgs),
 }
 
@@ -155,7 +166,63 @@ impl Command {
             | Self::Service(ServiceCommand::List(ServiceListArgs { json, .. }))
             | Self::Catalog(CatalogCommand::List(ListArgs { json, .. }))
             | Self::Doctor(DoctorArgs { json, .. }) => *json,
-            Self::Config(ConfigCommand::Migrate) | Self::Catalog(CatalogCommand::View(_)) => false,
+            Self::Run(_)
+            | Self::Config(ConfigCommand::Migrate)
+            | Self::Catalog(CatalogCommand::View(_)) => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::error::ErrorKind;
+
+    use super::*;
+
+    /// VERIFIES program:help-on-every-command
+    #[test]
+    fn each_form_of_the_help_prints_the_same() {
+        let help = |line: &str| {
+            let arguments = std::iter::once("agents-bunker").chain(line.split(' '));
+            let shown = Cli::try_parse_from(arguments).expect_err("a help");
+            assert_eq!(shown.kind(), ErrorKind::DisplayHelp, "{line}");
+            shown.to_string()
+        };
+        for (long, other) in [
+            ("--help", "-h"),
+            ("--help", "help"),
+            ("run --help", "run -h"),
+            ("config get --help", "config get -h"),
+            ("service list --help", "service list -h"),
+            ("doctor --help", "doctor -h"),
+        ] {
+            assert_eq!(help(long), help(other), "{other}");
+        }
+    }
+
+    /// VERIFIES program:exit-codes-are-fixed
+    #[test]
+    fn a_flag_of_run_stands_before_the_command() {
+        for (line, expected) in [
+            ("run a --help", Some("a --help")),
+            ("run -- a b", Some("a b")),
+            (
+                "run a -- --help --profile x",
+                Some("a -- --help --profile x"),
+            ),
+            ("run -- a -- b", Some("a -- b")),
+            ("run -- --a", Some("--a")),
+            ("run --nope a", None),
+            ("run", None),
+            ("run --", None),
+        ] {
+            let parsed =
+                Cli::try_parse_from(std::iter::once("agents-bunker").chain(line.split(' ')));
+            let command = parsed.ok().map(|cli| match cli.command {
+                Command::Run(run) => run.command.join(&OsString::from(" ")),
+                other => panic!("{other:?}"),
+            });
+            assert_eq!(command, expected.map(OsString::from), "{line}");
         }
     }
 }

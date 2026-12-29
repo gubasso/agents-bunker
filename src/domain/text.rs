@@ -170,12 +170,13 @@ pub struct OfPattern;
 
 impl Form for OfPattern {
     const NAME: &str = "pattern";
-    const ACCEPTED: &str = "a pattern that starts with `~/` or `/`, after an optional `!`";
+    const ACCEPTED: &str =
+        "a pattern with no tab that starts with `~/` or `/`, after an optional `!`";
     const QUOTED: bool = true;
 
     fn accepts(text: &str) -> bool {
         let path = text.strip_prefix('!').unwrap_or(text);
-        path.starts_with("~/") || path.starts_with('/')
+        !path.contains('\t') && (path.starts_with("~/") || path.starts_with('/'))
     }
 }
 
@@ -315,7 +316,7 @@ mod tests {
         );
         check::<OfPattern>(
             &["~/a/**", "/a", "!~/a", "!/a"],
-            &["", "!", "docs/relative", "$HOME/a", "!!~/a"],
+            &["", "!", "docs/relative", "$HOME/a", "!!~/a", "~/a\tb"],
         );
         check::<OfInnerPath>(
             &[".envrc", ".tool/settings.json", "a..b"],
