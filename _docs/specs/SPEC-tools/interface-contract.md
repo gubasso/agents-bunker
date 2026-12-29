@@ -4,11 +4,9 @@ The public interface of `SPEC-tools.md`.
 
 ## Commands and flags
 
-| Command                     | Flag or argument   | Value       | Default  | Rule                                         |
-| --------------------------- | ------------------ | ----------- | -------- | -------------------------------------------- |
-| `agents-bunker setup tools` | none               | none        | none     | `tools:tools-are-proposed-from-the-projects` |
-| `agents-bunker setup tool`  | `<name>`           | a tool file | required | `tools:tool-can-add-to-the-host`             |
-| `agents-bunker setup tool`  | `--yes`, `--print` | none        | off      | `tools:tool-can-add-to-the-host`             |
+| Command                     | Flag or argument | Value | Default | Rule                                         |
+| --------------------------- | ---------------- | ----- | ------- | -------------------------------------------- |
+| `agents-bunker setup tools` | none             | none  | none    | `tools:tools-are-proposed-from-the-projects` |
 
 ## File formats
 
@@ -29,7 +27,6 @@ The public interface of `SPEC-tools.md`.
 | `session_files`        | list of tables   | no       | `{ path, content }`, a client file that the jail shows, apart from the files of the user. It stays in place when the host replaces its own file. The names of `env` also stand in `content` |
 | `login.files`          | list of paths    | no       | Login files that the tool renews itself                                                                                                                                                     |
 | `login.visible_reason` | string           | no       | Why they must be in the jail. Required with `login.files`                                                                                                                                   |
-| `host_files`           | list of tables   | no       | `{ path, content }`, text that `setup tool` adds on the host                                                                                                                                |
 
 ## Machine output
 

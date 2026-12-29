@@ -9,7 +9,6 @@
   - [`tools:tools-are-proposed-from-the-projects` — The program proposes tools from the files of the projects](#toolstools-are-proposed-from-the-projects--the-program-proposes-tools-from-the-files-of-the-projects)
   - [`tools:large-files-tool-is-per-project` — Each project has its own large file tool](#toolslarge-files-tool-is-per-project--each-project-has-its-own-large-file-tool)
   - [`tools:no-large-files-tool-by-default` — No large file tool is set up by default](#toolsno-large-files-tool-by-default--no-large-file-tool-is-set-up-by-default)
-  - [`tools:tool-can-add-to-the-host` — A tool file can add its part to the host](#toolstool-can-add-to-the-host--a-tool-file-can-add-its-part-to-the-host)
 
 <!--TOC-->
 
@@ -80,15 +79,3 @@ Where the configuration of a project names no large file tool, the program MUST 
 - THEN it has no storage variable, and `agents-bunker setup tools` proposes `git-annex`
 
 Verify: `cargo nextest run --test acceptance -E 'test(=tools::no_large_files_tool_by_default)'`
-
-### `tools:tool-can-add-to-the-host` — A tool file can add its part to the host
-
-When the user runs `agents-bunker setup tool <name>`, the program MUST show the host files of that tool file and create or extend them only after a yes.
-
-#### Scenario: A user of a configuration manager
-
-- GIVEN the shell configuration of the user is a link to a generated file
-- WHEN the user runs `agents-bunker setup tool <name> --yes`
-- THEN the file is unchanged, and the output holds the text to add with its path
-
-Verify: `cargo nextest run --test acceptance -E 'test(=tools::tool_can_add_to_the_host)'`
