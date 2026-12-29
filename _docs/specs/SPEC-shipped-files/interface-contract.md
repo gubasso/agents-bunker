@@ -55,6 +55,21 @@ An action with "yes" in the column "Listed only" never passes on a project that 
 
 The actions of the storage file are in [the storage contract](../SPEC-storage/interface-contract.md#configuration-keys), because a storage service has no projects.
 
+### Commands in a GitLab text
+
+These entries serve `shipped-files:gitlab-commands-count-as-actions`. They match each request that creates or changes an issue, a merge request, a comment, a discussion, or a draft comment, also a comment on a commit.
+
+| Command                            | Action                                                          |
+| ---------------------------------- | --------------------------------------------------------------- |
+| `/approve`, `/submit_review`       | `approve`                                                       |
+| `/tag`                             | `tags`                                                          |
+| `/run_pipeline`                    | `workflows`                                                     |
+| `/rebase`, `/create_merge_request` | `push`                                                          |
+| `/merge`                           | `merge`                                                         |
+| `/move`, `/clone`                  | `never`, because the target can be a project that is not listed |
+
+`/submit_review` counts with each parameter, also where the review does not approve.
+
 ## Tool files
 
 These files serve `shipped-files:starting-set-of-tools`.

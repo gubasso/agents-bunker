@@ -96,7 +96,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=saves::saves_can_be_found
 
 The program MUST keep each save of a session in `saves/`, which the jail shows writable, and each save of the host in `saves-unjailed/`, which the jail never shows.
 
-The jail shows nothing else of `$XDG_STATE_HOME/agents-bunker/`. The program creates both folders with mode 0700 before the start. On the host, the program never opens `saves/`, because a session can write there. `list`, `show`, and `restore` read only the saves of the side where they run. On the host, `list` without `--json` also prints `agents-bunker run -- agents-bunker safeguard list`, which shows the saves of the sessions.
+The jail shows nothing else of `$XDG_STATE_HOME/agents-bunker/`. Before each start, the program creates `$XDG_STATE_HOME/agents-bunker/` and both folders with mode 0700. Where it cannot, for example because a link on the way leads to nothing, the start stops by `jail:failed-start-runs-nothing`, and stderr names the path. The program does not create the target of such a link. On the host, the program never opens `saves/`, because a session can write there. `list`, `show`, and `restore` read only the saves of the side where they run. On the host, `list` without `--json` also prints `agents-bunker run -- agents-bunker safeguard list`, which shows the saves of the sessions.
 
 A session can read, change, and delete the saves of other sessions. A save of the host can hold a tracked file that the jail hides. The user documentation states both.
 
@@ -105,6 +105,18 @@ A session can read, change, and delete the saves of other sessions. A save of th
 - GIVEN a service has a stored token, and `saves/` does not exist
 - WHEN a session starts, makes a save, and reads everything below `$XDG_STATE_HOME/agents-bunker/`
 - THEN the save is on the host, and the read shows no token
+
+#### Scenario: A home folder that a session writes
+
+- GIVEN `jail.writable` holds the home folder, which holds `~/.gitconfig` and `~/.config/git`, and `~/.local/state` does not exist
+- WHEN the user starts a session, a command renames `~/.local`, the host then stores a token, and a command reads everything below `~/.local`
+- THEN the session starts, the rename fails, and the read shows no token
+
+#### Scenario: A state folder behind a link to nothing
+
+- GIVEN `~/.local/state` is a link to a folder that does not exist
+- WHEN the user runs `agents-bunker run -- true`
+- THEN the exit code is 70, stderr names `~/.local/state`, no command ran, and the target of the link still does not exist
 
 #### Scenario: A save on each side
 

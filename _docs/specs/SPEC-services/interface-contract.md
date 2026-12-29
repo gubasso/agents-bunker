@@ -4,14 +4,14 @@ The public interface of `SPEC-services.md`.
 
 ## Commands and flags
 
-| Command                         | Flag or argument      | Value                    | Default       | Rule                                            |
-| ------------------------------- | --------------------- | ------------------------ | ------------- | ----------------------------------------------- |
-| `agents-bunker service list`    | `[name]`              | a service                | every service | `services:list-names-each-rule`                 |
-| `agents-bunker service explain` | `<method> <url>`      | a method and an address  | required      | `services:explain-decides-without-sending`      |
-| `agents-bunker service explain` | `--body`              | the text of the body     | empty         | `services:explain-decides-without-sending`      |
-| `agents-bunker service test`    | `<name>`              | a service                | required      | `services:test-sends-one-request`               |
-| `agents-bunker service test`    | `--project`           | a project of the service | none          | `services:setting-never-exceeds-the-credential` |
-| `agents-bunker service command` | `<name> <command...>` | a command of the server  | required      | `services:server-commands-pass-by-name`         |
+| Command                         | Flag or argument      | Value                                      | Default       | Rule                                            |
+| ------------------------------- | --------------------- | ------------------------------------------ | ------------- | ----------------------------------------------- |
+| `agents-bunker service list`    | `[name]`              | a service                                  | every service | `services:list-names-each-rule`                 |
+| `agents-bunker service explain` | `<method> <url>`      | a method and an address                    | required      | `services:explain-decides-without-sending`      |
+| `agents-bunker service explain` | `--body`              | the text of the body, which counts as JSON | empty         | `services:explain-decides-without-sending`      |
+| `agents-bunker service test`    | `<name>`              | a service                                  | required      | `services:test-sends-one-request`               |
+| `agents-bunker service test`    | `--project`           | a project of the service                   | none          | `services:setting-never-exceeds-the-credential` |
+| `agents-bunker service command` | `<name> <command...>` | a command of the server                    | required      | `services:server-commands-pass-by-name`         |
 
 ## Configuration keys
 

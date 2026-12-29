@@ -100,9 +100,7 @@ If two servers can read a request in different ways, then the gateway MUST refus
 
 Such a request is a `CONNECT`, an upgrade, or `OPTIONS *`. It holds no `Host` or more than one, or it names an absolute target. It uses a transfer coding other than `chunked`, it states the length of its body in two ways, such as `Content-Length` with `Transfer-Encoding`, or its path holds a broken escape, a NUL, or bytes that are not valid UTF-8, such as `%c0%ae`.
 
-A request that names a second method is one too. The name stands in the header `X-HTTP-Method-Override`, `X-HTTP-Method`, or `X-Method-Override`, or in the field `_method` of a form body, in the form `application/x-www-form-urlencoded` or `multipart/form-data`. This paragraph and the one before it name every such request, except a path with no clear reading, by `gateway:paths-match-after-decoding`.
-
-The answer is 403. Where the request is not valid HTTP, the answer can be 400, and it then needs no reason.
+A request that names a second method is one too. The name stands in the header `X-HTTP-Method-Override`, `X-HTTP-Method`, or `X-Method-Override`, or in the field `_method` of a form body, in the form `application/x-www-form-urlencoded` or `multipart/form-data`. This paragraph and the one before it name every such request, except a path with no clear reading, by `gateway:paths-match-after-decoding`. The answer is 403. Where the request is not valid HTTP, the answer can be 400, and it then needs no reason.
 
 #### Scenario: A request with two hosts
 
@@ -113,8 +111,8 @@ The answer is 403. Where the request is not valid HTTP, the answer can be 400, a
 #### Scenario: A comment that becomes a delete
 
 - GIVEN `comments` is allowed and `delete` is refused
-- WHEN a client sends an allowed `POST` with `X-HTTP-Method-Override: DELETE`, and then one with the form field `_method=delete`
-- THEN the answer to both is 403, and the service received nothing
+- WHEN a client sends an allowed `POST` with `X-HTTP-Method-Override: DELETE`, then one with the form field `_method=delete`, and then a `multipart/form-data` upload that holds this field after a file of 20 MiB
+- THEN the answer to each is 403, and the service received nothing
 
 Verify: `cargo nextest run --test acceptance -E 'test(=gateway::ambiguous_request_is_refused)'`
 
@@ -156,13 +154,19 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::paths_match_afte
 
 ### `gateway:hidden-body-is-refused` — A body that hides its content is refused
 
-If a rule reads the body of a request and the body is compressed or is not valid for its content type, then the gateway MUST refuse the request.
+If a rule reads the body or the query of a request and the gateway cannot read all of it, then the gateway MUST refuse the request. The [interface contract](./SPEC-gateway/interface-contract.md#what-a-rule-reads) names the forms and the size that it reads. The field `_method` of `gateway:ambiguous-request-is-refused` follows this rule too.
 
 #### Scenario: A compressed query
 
-- GIVEN a client sends a compressed GraphQL query to GitHub
-- WHEN the gateway decides it
-- THEN the answer is 403, and the reason names the compression
+- GIVEN a client sends a compressed GraphQL query to GitHub, and then one of more than 8 MiB
+- WHEN the gateway decides them
+- THEN both answers are 403, and the reasons name the compression and the limit
+
+#### Scenario: A full disk
+
+- GIVEN the disk of the state folder is full
+- WHEN a client sends a `multipart/form-data` upload that waits there, and another client sends an allowed read
+- THEN the first answer is 507 and names the disk, the service received nothing of the upload, and the read passes
 
 Verify: `cargo nextest run --test acceptance -E 'test(=gateway::hidden_body_is_refused)'`
 
@@ -204,9 +208,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::new_credential_n
 
 ### `gateway:gateway-keeps-no-record-of-requests` — The gateway keeps no record of a request
 
-The gateway MUST log only its own start, stop, and errors, and write no header and no body of a request or an answer into any line of its log.
-
-This holds for each header name, for each level of a line, for the headers that the gateway adds itself, such as the credential of a service, and for the lines of a program that the gateway starts.
+The gateway MUST log only its own start, stop, and errors, and write no header and no body of a request or an answer into any line of its log. This holds for each header name, for each level of a line, for the headers that the gateway adds itself, such as the credential of a service, and for the lines of a program that the gateway starts.
 
 #### Scenario: Search the journal
 
@@ -278,9 +280,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::service_can_have
 
 ### `gateway:body-can-name-the-project` — A body can name the project
 
-Where a rule states how the body names its project, the gateway MUST take the project from the field of the body, or ask the service for the project of an id with the credential of the service.
-
-The same holds for an id in the path. The question is a read, and it is the only request that a decision can send.
+Where a rule states how the body names its project, the gateway MUST take the project from the field of the body, or ask the service for the project of an id with the credential of the service. The same holds for an id in the path. The question is a read, and it is the only request that a decision can send.
 
 #### Scenario: A pull request through an internal id
 

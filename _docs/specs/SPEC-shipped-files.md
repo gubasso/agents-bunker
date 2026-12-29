@@ -15,6 +15,7 @@
   - [`shipped-files:shipped-tool-file-is-proven` — A shipped large file tool works through the gateway](#shipped-filesshipped-tool-file-is-proven--a-shipped-large-file-tool-works-through-the-gateway)
   - [`shipped-files:daily-work-passes-by-default` — The daily work passes on a listed project](#shipped-filesdaily-work-passes-by-default--the-daily-work-passes-on-a-listed-project)
   - [`shipped-files:risky-actions-are-refused-by-default` — A risky action is refused by default](#shipped-filesrisky-actions-are-refused-by-default--a-risky-action-is-refused-by-default)
+  - [`shipped-files:gitlab-commands-count-as-actions` — A command in a GitLab text counts as its action](#shipped-filesgitlab-commands-count-as-actions--a-command-in-a-gitlab-text-counts-as-its-action)
   - [`shipped-files:push-covers-every-way-to-change-a-ref` — A push is each way to change a ref](#shipped-filespush-covers-every-way-to-change-a-ref--a-push-is-each-way-to-change-a-ref)
   - [`shipped-files:gh-works-inside-a-clone` — gh works inside a clone with no extra flag](#shipped-filesgh-works-inside-a-clone--gh-works-inside-a-clone-with-no-extra-flag)
   - [`shipped-files:github-app-tokens-are-renewed` — The token of a GitHub App is renewed](#shipped-filesgithub-app-tokens-are-renewed--the-token-of-a-github-app-is-renewed)
@@ -200,6 +201,28 @@ On GitHub, the gateway finds an approval by the word `APPROVE`, in capitals, any
 - THEN each answer is 403, and the forge received nothing
 
 Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::risky_actions_are_refused_by_default)'`
+
+### `shipped-files:gitlab-commands-count-as-actions` — A command in a GitLab text counts as its action
+
+If a line of a text for GitLab starts with a command of the [interface contract](./SPEC-shipped-files/interface-contract.md#commands-in-a-gitlab-text), then the shipped GitLab file MUST decide the request also by the action of that command.
+
+GitLab runs such a command when it saves the text. The file refuses each GraphQL mutation that writes such a text, because REST does this work.
+
+The user documentation says that a quoted command on a line of its own is refused too, also in a code block, and that a word before it lets it pass. It says that a command of `glab` that uses such a mutation gets 403, and that only the user's own copy of the service file with one more rule allows it. That copy gets no update. It also states a risk: a bot that reacts to a comment, or a workflow that runs at each comment, can start an action that the gateway does not see. This holds for each forge.
+
+#### Scenario: Each form of a command
+
+- GIVEN a made-up service uses the shipped GitLab file with its defaults, and a project is listed
+- WHEN a client comments `/approve` as JSON, as JSON with escapes, in the query, in a form body, on the second line, after spaces, in capitals, and as `multipart/form-data`
+- THEN each answer is 403, and the service received nothing
+
+#### Scenario: A text that only holds the word
+
+- GIVEN the same service and project
+- WHEN a client sends four comments: `docs/approve`, an address that holds `/tags/`, a line with `/approve` in its middle, and a line that starts with `/merged`
+- THEN the service receives each comment
+
+Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::gitlab_commands_count_as_actions)'`
 
 ### `shipped-files:push-covers-every-way-to-change-a-ref` — A push is each way to change a ref
 

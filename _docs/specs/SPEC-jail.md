@@ -245,7 +245,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::variables_can_name_
 
 Where an entry masks a folder, the jail MUST show an empty private folder that holds only the subfolders that the entry keeps, the paths inside it that an entry of `read_only` or `writable` names, and each client file that the jail shows there.
 
-Where the masked folder does not exist and its parent is visible in the jail, the program creates it on the host with mode 0700 before the start, so that it stays hidden when the host fills it later. Both sentences hold inside a read-only folder and inside a writable one. The program also creates each missing subfolder that the entry keeps, so that its files stay after the session.
+Where the masked folder does not exist and its parent is visible in the jail, the program creates it on the host with mode 0700 before the start, so that it stays hidden when the host fills it later. Both sentences hold inside a read-only folder and inside a writable one. The program also creates each missing subfolder that the entry keeps, so that its files stay after the session. The state folder of agents-bunker counts as a masked folder that the configuration names, also for `jail:read-only-inside-writable`. The program creates it before the start, by `saves:saves-are-open-and-tokens-are-closed`.
 
 #### Scenario: A state folder with a login file
 

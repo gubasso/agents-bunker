@@ -16,7 +16,8 @@ The public interface of `SPEC-gateway.md`.
 | `path`              | string           | yes      | A path pattern. `*` is one segment, `**` is any run of characters, and `{project}` is the project of the request. `{project}` and `{id}` can be a part of a segment, such as `{project}-*`. `{id}` is an id of the service that `project.lookup` turns into the name |
 | `query`             | table of strings | no       | Query pairs that the request must hold                                                                                                                                                                                                                               |
 | `headers`           | table of strings | no       | Header values that the request must hold                                                                                                                                                                                                                             |
-| `body`              | list of strings  | no       | Words, one of which the decoded body must hold. An escape form of JSON counts as the character                                                                                                                                                                       |
+| `body`              | list of strings  | no       | Words, one of which the decoded body or query must hold, also as a part of a longer word. Capitals count as written                                                                                                                                                  |
+| `commands`          | list of strings  | no       | Commands, such as `/approve`, one of which must start a line in the decoded body or query                                                                                                                                                                            |
 | `graphql.queries`   | boolean          | no       | The rule matches each GraphQL query                                                                                                                                                                                                                                  |
 | `graphql.mutations` | list of strings  | no       | The rule matches each of these GraphQL mutations                                                                                                                                                                                                                     |
 | `project.field`     | string           | no       | The field of the body that holds the project, such as `fields.project.key`                                                                                                                                                                                           |
@@ -26,6 +27,20 @@ The public interface of `SPEC-gateway.md`.
 | `source`            | string           | no       | The address of the documentation behind the rule                                                                                                                                                                                                                     |
 
 A pattern that ends in `/**` also matches the path without that end. A request takes the action of each rule that matches it, and passes only when each of those actions is allowed.
+
+### What a rule reads
+
+This section serves `gateway:hidden-body-is-refused`. It holds for each rule with `body`, `commands`, `graphql`, or a `project` that is in the body, on the requests that its `methods` and its `path` match.
+
+- The gateway reads JSON and `application/x-www-form-urlencoded`, up to 8 MiB, and the query. The limit exists because such a body stays in memory until the decision. The gateway decodes each escape once. Each name and each value counts.
+- It refuses each other body: a compressed one, a larger one, one with no content type or another one, and one that is not valid for its type or not UTF-8. It also refuses a query with a broken escape or with bytes that are not UTF-8. The answer names the reason, such as the limit, and no part of the body goes to the service. A request with no body passes this test.
+- Where the user allows `push`, a commit through GraphQL with more than 8 MiB of files is refused too. The user documentation says this, and names `git push` as the way for large files.
+- So a client cannot send `multipart/form-data` to such an address.
+- On each other address, the gateway reads only the field `_method` of a form body. `application/x-www-form-urlencoded` has the limit of 8 MiB there too. A body in another form, such as the upload of a plain file, has no limit there.
+- A `multipart/form-data` body has no fixed limit there. It waits on the disk until it is whole, and it goes out only when it does not hold that field. It waits in `$XDG_STATE_HOME/agents-bunker/requests/`, in a file with no name, so that no program finds it and a crash leaves nothing. This place is not in `/tmp` or the runtime folder, because these are often memory. The folder has mode 0700, and the jail never shows it, also where a list opens a folder around it. The space is free as soon as the request is sent, refused, or broken off. A full disk ends only this request, with the status 507. The user documentation says that the content is on the disk for that time.
+- A line starts at the start of a value and after each line feed or carriage return. Spaces and tabs before the command do not count, and capitals count as small letters. The command ends where no letter, digit, or underscore follows, so `/merge` does not match `/merged`.
+- JSON inside a value of a form or a query stays a text, and its escapes are not decoded. The user documentation states this limit. In a GraphQL request, the gateway refuses `variables` that are a text in place of an object.
+- The probe and `service explain --body` take the body as JSON. For a client that sends another form, their answer can differ from the decision. The help of the option says this.
 
 ## Machine output
 
@@ -66,3 +81,4 @@ A pattern that ends in `/**` also matches the path without that end. A request t
 | `502` | HTTP status | none      | The service does not answer                                                           | `gateway:service-that-is-down-gives-502`   |
 | `502` | HTTP status | none      | A redirect leads to an address that is not `https`, or to a host that does not answer | `answers:redirect-is-followed-on-the-host` |
 | `503` | HTTP status | none      | The service has no usable credential                                                  | `tokens:service-with-no-token-says-so`     |
+| `507` | HTTP status | none      | The disk has no room for an upload that waits for its decision                        | `gateway:hidden-body-is-refused`           |
