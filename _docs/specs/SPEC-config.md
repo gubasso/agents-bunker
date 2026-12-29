@@ -35,7 +35,7 @@ The program MUST read its configuration from `config.toml` in `$XDG_CONFIG_HOME/
 
 The file can be a link to a file that another tool generated. `AGENTS_BUNKER_CONFIG_FILE` names another file.
 
-A missing `config.toml` counts as an empty configuration of the current version. Where `AGENTS_BUNKER_CONFIG_FILE` names a missing file, the exit code is 78 and stderr names the file.
+A missing `config.toml` counts as an empty configuration of the current version. Where `AGENTS_BUNKER_CONFIG_FILE` names a missing file, or `config.toml`, the configuration folder, or a catalog folder is a link to nothing, the exit code is 78 and stderr names the path. Otherwise a setting such as `jail.hidden` is lost with no word.
 
 #### Scenario: A configuration manager owns the file
 
@@ -126,6 +126,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=config::unknown_key_is_an
 ### `config:secret-in-the-configuration-is-an-error` — A secret in the configuration is an error
 
 If the configuration holds a credential as a plain string, then the program MUST reject the configuration and name the two forms of a secret source, `file` and `command`.
+
+A login in an address, such as `https://<user>:<password>@<host>`, and a parameter in the `remote` of a storage service count too.
 
 #### Scenario: A pasted token
 

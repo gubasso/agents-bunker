@@ -75,15 +75,6 @@ These files serve `shipped-files:starting-set-of-tools`.
 
 The file `checks/credentials` serves `doctor:jail-shows-no-secret`. It lists the keys of SSH and GPG, the password stores, the logins of each shipped agent and tool, the client logins of each shipped service, and the sockets of the desktop, the key agents, and the container engines.
 
-## The list of unsaved files
-
-The file `checks/unsaved-files` serves `saves:lists-name-only-what-a-save-leaves-out`.
-
-- `secrets`: `.env`, `.env.*`, `!.env.example`, `!.env.sample`, `!.env.template`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.pkcs12`, `*.jks`, `*.keystore`, `*.ppk`, `*_rsa`, `*_dsa`, `*_ecdsa`, `*_ed25519`, `.netrc`, `_netrc`, `.git-credentials`, `.npmrc`, `.pypirc`, `.pgpass`, `.htpasswd`, `.aws/credentials`, `.docker/config.json`, `*.kdb`, `*.kdbx`, `*.psafe3`, `*.ovpn`, `*.tfvars`, `*.tfvars.json`, `*.tfstate`, `*.tfstate.*`
-- `generated`: `node_modules/`, `.venv/`, `__pycache__/`, `.tox/`, `.nox/`, `.terraform/`, `.gradle/`, `.direnv/`
-
-A name stands in the list only where it almost always means a secret or a generated file, because a wrong name loses work. So `target/`, `build/`, `dist/`, and `.envrc` are not in it. The names come from [github/gitignore](https://github.com/github/gitignore) and from the rules of [gitleaks](https://github.com/gitleaks/gitleaks) and [shhgit](https://github.com/eth0izzle/shhgit).
-
 ## Agent files
 
 The names `claude`, `codex`, `pi`, and `opencode` serve `shipped-files:four-agents-are-shipped`.

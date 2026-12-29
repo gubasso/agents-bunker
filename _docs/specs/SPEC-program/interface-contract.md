@@ -13,15 +13,15 @@ The shared interface of every command. Each entry serves the rule of `SPEC-progr
 
 ## Exit codes
 
-| Code | Meaning                                                                                                               | Rule                           |
-| ---- | --------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| `0`  | The command did what it names                                                                                         | `program:exit-codes-are-fixed` |
-| `1`  | A soft check warned under `--strict`                                                                                  | `program:exit-codes-are-fixed` |
-| `64` | The usage is wrong                                                                                                    | `program:exit-codes-are-fixed` |
-| `69` | The system, a service, or the gateway is not available, or the program cannot write its output. A closed pipe gives 0 | `program:exit-codes-are-fixed` |
-| `70` | The jail cannot start                                                                                                 | `program:exit-codes-are-fixed` |
-| `77` | The program refuses the command here, or the user declined                                                            | `program:exit-codes-are-fixed` |
-| `78` | The configuration holds an error, or a hard check failed                                                              | `program:exit-codes-are-fixed` |
+| Code | Meaning                                                                                                                            | Rule                           |
+| ---- | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `0`  | The command did what it names                                                                                                      | `program:exit-codes-are-fixed` |
+| `1`  | A soft check warned under `--strict`                                                                                               | `program:exit-codes-are-fixed` |
+| `64` | The usage is wrong                                                                                                                 | `program:exit-codes-are-fixed` |
+| `69` | The system, a service, or the gateway is not available, or the program cannot write its output. A closed pipe changes no exit code | `program:exit-codes-are-fixed` |
+| `70` | The jail cannot start                                                                                                              | `program:exit-codes-are-fixed` |
+| `77` | The program refuses the command here, or the user declined                                                                         | `program:exit-codes-are-fixed` |
+| `78` | The configuration holds an error, or a hard check failed                                                                           | `program:exit-codes-are-fixed` |
 
 ## Machine output
 
@@ -62,3 +62,4 @@ The shared interface of every command. Each entry serves the rule of `SPEC-progr
 | `token-exists`       | stderr | `77`      | The service already has a stored token             | `program:json-errors-are-objects` |
 | `invalid-config`     | stderr | `78`      | The configuration or a catalog file holds an error | `program:json-errors-are-objects` |
 | `old-config-format`  | stderr | `78`      | The configuration has an older format              | `program:json-errors-are-objects` |
+| `output-failed`      | stderr | `69`      | The program cannot write its output                | `program:exit-codes-are-fixed`    |

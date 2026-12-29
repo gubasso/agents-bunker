@@ -169,7 +169,7 @@ The jail MUST show `.git/hooks` and `.git/config` of each main checkout in the w
 
 Where a part of such a path is a symbolic link, the jail does not protect it, because a command can replace the link. The session starts, and stderr names the path. The jail follows no link there, creates nothing, and shows no new file for the path.
 
-The user documentation says that this protection stops a direct change only, and that a git hook on the host is not safe from an agent. It lists five limits. A command can replace a symbolic link in the path. A command can rename `.git` or a folder above it, and create a new one. A linked worktree has no such protection, because git could then not remove it. When a program of the host replaces `.git/config`, the new file is writable until the session ends. A command can create `.git/commondir`, which sends git to the hooks of another folder.
+The user documentation says that this protection stops a direct change only, and that git on the host is not safe in a project that a session can write. A plain `git status` there can start a command of the session, or bring a private file into the project. So it advises to run git inside the jail in such a project. It lists five limits. A command can replace a symbolic link in the path. A command can rename `.git` or a folder above it, and create a new one. A linked worktree has no such protection, because git could then not remove it. When a program of the host replaces `.git/config`, the new file is writable until the session ends. A command can create `.git/commondir`, which sends git to the hooks and the configuration of another folder.
 
 #### Scenario: A planted hook
 
