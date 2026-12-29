@@ -263,11 +263,13 @@ repos:
 
   # --- The development environment ---
   - repo: https://github.com/gubasso/exobrain-tech
-    rev: v4.0.0
+    rev: v4.1.0
     hooks:
       - id: no-path-flake-reference
         groups: [lint, cheap]
       - id: no-hook-runner-in-flake
+        groups: [lint, cheap]
+      - id: envrc-loads-no-secret
         groups: [lint, cheap]
       # owner: host (host-tool) the hook runs the exobrain that host-requirements.toml lists.
       - id: host-requirements
