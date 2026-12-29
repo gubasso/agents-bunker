@@ -35,13 +35,19 @@ The program MUST read its configuration from `config.toml` in `$XDG_CONFIG_HOME/
 
 The file can be a link to a file that another tool generated. `AGENTS_BUNKER_CONFIG_FILE` names another file.
 
-A missing `config.toml` counts as an empty configuration of the current version. Where `AGENTS_BUNKER_CONFIG_FILE` names a missing file, or `config.toml`, the configuration folder, or a catalog folder is a link to nothing, the exit code is 78 and stderr names the path. Otherwise a setting such as `jail.hidden` is lost with no word.
+A missing `config.toml` counts as an empty configuration of the current version. Where `AGENTS_BUNKER_CONFIG_FILE` names a missing file, or `config.toml`, the configuration folder, a catalog folder, or a catalog file is a link to nothing, the exit code is 78 and stderr names the path. Otherwise a setting such as `jail.hidden` is lost with no word.
 
 #### Scenario: A configuration manager owns the file
 
 - GIVEN `config.toml` is a link to a read-only file in a store of another tool
 - WHEN the user runs `agents-bunker config list`
 - THEN the values of that file are in the output, and the program wrote nothing to the folder
+
+#### Scenario: A catalog file that leads to nothing
+
+- GIVEN `services/work.toml` in the configuration folder is a link to a file that does not exist
+- WHEN the user runs `agents-bunker run -- true`
+- THEN the exit code is 78, and stderr names `services/work.toml`
 
 Verify: `cargo nextest run --test acceptance -E 'test(=config::plain_files_on_standard_paths)'`
 

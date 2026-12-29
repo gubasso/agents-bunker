@@ -51,9 +51,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::unlisted_path_is_ab
 
 ### `jail:run-returns-the-status-of-the-command` — Run returns the status of the command
 
-When the command in the jail ends, `agents-bunker run` MUST exit with the status of that command.
-
-It exits with 127 when the command does not exist, with 126 when it is not executable, and with 128 plus the number of the signal when a signal ended the command.
+When the command in the jail ends, `agents-bunker run` MUST exit with the status of that command. It exits with 127 when the command does not exist, with 126 when it is not executable, and with 128 plus the number of the signal when a signal ended the command.
 
 #### Scenario: A failing test suite
 
@@ -85,9 +83,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::failed_start_runs_n
 
 ### `jail:stop-signal-reaches-the-command` — A stop signal reaches the command
 
-When `agents-bunker run` receives SIGTERM or SIGHUP, or its terminal closes, the program MUST pass the signal to the command, and end the command when it still runs 5 seconds later.
-
-A closed terminal counts as SIGHUP.
+When `agents-bunker run` receives SIGTERM or SIGHUP, or its terminal closes, the program MUST pass the signal to the command, and end the command when it still runs 5 seconds later. A closed terminal counts as SIGHUP.
 
 #### Scenario: A command saves its state
 
@@ -183,15 +179,21 @@ Where a path that the configuration or a catalog file names is inside a writable
 
 The rule covers the commands of this session. Where another session shows the same writable folder without this protection, or a program of the host moves such a folder, a hidden file can show at its new place, and a new entry can take the old one. The same limit holds for each rule of another spec that hides a path or shows it read-only. The user documentation states this limit. It advises to end the open sessions after a change that closes a path, and to move no folder that holds a secret while a session runs.
 
-Where a configuration or catalog file, or a masked or hidden path, is reached through links, this rule covers each link on the way and the place at the end. The jail also hides that place for a masked or hidden path. Where a part of such a path inside the writable folder is a symbolic link, the start stops with exit code 78 and names the path, because a command can point the link to another place. The same holds for a path that is writable itself.
+Where a configuration or catalog file, a git path of the default layout, which is `~/.gitconfig`, the git folder, or a file in it, or a masked or hidden path is reached through links, this rule covers each link on the way and the place at the end. The jail hides that place for a masked or hidden path, and shows it read-only for each other one. Where the link of a git path leads to nothing in a folder that the session can write, the start stops with exit code 78 and names the link. Where a part of such a path inside the writable folder is a symbolic link, the start stops with exit code 78 and names the path, because a command can point the link to another place. The same holds for a path that is writable itself.
 
-The patterns of `jail.write_projects` and the files of a project follow `SPEC-write-set.md` in place of this rule.
+The patterns of `jail.write_projects`, and the files that `write-set:git-hooks-stay-protected` and `write-set:protected-files-join-the-guard` protect, follow `SPEC-write-set.md` in place of this rule. A path that `jail.read_only` names too follows this rule.
 
 #### Scenario: A run folder inside a state folder
 
 - GIVEN `~/.local/state/foo` is writable and `~/.local/state/foo/run` is protected and missing
 - WHEN a session starts, and a command writes to both
 - THEN the write to the parent passes, and the write to `run` fails
+
+#### Scenario: A git file behind a link
+
+- GIVEN `~/.gitconfig` is a link to `~/Projects/dotfiles/gitconfig`, and a session starts in `~/Projects/dotfiles`
+- WHEN a command writes to that file, and then renames it
+- THEN both fail, and `git config user.name` gives the value of the host
 
 #### Scenario: A renamed parent folder
 
@@ -295,9 +297,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::jail_ends_with_its_
 
 ### `jail:configuration-sets-variables` — The configuration sets variables in the jail
 
-Where the configuration, a tool file, or a service file in use sets a variable, the jail MUST give it to the command.
-
-Where two of them set the same variable, the configuration of the user wins. If two catalog files set it to different values, the program rejects the configuration and names both.
+Where the configuration, a tool file, or a service file in use sets a variable, the jail MUST give it to the command. Where two of them set the same variable, the configuration of the user wins. If two catalog files set it to different values, the program rejects the configuration and names both.
 
 A variable of `projects."<folder>".env` reaches each session of that project, its linked worktrees included, and no session of another project. The project of a session is the `context.project` of `agents-bunker config list --json`, so a linked worktree of a repository with a separate git folder is a project of its own.
 

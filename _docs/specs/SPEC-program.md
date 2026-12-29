@@ -13,6 +13,7 @@
   - [`program:an-error-names-its-next-step` — An error names its next step](#programan-error-names-its-next-step--an-error-names-its-next-step)
   - [`program:output-holds-no-secret` — No output holds a secret](#programoutput-holds-no-secret--no-output-holds-a-secret)
   - [`program:linux-with-systemd-only` — The program runs on Linux with systemd](#programlinux-with-systemd-only--the-program-runs-on-linux-with-systemd)
+  - [`program:own-tools-come-from-safe-folders` — The program starts no tool that a session can write](#programown-tools-come-from-safe-folders--the-program-starts-no-tool-that-a-session-can-write)
   - [`program:simplicity-wins-with-a-stated-risk` — The simpler form wins, with its risk stated](#programsimplicity-wins-with-a-stated-risk--the-simpler-form-wins-with-its-risk-stated)
 - [Unenforced](#unenforced)
 
@@ -150,11 +151,51 @@ In the jail, no command needs the user manager.
 
 Verify: `cargo nextest run --test acceptance -E 'test(=program::linux_with_systemd_only)'`
 
+### `program:own-tools-come-from-safe-folders` — The program starts no tool that a session can write
+
+When the program starts a command outside the jail, the program MUST look it up in a `PATH` without the folders that a session can write, and give the command that same `PATH`.
+
+This holds for a tool that the program needs, such as `bwrap` or `git`, and for a command that the configuration names, such as the source of a secret. Each of them can start another program by its name.
+
+The program leaves out each folder that is inside a folder of `jail.projects`, or inside a writable path of the configuration or of a catalog file in use. It also leaves out an empty or relative entry, because that entry names the current folder or a place in it. Where links lead to a folder or a tool, each place on the way counts.
+
+Where no other folder holds a tool that the program needs, the tool counts as missing. `agents-bunker run` then exits with 70, and another command that cannot go on without it exits with 69. The message names the tool and each folder with that tool that the program skipped.
+
+A full path in the configuration stays the choice of the user. The `PATH` in the jail and the one in the shell of the user stay as they are. A folder that stays can hold a link to a tool that a session can write. The program skips that tool, but a command that it started can still find it. The same holds for each program in the `command` of a secret, because the shell looks it up. The user documentation states these limits.
+
+#### Scenario: A git in the project
+
+- GIVEN the `PATH` of the caller starts with an empty entry and `~/Projects/foo/.venv/bin`, and `~/Projects/foo`, that folder, and a folder of the system each hold a program `git`
+- WHEN the user runs `agents-bunker run -- true` in `~/Projects/foo`
+- THEN the exit code is 0, and only the `git` of the system ran
+
+#### Scenario: The only tool is in the project
+
+- GIVEN `~/Projects/foo/bin` is the only folder of the `PATH` that holds a `bwrap`
+- WHEN the user runs `agents-bunker run -- true` in `~/Projects/foo`
+- THEN the exit code is 70, stderr names `bwrap` and that folder, and that `bwrap` did not run
+
+#### Scenario: A link into the project
+
+- GIVEN the only `bwrap` of the `PATH` is a link in `~/bin` to `~/Projects/foo/bin/bwrap`
+- WHEN the user runs `agents-bunker run -- true` in `~/Projects/foo`
+- THEN the exit code is 70, stderr names `bwrap` and `~/bin`, and that `bwrap` did not run
+
+#### Scenario: The source of a secret
+
+- GIVEN `services.jira.token` is `{ command = "pass show jira" }`, and the `PATH` of the gateway holds `~/Projects/foo/bin` before the folders of the system, both with a program `pass`
+- WHEN an agent reads an issue of Jira
+- THEN the request passes with the token of the `pass` of the system, and the `pass` of the project did not run
+
+Verify: `cargo nextest run --test acceptance -E 'test(=program::own_tools_come_from_safe_folders)'`
+
 ### `program:simplicity-wins-with-a-stated-risk` — The simpler form wins, with its risk stated
 
 Where a stricter protection makes the program harder to use, the project MUST take the simpler form and list the accepted risk in its user documentation.
 
 The list holds at least the shared network, the shared process table, and the login files that an agent needs in the jail.
+
+The list also holds one risk of each session: the host can later start or trust a file that a session wrote. Examples are a build script of the project, a program in a project folder of the `PATH`, and a file that a setting of git names, such as an included one. The documentation advises to look at the changes of a session before the host uses them, and to keep project folders out of the `PATH`. It also says to keep each file that the git settings name outside the folders that a session can write, or to list it under `jail.read_only`. The program reads no git setting for this.
 
 #### Scenario: A private process table
 
