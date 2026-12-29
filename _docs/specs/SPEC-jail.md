@@ -33,13 +33,19 @@ What a command sees and shares when `agents-bunker run` starts it: files, variab
 
 ### `jail:unlisted-path-is-absent` — A path that no list names is absent
 
-The jail MUST show only the paths that the configuration, the used catalog files, and the default layout name.
+The jail MUST show only the paths that the configuration, the used catalog files, and the default layout name. The command gets stdin, stdout, and stderr of the caller, and no other open file or folder of the caller. No setting changes this. The pipe of `agents:token-variable-is-handed-over` comes from the program and stays open. The user documentation says that a tool cannot read the file of `agents-bunker run -- <tool> <(<command>)`. It names two other ways: a temporary file in the project, and a pipe to stdin.
 
 #### Scenario: A key file of the user
 
 - GIVEN `~/.ssh/id_ed25519` exists, and no list names it
 - WHEN a command in the jail runs `ls ~/.ssh`
 - THEN it fails with "No such file or directory"
+
+#### Scenario: A file and a folder that the caller opened
+
+- GIVEN no list names `~/private`, and the caller holds that folder and the file `~/private/note` open
+- WHEN the caller runs `agents-bunker run -- <command>`, and the command reads the note through each of the two numbers
+- THEN both reads fail, and a line that the caller sends to stdin reaches the command
 
 Verify: `cargo nextest run --test acceptance -E 'test(=jail::unlisted_path_is_absent)'`
 
@@ -177,9 +183,7 @@ Where a path that the configuration or a catalog file names is inside a writable
 
 The rule covers the commands of this session. Where another session shows the same writable folder without this protection, or a program of the host moves such a folder, a hidden file can show at its new place, and a new entry can take the old one. The same limit holds for each rule of another spec that hides a path or shows it read-only. The user documentation states this limit. It advises to end the open sessions after a change that closes a path, and to move no folder that holds a secret while a session runs.
 
-Where a configuration or catalog file, or a masked or hidden path, is reached through links, this rule covers each link on the way and the place at the end. The jail also hides that place for a masked or hidden path.
-
-Where a part of such a path inside the writable folder is a symbolic link, the start stops with exit code 78 and names the path, because a command can point the link to another place. The same holds for a path that is writable itself. The `skills` folder of an agent file does not count. Its link stays a link, and the jail opens nothing through it.
+Where a configuration or catalog file, or a masked or hidden path, is reached through links, this rule covers each link on the way and the place at the end. The jail also hides that place for a masked or hidden path. Where a part of such a path inside the writable folder is a symbolic link, the start stops with exit code 78 and names the path, because a command can point the link to another place. The same holds for a path that is writable itself. The `skills` folder of an agent file does not count. Its link stays a link, and the jail opens nothing through it.
 
 The patterns of `jail.write_projects` and the files of a project follow `SPEC-write-set.md` in place of this rule.
 
