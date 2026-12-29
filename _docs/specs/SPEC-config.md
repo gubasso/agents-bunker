@@ -127,7 +127,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=config::unknown_key_is_an
 
 If the configuration holds a credential as a plain string, then the program MUST reject the configuration and name the two forms of a secret source, `file` and `command`.
 
-A login in an address, such as `https://<user>:<password>@<host>`, a `?` or `#` part in the address of a service, and a parameter in the `remote` of a storage service count too. The values under `env` and the text of `push_help` are visible by choice, so the program does not judge them.
+A login in an address, such as `https://<user>:<password>@<host>`, a `?` or `#` part in the address of a service, and a parameter in the `remote` of a storage service count too. An address as the name of a project is an error that shows the place and not the name. The values under `env` and the text of `push_help` are visible by choice, so the program does not judge them.
 
 #### Scenario: A pasted token
 
