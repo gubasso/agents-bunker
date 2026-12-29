@@ -102,13 +102,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::lists_name_onl
 
 The program MUST keep each file that the configuration or a catalog file hides in the jail out of each save, tracked or not, and no list brings one back.
 
-Each session can read each save, so this also holds for a save on the host.
+Each session can read each save, so this also holds for a save on the host. A commit in a save can hold an earlier version of such a file, because the session can read the commits of the repository anyway.
 
 #### Scenario: A hidden tracked file
 
 - GIVEN `jail.hidden` names `~/Projects/foo/keys.json`, which git tracks, and the file has a change
-- WHEN the hook makes a save on the host before `git reset --hard`
-- THEN the save does not hold the content of `keys.json`, and stderr names the file
+- WHEN an agent on the host passes `git status` and `git reset --hard`, and the same two again after the user committed the file
+- THEN the exit codes are 0, 2, 0, and 0, stderr names `keys.json`, and no save lists the file
 
 Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::hidden_file_is_in_no_save)'`
 
@@ -116,7 +116,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::hidden_file_is
 
 If `git clean` or `git worktree remove` would delete a file that the save leaves out as a secret or as hidden, then the hook MUST refuse the command and name each such file.
 
-A secret is a file that the part `secrets` of `checks/unsaved-files` names. An ignored file counts too, also inside an ignored folder. For each other ignored or generated file, the command runs, and the user documentation states this limit. It also states that a switch to another branch can overwrite an ignored file.
+A tracked file that is hidden and has a change stops each command with the answer `save`. A secret is a file that the part `secrets` of `checks/unsaved-files` names. An ignored file counts too, also inside an ignored folder. For each other ignored or generated file, the command runs, and the user documentation states this limit. It also states that a switch to another branch can overwrite an ignored file.
 
 #### Scenario: An environment file in the way
 
