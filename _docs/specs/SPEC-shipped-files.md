@@ -80,25 +80,25 @@ The program MUST ship an agent file for each of Claude Code, Codex, pi, and Open
 
 #### Scenario: A first session of each agent
 
-- GIVEN the agent has a login, which is the one of the host for Claude Code and one made in an earlier session for each other agent
+- GIVEN the agent has a login, which is the one of the host for Claude Code and one made in an earlier session for each other agent. Claude Code on the host also has a plugin with a skill, and files in `~/.claude/plugins/data`
 - WHEN the user starts it with `agents-bunker run`
-- THEN the agent answers a prompt, edits a file of the project, and its state is still there in the next session
+- THEN the agent answers a prompt, edits a file of the project, and its state is still there in the next session. Claude Code can use the skill, and no command can read the files in that folder
 
 Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::four_agents_are_shipped)'`
 
 ### `shipped-files:codex-commands-cannot-read-the-login` — The commands of Codex cannot read its login
 
-The agent file of Codex MUST make Codex refuse to each command that it runs each login file that the agent file in use names, also where an agent file of the user extends `codex`.
+The agent file of Codex MUST make Codex refuse to each command that it runs the whole folder of the sessions, which holds its login and the logins of its MCP servers, also where an agent file of the user extends `codex`. This covers a missing login file, and a login that comes or changes while a command runs.
 
-This holds for a Codex that `agents-bunker run` starts. The user documentation says that in another session, the command that starts Codex can read that login itself, where the configuration lists Codex.
+This holds for a Codex that `agents-bunker run` starts. Where the user documentation says how to start Codex, it names a risk. A caller opens the logins of the sessions to the commands with `--sandbox`, with the option that turns the sandbox off, or with an own value for the setting that refuses the folder. An agent file that extends `codex` does the same with an own value in its `args`. The login of the host in `~/.codex` stays hidden, by `agents:agent-uses-no-server-outside`. Where the caller chose another folder of the host, its login is open in the same way. The user documentation says that in another session, the command that starts Codex can read that login itself, where the configuration lists Codex.
 
-Codex sets no other limit on its commands. They get the variables of the enabled services, write what the jail lets them write, and reach the network. The settings that Codex hands on hold no secret value.
+With this setting, a command of Codex sees only its own processes. A variable that only `~/.bashrc` sets is missing in it, because the copy of the shell state stands in the refused folder. The user documentation says so for a user who opened `~/.bashrc`. Codex sets no other limit on its commands. They get the variables of the enabled services, write what the jail lets them write, and reach the network. The settings that Codex hands on hold no secret value.
 
-#### Scenario: A command prints the login file
+#### Scenario: A command prints the login files
 
-- GIVEN Codex runs in the jail with its login file visible
-- WHEN it runs `cat` on that file as a shell command
-- THEN the read fails, and Codex still answers the next prompt
+- GIVEN `~/.local/share` is a link, Codex runs in the jail, and the folder of its sessions holds its login and no logins of MCP servers
+- WHEN it runs `cat` on the login as a shell command, through the link, the real path, and `$CODEX_HOME`, and another command waits until the second file comes by a rename and then reads it
+- THEN each read fails, and Codex still answers the next prompt
 
 #### Scenario: A command of Codex works as in the jail
 
@@ -108,7 +108,7 @@ Codex sets no other limit on its commands. They get the variables of the enabled
 
 #### Scenario: An agent file of the user with two login files
 
-- GIVEN an agent file of the user extends `codex` and names two files under `login.files`
+- GIVEN an agent file of the user extends `codex` and names two files under `login.files`, both in the folder of the sessions
 - WHEN Codex runs with that agent file, and runs `cat` on each of them as a shell command
 - THEN both reads fail
 

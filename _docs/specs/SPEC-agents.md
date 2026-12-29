@@ -106,7 +106,7 @@ Where an agent can use the login of the user with no login file in the jail, its
 
 A provider key in a variable is another login and does not count.
 
-The hidden file follows `tokens:secret-file-is-hidden-in-the-jail`. The user documentation says that only an agent file in use hides its login file. Where the user opened a folder above another login file, a session sees that login. The check `no-credentials` of `agents-bunker doctor jail` finds the default places of common tools.
+The hidden file follows `tokens:secret-file-is-hidden-in-the-jail`. The user documentation says that only an agent file in use hides its login file, except in a folder under `hidden_folders`. Where the user opened a folder above another login file, a session sees that login. The check `no-credentials` of `agents-bunker doctor jail` finds the default places of common tools.
 
 A login in the same file as the state of its agent stays visible, and `agents:needed-login-is-an-accepted-risk` covers it.
 
@@ -148,6 +148,12 @@ The jail shows the login file itself and never a copy, because a copy is out of 
 - WHEN a session of that agent writes a new login into the file
 - THEN the file on the host holds the new login
 
+#### Scenario: The folder of the sessions in an argument
+
+- GIVEN the agent file `foo` sets `FOO_HOME = "data"` under `session.folders`, and its `args` hold `--deny={"{$FOO_HOME}"=1}`
+- WHEN the user starts that agent with `XDG_DATA_HOME` set to the existing folder `/srv/a, b`, and then to the existing folder `/srv/a"b`
+- THEN the first time, the agent gets one argument, `--deny={"/srv/a, b/agents-bunker/clients/foo/data"=1}`, and the path in the argument exists in the session. The second time, the exit code is 78, stderr names the path, and no agent starts
+
 Verify: `cargo nextest run --test acceptance -E 'test(=agents::needed_login_is_an_accepted_risk)'`
 
 ### `agents:agent-uses-no-server-outside` — An agent uses no server outside the jail
@@ -155,6 +161,14 @@ Verify: `cargo nextest run --test acceptance -E 'test(=agents::needed_login_is_a
 The jail MUST keep each agent away from a server of that agent that runs outside the jail, and show no file and no socket through which the agent finds or enters such a server.
 
 Such a server runs the tools of the agent, so its commands would run outside the jail. The rule also holds where a command in the jail starts the agent itself, and where the server starts or replaces its files during the session.
+
+An agent file names the folders that lead to such a server under `hidden_folders`. The field also takes a folder with a login of the agent, by `agents:login-is-hidden-where-possible`. In each session, the jail hides each one as it hides a folder under `jail.hidden`, for each agent file of the catalog, in use or not, also for a plain command. The agent files of the user count too. Where an agent file in use names the folder too, also through `extends`, the lists, the `session_files`, and the `session.folders` of that file say what the session sees there, and the rest stays hidden. Only a line that names the folder itself or a path inside it counts there, and never a line for a folder above. No other list opens such a folder or a part of it.
+
+A folder that is only missing stops no start and gives no message, also where a variable is set and names no folder. Where a list opens a folder above it, the program creates it, as in `jail:masked-folder-keeps-named-parts`, but only after each check that can stop the start. Where no list does, nothing stands there, on the host or in the jail. Where the program cannot create it, the start goes on, and a session can see a folder that comes there later, until the session ends.
+
+A folder behind a link follows `jail:read-only-inside-writable`. The message of such a stop says to make a real folder at that place and to link the single files in it.
+
+The user documentation says that a session of another agent does not see the settings and the logins of OpenCode, Codex, and pi on the host, also where the user opened a folder above them, and that a copy of a shipped agent file with no `hidden_folders` hides nothing. It also says that a hidden folder does not close the port of the server, where the password is all that protects the server.
 
 #### Scenario: A server of OpenCode on the host
 
@@ -167,6 +181,30 @@ Such a server runs the tools of the agent, so its commands would run outside the
 - GIVEN a session of Codex runs in the jail
 - WHEN a shared server of Codex starts on the host, and another one in a second session
 - THEN neither socket exists in the first session
+
+#### Scenario: A plain command and a server on the host
+
+- GIVEN `~/.config/git` exists and holds no `credentials`, the user opens `~/.config` and `~/.local/state` for writing, a server of OpenCode runs on the host, and no agent file is in use
+- WHEN a command searches both opened folders for the password, writes `~/.config/a`, and searches again after the host replaced both files of the server
+- THEN the session starts, the write passes, and no search finds the password
+
+#### Scenario: A server folder behind a link
+
+- GIVEN `~/.config/opencode` is a link to `~/Projects/dotfiles/opencode`, `jail.projects` holds `~/Projects`, and `~/.config/git` exists and holds no `credentials`
+- WHEN a command in `~/Projects/foo` searches the real place for the password. Then the user opens `~/.config` for writing and starts a session in `~/Projects/foo`
+- THEN the search finds nothing, the last start ends with exit code 78, and stderr names the folder and the way out
+
+#### Scenario: A list or a variable names a hidden folder
+
+- GIVEN an agent file names `FOO_HOME` under `session.folders` and `~/.foo` under `hidden_folders`, `~/.foo` holds `login`, and a second agent file extends it and holds `~/` under `read_only`
+- WHEN a session of the second one reads `~/.foo/login`, and then the caller sets `FOO_HOME` to `~/.foo` and starts the first one with `~/.foo/` under `jail.read_only`
+- THEN the read fails, and the exit code of the second start is 78. Its message names `FOO_HOME` and the ways out, and no line to add
+
+#### Scenario: A host with no OpenCode
+
+- GIVEN neither `~/.config` nor `~/.local/state` holds `opencode`, and `~/.config/git` exists and holds no `credentials`
+- WHEN a session with no list for these folders starts and ends, the user opens both for writing, a server of OpenCode starts on the host during the next session, and a command there searches both folders for the password
+- THEN no `opencode` folder exists after the first session, the second one starts, and the search finds nothing
 
 Verify: `cargo nextest run --test acceptance -E 'test(=agents::agent_uses_no_server_outside)'`
 
@@ -196,11 +234,11 @@ Verify: `cargo nextest run --test acceptance -E 'test(=agents::session_changes_n
 
 Where an agent file names a variable or a path under `session.folders`, the sessions of that agent MUST use a folder of their own, which an agent on the host does not use.
 
-The program sets the variable to that folder, creates the folder with the mode 0700 before the start, and shows it writable. Its files stay for the next session. In each path of the agent file, the variable stands for that folder. Where the agent file names a path, no variable is set, and the jail shows the folder at that path. The protected, hidden, and masked paths of the jail win over it, and the next paragraph does not apply. The folder belongs to the file that sets the field, so an agent file that extends it uses the same one. This holds for each agent file in use, a listed one included.
+The program sets the variable to that folder, creates the folder with the mode 0700 before the start, and shows it writable. Its files stay for the next session. In each path of the agent file, the variable stands for that folder. Where the agent file names a path, no variable is set, and the jail shows the folder at that path. The protected, hidden, and masked paths of the jail win over it, except where the agent file names the same folder under `hidden_folders`, and the next paragraph does not apply. The folder belongs to the file that sets the field, so an agent file that extends it uses the same one. This holds for each agent file in use, a listed one included. The jail shows nothing else of `$XDG_DATA_HOME/agents-bunker/`, except the folders of the enabled services, also where a list opens a folder above it or a part of it.
 
-Where the caller set the variable, the session uses the folder of the caller only where the configuration or an agent file of the user lists it as writable, for example with `writable = ["$CODEX_HOME"]`. In each other case, the start stops with exit code 78 before anything starts. The message names the variable and both ways, which are to unset it or to list it, and shows the line to add. A value that is empty, relative, or the home folder itself stops with 78 too. Protected and hidden paths win over that list. The user documentation says that a session can write such a folder, so an agent that reads it outside the jail can start a command from there.
+Where the caller set the variable, the session uses the folder of the caller only where the configuration or an agent file of the user lists it as writable, for example with `writable = ["$CODEX_HOME"]`. In each other case, the start stops with exit code 78 before anything starts. The message names the variable and both ways, which are to unset it or to list it, and shows the line to add. For a folder under `hidden_folders`, or one inside it, no line helps, so the start always stops. The message then names these ways: to unset the variable, to set another folder, or to use an own copy of the agent file. It shows no line to add. A value that is empty, relative, or the home folder itself stops with 78 too. Protected and hidden paths win over that list. The user documentation says that a session can write such a folder, so an agent that reads it outside the jail can start a command from there.
 
-Where `agents-bunker run` starts the agent and its login file is missing in the folder, stderr shows `login.visible_reason` and the folder, and the start goes on. The reason says why the agent needs a login there although the one on the host works, and where the settings and the extensions of the sessions stand. The program asks nothing, copies nothing, and reads no login file.
+Where `agents-bunker run` starts the agent and none of its login files is in the folder, stderr shows `login.visible_reason` and the folder, and the start goes on. The reason says why the agent needs a login there although the one on the host works, and where the settings and the extensions of the sessions stand. One of several login files is enough for no message, because an agent can keep its other logins, such as those of MCP servers, in a second file. The program asks nothing, copies nothing, and reads no login file.
 
 The user documentation says that a session of Codex or pi does not see the settings, the extensions, the MCP servers, and the older conversations of the host, that one of OpenCode does not see the older conversations, and that the user can copy files into the folder. It says never to start an agent on the host with the folder of the sessions, because a session can put a command there. A login of Codex in the key store of the desktop does not reach a session either, so this user also logs in once in a session. The next risk is true for Codex, pi, and OpenCode, and the user documentation names them. All sessions of that agent share the folder, so a command that one session plants there can run in a later session of another project, in the jail, with the variables of that project.
 
@@ -209,6 +247,18 @@ The user documentation says that a session of Codex or pi does not see the setti
 - GIVEN the user has a login and settings of Codex on the host, and no session of Codex ran yet
 - WHEN the user runs `agents-bunker run -- codex`
 - THEN stderr shows the reason and the folder of the sessions, `CODEX_HOME` in the session names that folder, and `~/.codex` does not exist there
+
+#### Scenario: The folder of another agent
+
+- GIVEN the user opens `~/.local/share` for writing, and a session of Codex made a login in its folder
+- WHEN a session with no agent file searches `~/.local/share` for that login, and creates `~/.local/share/agents-bunker/clients/codex/data/hooks.json`, with each missing folder
+- THEN the search finds nothing, and the next session of Codex does not have that file
+
+#### Scenario: One of two login files
+
+- GIVEN an agent file names two login files in its folder of the sessions, with a reason, and the folder holds only the second one
+- WHEN the user starts that agent, deletes the file, and starts the agent again
+- THEN only the second start shows the reason and the folder
 
 #### Scenario: A variable of the caller
 
@@ -224,7 +274,7 @@ Each shipped agent file MUST list the project files through which its agent star
 
 The file `claude` lists `.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks`, and `.mcp.json`. The file `codex` lists `.codex/config.toml`, `.codex/hooks.json`, `.codex/hooks`, and `.codex/rules`. The file `pi` lists `.pi/settings.json`, `.pi/mcp.json`, and `.pi/extensions`. The file `opencode` lists `opencode.json`, `opencode.jsonc`, and in `.opencode` the same two names and `plugins`. `write-set:protected-files-join-the-guard` protects the listed files in each session.
 
-The user documentation states two risks for each agent, beside the build scripts of a project, and names `protected_project_files` in the configuration for a user who wants more. A session can change the skills, the commands, and the subagents of a project, and one of them can start a command when the user later uses it outside the jail. The user sees such a change in git before a commit only where git tracks the folder. Codex and OpenCode also read such files in each folder from the root of the project down to the current folder, and the list covers only the root.
+The user documentation states two risks for each agent, beside the build scripts of a project, and names `protected_project_files` in the configuration for a user who wants more. A session can change the skills, the commands, and the subagents of a project, and one of them can start a command when the user later uses it outside the jail. The user sees such a change in git before a commit only where git tracks the folder. Codex and OpenCode also read such files in each folder from the root of the project down to the current folder, and the list covers only the root. So a command can write an MCP server into `.codex/config.toml` of a subfolder, a linked worktree, or a root where the file was missing at the start. The reason is that `write-set:protected-files-join-the-guard` protects a listed file only in each main checkout, and only where it exists at the start. The next start of Codex there runs it in the jail, but outside the sandbox of Codex, and it can read the login of the sessions. The way out is to look at `.codex` in the project before a start, for example with git.
 
 #### Scenario: A planted hook of an agent
 
