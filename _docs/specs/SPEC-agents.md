@@ -184,6 +184,12 @@ A failed write of the agent does not stop the session. Where an agent stops beca
 - WHEN a session of Claude Code writes to `settings.json`, and then creates `workflows` with a file in it
 - THEN the first write fails, and `~/.claude` on the host has the old `settings.json` and no `workflows`
 
+#### Scenario: The scripts of another state folder
+
+- GIVEN `CLAUDE_CONFIG_DIR` names `~/.claude-work`, which holds `hooks/check`, `statusline-command.sh`, and `statusline.sh`
+- WHEN a session of Claude Code reads each of the three files, and then writes to each
+- THEN each read passes, and each write fails
+
 Verify: `cargo nextest run --test acceptance -E 'test(=agents::session_changes_no_code_of_its_agent)'`
 
 ### `agents:sessions-have-a-folder-of-their-own` — The sessions of an agent have a folder of their own

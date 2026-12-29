@@ -148,12 +148,13 @@ The file `codex` names `CODEX_HOME` under `session.folders`, and the file `pi` n
 
 The file `codex` shows the skill folder of the user, `~/.agents/skills`, read-only.
 
-The file `claude` masks the state folder of Claude Code, also where `CLAUDE_CONFIG_DIR` names it. A session reads `settings.json`, `CLAUDE.md`, `skills`, `agents`, `commands`, `rules`, `plugins`, and `output-styles`, and cannot change them. It keeps `projects`, `plans`, `tasks`, and `history.jsonl`, so conversations, memory, plans, and tasks stay for the next session. It has its own `.claude.json`, and it does not see `file-history`. The user documentation states what follows:
+The file `claude` masks the state folder of Claude Code. All of this holds in the same way for the folder that `CLAUDE_CONFIG_DIR` names. A session reads `settings.json`, `CLAUDE.md`, `skills`, `agents`, `commands`, `rules`, `plugins`, `output-styles`, `hooks`, `statusline-command.sh`, and `statusline.sh`, and cannot change them. It keeps `projects`, `plans`, `tasks`, and `history.jsonl`, so conversations, memory, plans, and tasks stay for the next session. It has its own `.claude.json`, and it does not see `file-history`. The user documentation states what follows:
 
 - A session can read and change the conversations and the memory of all projects, and a conversation can hold a secret. A later session, also one on the host, reads what this one wrote. A resumed conversation also restores its scheduled prompts, which Claude Code then answers with no new word of the user.
 - A key under `env` in `settings.json` is visible in the jail.
 - A session does not keep a new theme or a new setting, and does not have the MCP servers of the user.
 - When the host replaces one of these files, the next session shows the new one.
+- A script that `settings.json` names runs only where the jail shows its file. A script in a place that the jail does not show needs a line under `jail.read_only`. Without that line, the hook stops nothing in a session.
 
 ## Facts about uv, cargo, and Nix
 
