@@ -106,7 +106,7 @@ Where an agent can use the login of the user with no login file in the jail, its
 
 A provider key in a variable is another login and does not count.
 
-The hidden file follows `tokens:secret-file-is-hidden-in-the-jail`. The user documentation says that only an agent file in use hides its login file, except in a folder under `hidden_folders`. Where the user opened a folder above another login file, a session sees that login. The check `no-credentials` of `agents-bunker doctor jail` finds the default places of common tools.
+A shipped agent file shows only the parts that its agent needs, and never a whole folder that can hold a login. So a login that the host creates during a session stays hidden. A folder of `agents:sessions-have-a-folder-of-their-own` has its own login. The hidden file follows `tokens:secret-file-is-hidden-in-the-jail`. The user documentation says that only an agent file in use hides its login file, except in a folder under `hidden_folders`. Where the user opened a folder above another login file, a session sees that login. The check `no-credentials` of `agents-bunker doctor jail` finds the default places of common tools.
 
 A login in the same file as the state of its agent stays visible, and `agents:needed-login-is-an-accepted-risk` covers it.
 
@@ -115,6 +115,12 @@ A login in the same file as the state of its agent stays visible, and `agents:ne
 - GIVEN Claude Code gets its token from the caller, and its login file is on the host
 - WHEN it runs in the jail, and a program of the host replaces the login file during the session
 - THEN it answers a prompt, and no file in the jail holds the login, before and after the change
+
+#### Scenario: A login that comes later
+
+- GIVEN the home folder holds no login file of an agent
+- WHEN for each shipped agent file, a session runs, the host creates the login file of that agent at its default place, and a command in the session searches for its content
+- THEN no search finds it
 
 Verify: `cargo nextest run --test acceptance -E 'test(=agents::login_is_hidden_where_possible)'`
 
@@ -162,11 +168,11 @@ Where no line opens the folder of a server or a file in it, the jail MUST keep e
 
 Such a server runs the tools of the agent, so its commands would run outside the jail. The rule also holds where a command in the jail starts the agent itself, and where the server starts or replaces its files during the session.
 
-An agent file names the folders that lead to such a server under `hidden_folders`. The field also takes a folder that holds a login of the agent. Each session hides them as a folder under `jail.hidden`, for each agent file of the catalog and of the user, in use or not, also for a plain command. A folder that an agent file in use names, also through `extends`, counts as one that this file masks and keeps nothing of, by `jail:masked-folder-keeps-named-parts`, also where another agent file names it. So a list that names a path inside it opens that path, and `session_files` and `session.folders` of this file hold there. No list opens such a folder as a whole, and none opens a part of it where no agent file in use names it.
+An agent file names the folders that lead to such a server under `hidden_folders`. The field also takes a folder that holds a login of the agent. Each session hides them as a folder that a `!` line with no wildcard names, for each agent file of the catalog and of the user, in use or not, also for a plain command. A folder that an agent file in use names, also through `extends`, counts as closed by a `!` line of this file, by `jail:user-extends-the-layout`, also where another agent file names it. So a line of the configuration with no wildcard for a path inside it opens that path, and `session_files` and `session.folders` of this file hold there. No line opens such a folder as a whole, and none opens a part of it where no agent file in use names it.
 
-Where a list opens a folder above a missing one, the program creates it, by `jail:masked-folder-keeps-named-parts`. Where it cannot, `jail:failed-start-runs-nothing` holds, and stderr names the path. Where no list does, nothing stands there, nothing stops, and no message comes, also where a variable names no folder.
+Where a list opens a folder above a missing one, the program creates it, by `jail:missing-path-is-handled-by-its-kind`. Where it cannot, `jail:failed-start-runs-nothing` holds, and stderr names the path. Where no list does, nothing stands there, nothing stops, and no message comes, also where a variable names no folder.
 
-The user documentation says that a session of another agent does not see the settings and the logins of OpenCode, Codex, and pi on the host, also where the user opened a folder above them, and that a copy of a shipped agent file with no `hidden_folders` hides nothing. It also says that a hidden folder does not close the port of the server, where the password is all that protects the server. For a folder behind a link that stops a start, it says to make a real folder at that place and to link the single files in it.
+The user documentation says that a session of another agent does not see the settings and the logins of OpenCode, Codex, and pi on the host, also where the user opened a folder above them, and that a copy of a shipped agent file with no `hidden_folders` hides nothing. It also says that a hidden folder does not close the port of the server, where the password is all that protects the server. For a folder behind a link that stops a start, it says to make a real folder at that place and to link the single files in it, and to take the folder out of git where it stands in a repository of a session.
 
 #### Scenario: A server of OpenCode on the host
 
@@ -188,8 +194,8 @@ The user documentation says that a session of another agent does not see the set
 
 #### Scenario: A list or a variable names a hidden folder
 
-- GIVEN an agent file names `FOO_HOME` under `session.folders` and `~/.foo` under `hidden_folders`, `~/.foo` holds `login` and `a/b`, and the user has `["~", "~/.foo", "~/.foo/a"]` under `jail.read_only`
-- WHEN the user starts that agent, then `agents-bunker run -- sh`, and then that agent again with `FOO_HOME` set to `~/.foo/a` and `~/.foo/a` under `jail.writable`
+- GIVEN an agent file names `FOO_HOME` under `session.folders` and `~/.foo` under `hidden_folders`, `~/.foo` holds `login` and `a/b`, and the user has `["~/", "~/.foo/", "~/.foo/a/"]` under `jail.show`
+- WHEN the user starts that agent, then `agents-bunker run -- sh`, and then that agent again with `FOO_HOME` set to `~/.foo/a` and `~/.foo/a/` under `jail.write`
 - THEN the first session reads only `a/b` in `~/.foo`, and the second one reads nothing there. The third exit code is 78, and stderr names `FOO_HOME` and the ways out, and no line to add
 
 #### Scenario: A host with no OpenCode
@@ -226,9 +232,9 @@ Verify: `cargo nextest run --test acceptance -E 'test(=agents::session_changes_n
 
 Where an agent file names a variable or a path under `session.folders`, the sessions of that agent MUST use a folder of their own, which an agent on the host does not use.
 
-The program sets the variable to that folder, creates the folder with the mode 0700 before the start, and shows it writable. Its files stay for the next session. In each path of the agent file, the variable stands for that folder. Where the agent file names a path, no variable is set, and the jail shows the folder at that path. The protected, hidden, and masked paths of the jail win over it, except where the agent file names the same folder under `hidden_folders`, and the next paragraph does not apply. The folder belongs to the file that sets the field, so an agent file that extends it uses the same one. This holds for each agent file in use, a listed one included. The jail shows nothing else of `$XDG_DATA_HOME/agents-bunker/`, except the folders of the enabled services, also where a list opens a folder above it or a part of it.
+The program sets the variable to that folder, creates the folder with the mode 0700 before the start, and shows it writable. Its files stay for the next session. In each path of the agent file, and only there, the variable stands for that folder. In a list of the user, it has the value of the caller, by `jail:variables-can-name-folders`. Where the agent file names a path, no variable is set, and the jail shows the folder at that path. It stands there also where a line of the user opens a folder above. The protected and hidden paths of the jail win over it, except where the agent file names the same folder under `hidden_folders`, and the next paragraph does not apply. The user hides a file in such a folder by its path in the jail, for example with the line `!~/.tool/private` of `jail.show`, and the program looks for the file in the folder of the sessions. A line with the place of that folder on the host does not hide the file at `~/.tool`. The folder belongs to the file that sets the field, so an agent file that extends it uses the same one. This holds for each agent file in use, a listed one included. The jail shows nothing else of `$XDG_DATA_HOME/agents-bunker/`, except the folders of the enabled services, also where a list opens a folder above it or a part of it.
 
-Where the caller set the variable, the session uses the folder of the caller only where the configuration or an agent file of the user lists it as writable, for example with `writable = ["$CODEX_HOME"]`. In each other case, the start stops with exit code 78 before anything starts. The message names the variable and both ways, which are to unset it or to list it, and shows the line to add. For a folder under `hidden_folders`, or one inside it, also through a link, no line helps, so the start always stops. The message then names these ways and no line: to unset the variable, to set another folder, or to use an own copy of the agent file. A value that is empty, relative, or the home folder itself stops with 78 too. Protected and hidden paths win over that list. The user documentation says that a session can write such a folder, so an agent that reads it outside the jail can start a command from there.
+Where the caller set the variable, the session uses the folder of the caller only where the configuration or an agent file of the user opens it, for example with `write = ["$CODEX_HOME/"]`. In each other case, the start stops with exit code 78 before anything starts. The message names the variable and both ways, which are to unset it or to list it, and shows the line to add. For a folder under `hidden_folders`, or one inside it, also through a link, no line helps, so the start always stops. The message then names these ways and no line: to unset the variable, to set another folder, or to use an own copy of the agent file. A value that is empty, relative, or the home folder itself stops with 78 too. Protected and hidden paths win over that list. The user documentation says that a session can write such a folder, so an agent that reads it outside the jail can start a command from there.
 
 Where `agents-bunker run` starts the agent and none of its login files is in the folder, stderr shows `login.visible_reason` and the folder, and the start goes on. The reason says why the agent needs a login there although the one on the host works, and where the settings and the extensions of the sessions stand. One of several login files is enough for no message, because an agent can keep its other logins, such as those of MCP servers, in a second file. The program asks nothing, copies nothing, and reads no login file.
 
@@ -255,8 +261,20 @@ The user documentation says that a session of Codex or pi does not see the setti
 #### Scenario: A variable of the caller
 
 - GIVEN an agent file of the user names `TOOL_HOME` under `session.folders`, and the caller sets it to `~/foo`
-- WHEN the user starts that agent, and then again with `writable = ["$TOOL_HOME"]` in that file
+- WHEN the user starts that agent, and then again with `write = ["$TOOL_HOME/"]` in that file
 - THEN the first exit code is 78, and stderr names `TOOL_HOME` and that line, and the second session can write `~/foo`
+
+#### Scenario: A login of the host below an opened folder
+
+- GIVEN an agent file names `~/.tool/data` under `session.folders` and `hidden_folders`, a login of the host stands in that folder, and the folder of the sessions holds `private`
+- WHEN the user starts a session with `~/.tool/` under `jail.write`, and one with `["~/.tool/", "!~/.tool/data/private"]` under `jail.show`
+- THEN both sessions see the folder of the sessions at `~/.tool/data` and not the login, and the second one cannot read `private`
+
+#### Scenario: A line of the user with the same variable
+
+- GIVEN an agent file of the user names `TOOL_HOME` under `session.folders` and holds `write = ["$TOOL_HOME/"]`, `jail.show` holds `!$TOOL_HOME/private`, and both `~/foo` and the folder of the sessions hold `private`
+- WHEN the caller sets `TOOL_HOME` to `~/foo` and starts the agent, and then starts it with the variable unset
+- THEN the first session cannot read `~/foo/private`, and the second one reads `private` in the folder of the sessions
 
 Verify: `cargo nextest run --test acceptance -E 'test(=agents::sessions_have_a_folder_of_their_own)'`
 

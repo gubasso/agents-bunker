@@ -101,6 +101,12 @@ A project name can end in `/*` to list every project of an owner. For each actio
 - WHEN a client sends that change for two items of `acme/foo`, then for one of each project, then one request with both changes under aliases, and then the first change again with the ids in its text
 - THEN only the first one reaches the service, the next two reasons say that `acme/bar` is not listed, and the last one names the field and `variables`
 
+#### Scenario: A merge request into another project
+
+- GIVEN `acme/foo` on GitLab is listed, and `other/lib` is not
+- WHEN a client creates a merge request in `acme/foo` with the id of `other/lib` as `target_project_id` in the body, then in the query, then with the id of `acme/foo` in the body and of `other/lib` in the query, and then with no such field and with a text that quotes its name
+- THEN the first three answers are 403, the reason for the second one names the field, and the last request reaches the forge
+
 Verify: `cargo nextest run --test acceptance -E 'test(=services::writes_need_a_listed_project)'`
 
 ### `services:setting-never-exceeds-the-credential` — A setting never exceeds the credential
@@ -121,7 +127,7 @@ Where a service has an `ssh://` address and a `key`, the gateway MUST log in to 
 
 #### Scenario: A bare server
 
-- GIVEN a service uses the template `git` with an `ssh://` address and a key, and `jail.read_only` opens the folder of the key
+- GIVEN a service uses the template `git` with an `ssh://` address and a key, and `jail.show` opens the folder of the key
 - WHEN an agent runs `git clone` with the SSH address of the server, and then a program of the host replaces the key file
 - THEN the clone passes, and the key file is not in the jail, before and after the change
 

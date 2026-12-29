@@ -30,7 +30,7 @@ How the program gets onto a host and how the user starts and stops its backgroun
 
 When the user runs `agents-bunker setup`, the program MUST create the missing folders, each missing writable path of the jail, and the service files, start the gateway, run the diagnosis, and print each open step.
 
-The writable paths are those of the configuration, of each catalog file in use, and of each agent file whose command is on the host. The exit code is that of the diagnosis.
+The writable paths are the lines of `write` with no wildcard, those of the configuration, of each catalog file in use, and of each agent file whose command is on the host. The exit code is that of the diagnosis.
 
 Where `HOME` is unset or names no folder, `agents-bunker setup` stops with exit code 78, names it, and creates and changes nothing. A relative path counts as no folder. This holds for each option and each subcommand of `setup`.
 
@@ -50,7 +50,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::setup_makes_a_host
 
 ### `setup:setup-shows-its-changes-first` — Setup shows its changes first
 
-When setup finds a change to make, the program MUST print each file and each service that it will create, and make the change only after a yes or with `--yes`.
+When setup finds a change to make, the program MUST print each file and each service that it will create, and make the change only after a yes or with `--yes`. For each writable path of the jail, it says whether it creates a file or a folder.
 
 With `--check`, the program prints the same list and each open step, changes nothing, and runs no diagnosis. The exit code is then 0, also where a change or a step waits.
 
@@ -202,7 +202,7 @@ At each login, the program also creates the missing writable paths of the jail i
 
 #### Scenario: A login after a boot
 
-- GIVEN `jail.writable` names a folder in the runtime folder, and the host starts again
+- GIVEN `jail.write` names a folder in the runtime folder, and the host starts again
 - WHEN the user logs in and runs `agents-bunker run -- true`
 - THEN the exit code is 0, and the folder exists with the mode 0700
 

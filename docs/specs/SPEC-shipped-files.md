@@ -80,9 +80,9 @@ The program MUST ship an agent file for each of Claude Code, Codex, pi, and Open
 
 #### Scenario: A first session of each agent
 
-- GIVEN the agent has a login, which is the one of the host for Claude Code and one made in an earlier session for each other agent. Claude Code on the host also has a plugin with a skill, and files in `~/.claude/plugins/data`
+- GIVEN the agent has a login, which is the one of the host for Claude Code and one made in an earlier session for each other agent. Claude Code on the host also has a plugin with a skill, and files in `~/.claude/plugins/data` and `~/.claude/plugins/marketplaces/foo/.git`
 - WHEN the user starts it with `agents-bunker run`
-- THEN the agent answers a prompt, edits a file of the project, and its state is still there in the next session. Claude Code can use the skill, and no command can read the files in that folder
+- THEN the agent answers a prompt, edits a file of the project, and its state is still there in the next session. Claude Code can use the skill, and no command can read the files in these two folders
 
 Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::four_agents_are_shipped)'`
 
@@ -130,7 +130,7 @@ Verify: reviewer confirms that the scenario passed with Claude Code, Codex, and 
 
 The program MUST ship a tool file for each of direnv, Nix, uv, cargo, prek, just, git-annex, DVC, and rclone.
 
-A shipped tool file opens only caches and data for writing, and never the settings or the programs that the host uses. The toolchains are read-only. Where the cache of a tool holds a program that the host starts, the file gives the sessions a cache of their own.
+A shipped tool file opens only caches and data for writing, and never the settings or the programs that the host uses. The toolchains are read-only. Where the cache of a tool holds a program that the host starts, the file gives the sessions a cache of their own. A shipped tool file never shows a whole folder that can hold a login, so a login that the host creates during a session stays hidden.
 
 #### Scenario: Read the set of tools
 
@@ -138,11 +138,11 @@ A shipped tool file opens only caches and data for writing, and never the settin
 - WHEN the user runs `agents-bunker catalog list tools`
 - THEN each of the nine names is in the output
 
-#### Scenario: A cache with programs
+#### Scenario: A cache with programs, and a login that comes later
 
 - GIVEN `tools` holds `uv`, `cargo`, and `prek`
-- WHEN a session writes into the folder that `UV_CACHE_DIR`, `UV_TOOL_DIR`, `CARGO_HOME`, and `PREK_HOME` name, and then into `~/.cache/uv`, `~/.local/share/uv`, `~/.cargo`, and `~/.cache/prek`
-- THEN what it wrote to the first four is there in the next session, and nothing changed in the last four on the host
+- WHEN a session writes into the folder that `UV_CACHE_DIR`, `UV_TOOL_DIR`, `CARGO_HOME`, and `PREK_HOME` name, and then into `~/.cache/uv`, `~/.local/share/uv`, `~/.cargo`, and `~/.cache/prek`. For each shipped tool file, the host then creates the login file of the tool at its default place, and a command searches for its content
+- THEN what it wrote to the first four is there in the next session, nothing changed in the last four on the host, and no search finds a login
 
 Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::starting_set_of_tools)'`
 
@@ -176,7 +176,7 @@ Where a project is listed and no setting refuses it, each shipped forge file MUS
 
 The forge decides whether a merge is possible, by its own rules. The [interface contract](./SPEC-shipped-files/interface-contract.md#changes-through-graphql-on-github) lists each GraphQL change that the file `github` names. `gateway:unnamed-mutation-is-refused` refuses each other one.
 
-One case on GitHub is an exception, by `shipped-files:risky-actions-are-refused-by-default`: a review, and each GraphQL request, such as a comment of `gh pr comment` and the text of a pull request of `gh pr create`, is refused when its text quotes a word for an approval. A comment through REST passes. The user documentation says this in one sentence.
+Two cases on GitHub are exceptions, by `shipped-files:risky-actions-are-refused-by-default`: a review through GraphQL is refused when its text quotes `APPROVE`, and each GraphQL request when its text quotes `approveDeployments`. The same text passes through REST. The user documentation says this in one sentence.
 
 #### Scenario: An issue for a project board
 
@@ -198,7 +198,7 @@ Where no setting allows it, each shipped forge file MUST refuse a push, a delete
 
 The gateway finds a delete in GraphQL by the mutations that the request holds, and not by a name in its text. An alias, a fragment, a second mutation in the request, or an escape in the JSON does not hide it.
 
-On GitHub, the gateway finds an approval by the word `APPROVE`, in capitals, anywhere in the body of a review or of a GraphQL request, and by `approveDeployments` anywhere in the body of a GraphQL request, with the field `body` of `gateway:unmatched-request-is-refused`.
+On GitHub, the gateway finds an approval through GraphQL by the change `addPullRequestReview` with the word `APPROVE`, in capitals, anywhere in the body, and by the word `approveDeployments`, with the field `body` of a rule. Through REST, each review counts as an approval where its field `event` holds anything except `COMMENT` and `REQUEST_CHANGES`, with the field `body_unless` of a rule. A review with no `event` approves nothing. Where one GraphQL request holds several reviews, the project of each one must allow `approve`. The user documentation says that an approval of a deployment works only through REST. It also says that an own copy of the file which names `submitPullRequestReview` with the action `reviews` lets an approval pass, and that the safe way is to name it in the rule of `approve` too. The [interface contract](./SPEC-shipped-files/interface-contract.md#addresses-of-github-and-gitlab) names further addresses with a decision of their own.
 
 #### Scenario: An agent approves its own work
 
@@ -208,21 +208,21 @@ On GitHub, the gateway finds an approval by the word `APPROVE`, in capitals, any
 
 #### Scenario: Each form of an approval
 
-- GIVEN the default configuration and a listed project on GitHub
-- WHEN a client approves with a REST review, in plain text and with JSON escapes, and then with GraphQL: the value in the query, in `variables`, in the default value of a variable, and with JSON escapes, and the mutation under an alias, in a fragment, and as the second one
-- THEN each answer is 403, and each reason names `approve`
+- GIVEN the default configuration and a listed project on GitHub, and a second one with `approve = true`
+- WHEN a client approves with a REST review, in plain text, with JSON escapes, and with JSON escapes under the content type of a form, with `event` in small letters, as a number, twice with `COMMENT` first, as `event[]` in a form, as `[event]` in a form and in the query, as `event` in the query, and at the address `events` of a draft, and then with GraphQL: the value in the query, in `variables`, in the default value of a variable, and with JSON escapes, the mutation under an alias, in a fragment, and as the second one, and in one request a review with a comment for the second project and an approval for the first one
+- THEN each answer is 403. The reason for the body with the type of a form prints the header to add, and each other reason names `approve`
 
 #### Scenario: A text that quotes an approval or a delete
 
 - GIVEN the default configuration and a listed project on GitHub
-- WHEN a client sends the text `APPROVE` as a comment through REST, as a comment through GraphQL, and in a review that does not approve, and then the text `deleteIssue` as a comment through GraphQL
-- THEN the first and the last reach the forge, and the other two get 403 with a reason that names `approve`
+- WHEN a client sends the text `APPROVE` as a comment through REST and through GraphQL, in a REST review with the event `COMMENT` and in one with no event, and in a GraphQL review that does not approve, and then the text `deleteIssue` as a comment through GraphQL
+- THEN only the GraphQL review gets 403, with a reason that names `approve`, and the others reach the forge
 
 #### Scenario: Each form of a delete
 
 - GIVEN the default configuration and a listed project on GitHub
-- WHEN a client sends a REST `DELETE`, and then the mutation `deleteIssue` alone, under an alias, in a fragment, as the second mutation, and with JSON escapes
-- THEN each answer is 403, and each reason names `delete`
+- WHEN a client removes a label, an assignee, and a reviewer, each with a REST `DELETE`, and deletes a comment in the same way. Then it sends the mutation `deleteIssue` alone, under an alias, in a fragment, as the second mutation, and with JSON escapes
+- THEN the first three requests reach the forge. Each other answer is 403, and each reason names `delete`
 
 #### Scenario: A body with no clear action
 
@@ -238,7 +238,7 @@ If a line of a text for GitLab starts with a command of the [interface contract]
 
 GitLab runs such a command when it saves the text. The file refuses each GraphQL mutation that writes such a text, because REST does this work.
 
-The user documentation says that a quoted command on a line of its own is refused too, also in a code block, and that a word before it lets it pass. It says that a command of `glab` that uses such a mutation gets 403, and that only the user's own copy of the service file with one more rule allows it. That copy gets no update. It also states a risk: a bot that reacts to a comment, or a workflow that runs at each comment, can start an action that the gateway does not see. This holds for each forge.
+The user documentation says that a quoted command on a line of its own is refused too, also in a code block, and that a word before it lets it pass. It says that a command of `glab` that uses such a mutation gets 403, and that only the user's own copy of the service file with one more rule allows it. That copy gets no update. It also states a risk: a bot that reacts to a comment, or a workflow that runs at each comment, can start an action that the gateway does not see. This holds for each forge. An example is a comment on a pull request on GitHub that names `@copilot`. The way out is to leave that agent disabled in the repository, or to protect the branches by the rules of the forge. By the documentation of GitHub, only a user with write access to the repository can start this agent, and it can then write to the branch of that pull request.
 
 #### Scenario: Each form of a command
 
@@ -256,15 +256,15 @@ Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::gitlab_com
 
 ### `shipped-files:push-covers-every-way-to-change-a-ref` — A push is each way to change a ref
 
-Each shipped forge file MUST decide by the setting `push` each request that writes a commit or moves a ref, through git, REST, or GraphQL, except a merge of a pull request.
+Each shipped forge file MUST decide by the setting `push` each request that writes a commit or moves a ref, through git, REST, or GraphQL, except a merge of a pull request and a release, which creates its tag where none exists.
 
 A push through git has two requests, the question for the refs and the upload. Both count as `push`, so `push = true` opens both.
 
 #### Scenario: A commit through the API and an agent of the forge
 
 - GIVEN `push` is refused, and a project on GitHub is listed
-- WHEN a client creates a file with REST and then with GraphQL, gives an issue the assignee `copilot-swe-agent[bot]` in both ways, and then sends `createIssue` with `agentAssignment`
-- THEN each answer is 403, the first four reasons name `push`, and the last one names `agentAssignment` as the field to leave out
+- WHEN a client creates a file with REST and then with GraphQL, gives an issue the assignee `copilot-swe-agent[bot]` in both ways and with JSON escapes under the content type of a form, and then sends `createIssue` with `agentAssignment`
+- THEN each answer is 403. The reason for the body with the type of a form prints the header to add. The reason for `createIssue` names `agentAssignment` as the field to leave out. Each other reason names `push`
 
 Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::push_covers_every_way_to_change_a_ref)'`
 

@@ -108,7 +108,7 @@ A session can read, change, and delete the saves of other sessions. A save of th
 
 #### Scenario: A home folder that a session writes
 
-- GIVEN `jail.writable` holds the home folder, which holds `~/.gitconfig` and `~/.config/git`, and `~/.local/state` does not exist
+- GIVEN `jail.write` holds `~/`, which holds `~/.gitconfig` and `~/.config/git`, and `~/.local/state` does not exist
 - WHEN the user starts a session, a command renames `~/.local`, the host then stores a token, and a command reads everything below `~/.local`
 - THEN the session starts, the rename fails, and the read shows no token
 

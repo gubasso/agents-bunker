@@ -53,7 +53,7 @@ The jail MUST hide the rclone configuration that a storage service uses, by `tok
 
 #### Scenario: Read the encryption key
 
-- GIVEN a storage service is enabled, and `jail.read_only` opens the folder of the rclone configuration of the user
+- GIVEN a storage service is enabled, and `jail.show` opens the folder of the rclone configuration of the user
 - WHEN a command in the jail reads that file, and reads it again after a program of the host replaced it
 - THEN the file does not exist there, both times
 

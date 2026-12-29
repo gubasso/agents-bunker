@@ -100,7 +100,7 @@ If two servers can read a request in different ways, then the gateway MUST refus
 
 Such a request is a `CONNECT`, an upgrade, or `OPTIONS *`. It holds no `Host` or more than one, or it names an absolute target. It uses a transfer coding other than `chunked`, it states the length of its body in two ways, such as `Content-Length` with `Transfer-Encoding`, or its path holds a broken escape, a NUL, or bytes that are not valid UTF-8, such as `%c0%ae`.
 
-A request that names a second method is one too. The name stands in the header `X-HTTP-Method-Override`, `X-HTTP-Method`, or `X-Method-Override`, or in the field `_method` of a form body, in the form `application/x-www-form-urlencoded` or `multipart/form-data`. This paragraph and the one before it name every such request, except a path with no clear reading, by `gateway:paths-match-after-decoding`. The answer is 403. Where the request is not valid HTTP, the answer can be 400, and it then needs no reason.
+A request that names a second method is one too. The name stands in the header `X-HTTP-Method-Override`, `X-HTTP-Method`, or `X-Method-Override`, or in the field `_method` of a body, by the [interface contract](./SPEC-gateway/interface-contract.md#the-field-_method). So is a request with two content types, in two headers or with a comma outside of quotes. This paragraph and the one before it name every such request, except a path with no clear reading, by `gateway:paths-match-after-decoding`. The answer is 403. Where the request is not valid HTTP, the answer can be 400, and it then needs no reason.
 
 #### Scenario: A request with two hosts
 
@@ -111,7 +111,7 @@ A request that names a second method is one too. The name stands in the header `
 #### Scenario: A comment that becomes a delete
 
 - GIVEN `comments` is allowed and `delete` is refused
-- WHEN a client sends an allowed `POST` with `X-HTTP-Method-Override: DELETE`, then one with the form field `_method=delete`, and then a `multipart/form-data` upload that holds this field after a file of 20 MiB
+- WHEN a client sends an allowed `POST` with `X-HTTP-Method-Override: DELETE`, then one with the form field `_method=delete`, then a `multipart/form-data` upload that holds this field after a file of 20 MiB, then `multipart/mixed` with this field, and then an allowed `POST` with two content types. It also sends `{"a":"x&_method=DELETE&y"}` and `{"a":"x&%5Fmethod=DELETE&y"}`, each with no content type and with the one of a form
 - THEN the answer to each is 403, and the service received nothing
 
 Verify: `cargo nextest run --test acceptance -E 'test(=gateway::ambiguous_request_is_refused)'`
@@ -154,13 +154,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::paths_match_afte
 
 ### `gateway:hidden-body-is-refused` — A body that hides its content is refused
 
-If a rule reads the body or the query of a request and the gateway cannot read all of it, then the gateway MUST refuse the request. The [interface contract](./SPEC-gateway/interface-contract.md#what-a-rule-reads) names the forms and the size that it reads. The field `_method` of `gateway:ambiguous-request-is-refused` follows this rule too.
+If a rule reads the body or the query of a request and the gateway cannot read all of it, then the gateway MUST refuse the request. The [interface contract](./SPEC-gateway/interface-contract.md#what-a-rule-reads) names the forms and the size that it reads. The field `_method` of `gateway:ambiguous-request-is-refused` follows this rule too, in each body that the contract names for it. Where a rule reads the body, the gateway guesses nothing, because a service can read a body in another way than its content type says.
 
-#### Scenario: A compressed query
+#### Scenario: Bodies that the gateway can and cannot read
 
-- GIVEN a client sends a compressed GraphQL query to GitHub, and then one of more than 8 MiB
-- WHEN the gateway decides them
-- THEN both answers are 403, and the reasons name the compression and the limit
+- GIVEN GitHub is enabled, `comments` is allowed for a listed project, and a rule of a second service allows `POST /upload` and reads no body
+- WHEN a client sends a compressed GraphQL query, one of more than 8 MiB, and a comment as JSON with the type of a form. Then it sends to `/upload` an XML body and the plain text `payment_method = 100% done & tested "_method"`, each with the type of a form and with no content type, and two empty bodies, one of each kind
+- THEN the first three answers are 403, and the reasons name the compression, the limit, and the header to add. The second service receives the other six unchanged
 
 #### Scenario: A full disk
 

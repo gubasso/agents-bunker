@@ -11,7 +11,7 @@
   - [`doctor:side-is-found-by-itself` — Doctor finds its side by itself](#doctorside-is-found-by-itself--doctor-finds-its-side-by-itself)
   - [`doctor:only-enabled-parts-are-checked` — Only the enabled parts are checked](#doctoronly-enabled-parts-are-checked--only-the-enabled-parts-are-checked)
   - [`doctor:host-can-start-the-jail` — The host can start the jail](#doctorhost-can-start-the-jail--the-host-can-start-the-jail)
-  - [`doctor:write-patterns-are-counted` — Each write pattern shows its count](#doctorwrite-patterns-are-counted--each-write-pattern-shows-its-count)
+  - [`doctor:write-patterns-are-counted` — Each pattern shows its count](#doctorwrite-patterns-are-counted--each-pattern-shows-its-count)
   - [`doctor:jail-shows-no-secret` — The jail shows no secret and no host socket](#doctorjail-shows-no-secret--the-jail-shows-no-secret-and-no-host-socket)
   - [`doctor:desktop-refuses-the-jail` — The desktop refuses the jail](#doctordesktop-refuses-the-jail--the-desktop-refuses-the-jail)
   - [`doctor:permissions-behave-as-configured` — Each permission behaves as configured](#doctorpermissions-behave-as-configured--each-permission-behaves-as-configured)
@@ -118,17 +118,17 @@ Where the start fails, `jail-starts` prints the first line of the error of `bwra
 
 Verify: `cargo nextest run --test acceptance -E 'test(=doctor::host_can_start_the_jail)'`
 
-### `doctor:write-patterns-are-counted` — Each write pattern shows its count
+### `doctor:write-patterns-are-counted` — Each pattern shows its count
 
-While it checks the host, the program MUST print each pattern of `jail.write_projects` with the number of paths that it matches, and warn about one that matches nothing.
+While it checks the host, the program MUST print each line of `jail.show` and `jail.write` that has a wildcard, starts with `!`, or opens a path inside `jail.projects`, with the number of paths that it matches, and warn about one that matches nothing.
 
-The number of a pattern leaves out what a later pattern with `!` removes. For a pattern with `!`, the number is that of the paths that it removes from the matches of the earlier patterns.
+The number of a line leaves out what a later line takes back. For a `!` line, the number is that of the paths that it closes. For a line with no start, the output also names each folder where it acts.
 
 #### Scenario: A renamed folder
 
-- GIVEN `jail.write_projects` holds `~/Projects/old.ws`, which does not exist
+- GIVEN `jail.write` holds `~/work/` and `~/Projects/old.ws/`, which does not exist, `jail.show` holds `!*.key`, and a tool file in use opens `~/.tool/`
 - WHEN the user runs `agents-bunker doctor jail`
-- THEN the line of that pattern says 0 and warns
+- THEN the output for that line says 0 and warns, and that for `!*.key` names `~/Projects` and `~/work`
 
 Verify: `cargo nextest run --test acceptance -E 'test(=doctor::write_patterns_are_counted)'`
 
@@ -140,13 +140,13 @@ The user can add to it with `doctor.credential_paths` and `doctor.socket_paths`.
 
 #### Scenario: A list that opens too much
 
-- GIVEN `jail.read_only` holds `~/.config`, which holds the login of a tool
+- GIVEN `jail.show` holds `~/.config/`, which holds the login of a tool
 - WHEN an agent runs `agents-bunker doctor jail` in the jail
 - THEN the check `no-credentials` fails and names the path
 
 #### Scenario: The login of a cloud tool and a folder of the user
 
-- GIVEN `jail.read_only` holds `~/.aws` with a login in it and `~/.config/foo-secrets`, and `doctor.credential_paths` holds the second one
+- GIVEN `jail.show` holds `~/.aws/` with a login in it and `~/.config/foo-secrets/`, and `doctor.credential_paths` holds the second one
 - WHEN an agent runs `agents-bunker doctor jail` in the jail
 - THEN the check `no-credentials` fails and names both
 
@@ -236,7 +236,7 @@ While it checks the secrets on the host, the program MUST warn about each file i
 
 - GIVEN `~/Projects/foo/.env.local` exists
 - WHEN the user runs `agents-bunker doctor secrets`
-- THEN a warning names the file, says that an agent can read it, and names `jail.hidden`
+- THEN a warning names the file, says that an agent can read it, and shows the line `!.env.local` for `jail.show`
 
 Verify: `cargo nextest run --test acceptance -E 'test(=doctor::secret_names_in_projects_warn)'`
 

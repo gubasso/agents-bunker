@@ -36,19 +36,51 @@ The jail shows each path that exists, by `jail:layout-has-safe-defaults`:
 | `$XDG_STATE_HOME/agents-bunker/`                                                                                | only `saves/`, writable                                                                                                                                                             |
 | `$XDG_DATA_HOME/agents-bunker/`                                                                                 | only the folders in `clients/` that `session.folders` of each enabled service and of each agent file in use names, writable. One with a path as its key stands at that path instead |
 
-Each private folder has the mode 0700, a masked one included. What a session writes into a private folder is gone when the session ends.
+Each private folder has the mode 0700, a hidden one included. What a session writes into a private folder is gone when the session ends.
+
+## File formats
+
+### A line of `show` or `write`
+
+- Encoding and syntax: one string of a TOML list, in `config.toml`, in an agent file, or in a tool file
+- Rule: `jail:user-extends-the-layout`
+
+The user documentation starts with this example, and a test starts a session with it. It shows a folder, hides a part of it and a pattern, and opens a folder for writing with one read-only file in it:
+
+```toml
+[jail]
+show = ["~/.config/tool/", "!~/.config/tool/secrets/", "!*.key"]
+write = ["~/work/", "!~/work/run.sh"]
+```
+
+| Form                   | Meaning                                                                                   |
+| ---------------------- | ----------------------------------------------------------------------------------------- |
+| `~/a`, `/a`, `$NAME/a` | One place, from the home folder, the root, or the folder of a variable                    |
+| `a`, `*.key`           | A name with no start and no inner slash, at each depth                                    |
+| `**/docs/a.key`        | A path at each depth                                                                      |
+| `a/`                   | A folder only. For a line with no wildcard, a link to a folder counts too                 |
+| `*`, `?`, `[abc]`      | Any run of characters, one character, or one of these characters, inside one path segment |
+| `**`                   | A whole segment that matches any number of folders, zero included                         |
+| `\`                    | Takes the next character as it is                                                         |
+| `!a`                   | Closes the path, and everything under it                                                  |
+
+A line that matches at each depth acts only inside the folders that a line with a start opens in the same file. In the configuration, it also acts inside `jail.projects`. A folder that the configuration and a catalog file both open counts for each of them. So `*.md` alone opens nothing. The user documentation says that a line such as `!*.key` does not act in a folder that only a shipped agent file or tool file opens. The reason is that a line such as `!*.pem` can otherwise hide the list of certificates that a tool needs. The way out is the form with a start, such as `!~/.tool/**/*.key`. A line with an inner slash and none of these starts, such as `docs/a.key`, is outside the grammar. So is one with a tab, an empty segment, a `.` or `..` segment, or a `**` inside a segment, and one that names the root itself. A line counts as one with a wildcard where it holds `*`, `?`, or `[...]`, or has no start.
+
+The search for the matches of a `!` line enters each folder, `.git` included. Where it cannot see the whole content of a folder, that folder counts as a match, so it is closed as a whole. Examples are a folder with no right to list it, one with no right to enter it, and any other error. A folder that goes away during the search is no such case. The session starts, and one warning on stderr names the first three of these folders, their number, the reason, and the way out, which is to give the right back before the start. The user documentation says why such a folder is closed: a session can take a right away and give it back later. Where git tracks a file in such a folder, the start stops as for each other hidden file, and the message names this way too. The user documentation says that git reports a branch with a name such as `x.key` as broken in a session with the line `!*.key`, because the branch is a file in `.git`. The way out is the later line `.git/`.
+
+The search for a line that opens a path in `write` enters no `.git`, `node_modules`, `target`, or `.direnv` folder, no folder that this line matched, and no folder that it cannot read.
+
+The program reads what git tracks from the index of git itself, by `write-set:git-hooks-stay-protected`.
 
 ## Configuration keys
 
-| Key               | Type             | Default | Allowed values                                                                                                    | Rule                                   |
-| ----------------- | ---------------- | ------- | ----------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
-| `jail.read_only`  | list of paths    | `[]`    | paths                                                                                                             | `jail:user-extends-the-layout`         |
-| `jail.writable`   | list of paths    | `[]`    | paths outside `jail.projects`. An entry `{ path, kind = "file" }` names a file, which setup creates empty         | `jail:user-extends-the-layout`         |
-| `jail.hidden`     | list of paths    | `[]`    | paths                                                                                                             | `jail:user-extends-the-layout`         |
-| `jail.protected`  | list of paths    | `[]`    | folders inside a writable path. A file in the place of one stops the start with exit code 70, and stderr names it | `jail:read-only-inside-writable`       |
-| `jail.masked`     | list of tables   | `[]`    | `{ path, keep }`, where `keep` lists subfolders                                                                   | `jail:masked-folder-keeps-named-parts` |
-| `jail.remove_env` | list of strings  | `[]`    | variable names                                                                                                    | `jail:variables-of-the-caller-pass`    |
-| `jail.env`        | table of strings | `{}`    | variable names and values                                                                                         | `jail:configuration-sets-variables`    |
+| Key               | Type             | Default | Allowed values                                                                                                    | Rule                                |
+| ----------------- | ---------------- | ------- | ----------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| `jail.show`       | list of strings  | `[]`    | lines                                                                                                             | `jail:user-extends-the-layout`      |
+| `jail.write`      | list of strings  | `[]`    | lines                                                                                                             | `jail:user-extends-the-layout`      |
+| `jail.protected`  | list of paths    | `[]`    | folders inside a writable path. A file in the place of one stops the start with exit code 70, and stderr names it | `jail:read-only-inside-writable`    |
+| `jail.remove_env` | list of strings  | `[]`    | variable names                                                                                                    | `jail:variables-of-the-caller-pass` |
+| `jail.env`        | table of strings | `{}`    | variable names and values                                                                                         | `jail:configuration-sets-variables` |
 
 ## Environment variables
 
@@ -60,13 +92,15 @@ The jail removes `SSH_AUTH_SOCK`, `GPG_AGENT_INFO`, `DBUS_SESSION_BUS_ADDRESS`, 
 
 ## Facts about bwrap
 
-These facts serve `jail:run-returns-the-status-of-the-command`, `jail:failed-start-runs-nothing`, `tokens:secret-file-is-hidden-in-the-jail`, `jail:read-only-inside-writable`, `jail:host-sockets-are-closed`, and `jail:network-and-processes-are-shared`. They come from a measurement with bubblewrap 0.13.1.
+These facts serve `jail:user-extends-the-layout`, `jail:run-returns-the-status-of-the-command`, `jail:failed-start-runs-nothing`, `tokens:secret-file-is-hidden-in-the-jail`, `jail:read-only-inside-writable`, `jail:host-sockets-are-closed`, and `jail:network-and-processes-are-shared`. They come from a measurement with bubblewrap 0.13.1.
 
 - When the command does not exist or is not executable, and when the jail cannot be built, `bwrap` exits with 1.
 - With `--json-status-fd`, it then writes no `exit-code`, but it can still write `child-pid`.
 - For a command that it cannot start, stderr holds `execvp <command>:` and the reason `No such file or directory` or `Permission denied`.
 - A bind over one file ends when a process of the host replaces that file with a rename. The jail then shows the new file. A private folder over the whole folder stays when the host changes entries in it. It ends when the host renames or replaces the folder itself.
 - A command in the jail can rename a writable folder that holds a read-only bind. A new folder with the old name is then writable, and its files reach the host. Linux refuses the rename and the removal with `Device or resource busy` when the folder is itself a mount point, for example a bind of the folder onto itself. The refusal also holds in a user namespace that the command creates.
+- An empty file that is bound read-only over a file hides it. The hidden file stays hidden after a rename of its folder and after a move in the same writable folder. `mv` into another writable folder copies the folder with an empty file, and ends with `Device or resource busy` for the hidden one. `rm -rf` of its folder removes the other files, and fails with the same text at the hidden one. The content on the host does not change.
+- `bwrap` takes at most 9000 arguments. One hidden file needs 3, so about 2900 fit beside the default layout. The number of visible files does not count.
 - `mv` of a file across such a bind passes, because it copies the file. `git mv` and `git worktree move` across such a bind fail, because git does not copy.
 - `bwrap` refuses a bind onto a symbolic link with `Can't mount on symlink destination`, and then starts nothing. A bind of the target shows the target in the jail, also when no list opens it.
 - The line `NoNewPrivs` in `/proc/self/status` shows whether a command can gain new privileges. With the value 1, the setuid bit and file capabilities give nothing, and each child inherits the value. This comes from the documentation of the kernel. The value in the jail is not measured, so the test of `jail:layout-has-safe-defaults` starts where it is 0.

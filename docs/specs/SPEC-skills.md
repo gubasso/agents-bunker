@@ -115,7 +115,7 @@ Verify: reviewer confirms that a run of the skill finds a planted problem in the
 
 ### `skills:setup-skill-proposes-the-personal-values` — The setup skill proposes the settings for private values
 
-When the user sets up the program, the skill `agents-bunker-setup` MUST ask where the private values of the user are, and propose `jail.hidden` for their paths and `jail.remove_env` for their variables.
+When the user sets up the program, the skill `agents-bunker-setup` MUST ask where the private values of the user are, and propose a `!` line of `jail.show` for their paths and `jail.remove_env` for their variables.
 
 The place, the form, and the tool that loads them are the choice of the user. For a value that the agent can see, the skill proposes `projects."<folder>".env`.
 
@@ -123,7 +123,7 @@ The place, the form, and the tool that loads them are the choice of the user. Fo
 
 - GIVEN the shell of the user loads `API_KEY` from a file in `~/private`
 - WHEN the user runs the skill and names that file
-- THEN the skill proposes `~/private` for `jail.hidden` and `API_KEY` for `jail.remove_env`
+- THEN the skill proposes `!~/private/` for `jail.show` and `API_KEY` for `jail.remove_env`
 
 Verify: reviewer confirms that the skill assumes no folder and no tool, and says that a secret that the shell holds, and that the user did not list, reaches the agent
 

@@ -9,8 +9,7 @@
   - [`write-set:session-writes-its-folder` — A session outside a repository writes its folder](#write-setsession-writes-its-folder--a-session-outside-a-repository-writes-its-folder)
   - [`write-set:sibling-worktree-can-be-created` — A session can create a sibling worktree](#write-setsibling-worktree-can-be-created--a-session-can-create-a-sibling-worktree)
   - [`write-set:patterns-open-more-folders` — Patterns open more folders](#write-setpatterns-open-more-folders--patterns-open-more-folders)
-  - [`write-set:patterns-expand-once` — Patterns expand once](#write-setpatterns-expand-once--patterns-expand-once)
-  - [`write-set:bad-pattern-stops-the-start` — A bad pattern stops the start](#write-setbad-pattern-stops-the-start--a-bad-pattern-stops-the-start)
+  - [`write-set:bad-pattern-stops-the-start` — A bad line stops the start](#write-setbad-pattern-stops-the-start--a-bad-line-stops-the-start)
   - [`write-set:git-hooks-stay-protected` — The git hooks and configuration stay protected](#write-setgit-hooks-stay-protected--the-git-hooks-and-configuration-stay-protected)
   - [`write-set:protected-files-join-the-guard` — More project files can be protected](#write-setprotected-files-join-the-guard--more-project-files-can-be-protected)
   - [`write-set:envrc-is-writable-by-default` — An environment file is writable by default](#write-setenvrc-is-writable-by-default--an-environment-file-is-writable-by-default)
@@ -21,7 +20,7 @@
 
 ## Purpose
 
-Which folders of the projects an agent can write, and which files stay protected inside them. The rest of the view belongs to `SPEC-jail.md`. The configuration keys and the grammar of a pattern are in [the interface contract](./SPEC-write-set/interface-contract.md).
+Which folders of the projects an agent can write, and which files stay protected inside them. The rest of the view belongs to `SPEC-jail.md`. The configuration keys are in [the interface contract](./SPEC-write-set/interface-contract.md), and the grammar of a line is in [that of the jail](./SPEC-jail/interface-contract.md#a-line-of-show-or-write).
 
 ## Requirements
 
@@ -47,6 +46,12 @@ The jail MUST show the folders of `jail.projects` read-only, except for the writ
 - WHEN the user runs `agents-bunker run -- true` in `~/Projects/foo`
 - THEN the exit code is 0
 
+#### Scenario: A linked projects folder that no list names
+
+- GIVEN `~/Projects` is a link to `/data/projects`, the configuration has no `jail.projects`, `jail.write` is `["~/"]`, and `~/.gitconfig` and `~/.config/git` exist
+- WHEN the user runs `agents-bunker run -- true` in `/data/projects/foo`
+- THEN the exit code is 78, and stderr names `~/Projects` and shows `jail.projects = ["/data/projects"]`
+
 #### Scenario: A renamed folder above a projects folder
 
 - GIVEN the agent file in use opens `~/x` for writing, `jail.projects` is `["~/Projects", "~/x/a/ext"]`, and no link is on the way
@@ -61,11 +66,11 @@ When a session starts strictly inside a projects folder and in a git repository,
 
 An agent can change the files that lead from one of these to another. A git folder, a main checkout, or a worktree that is not in the checkout of the start folder counts only when both sides name each other. The `.git` file of a worktree names its entry in the git folder, and that entry names the `.git` file. For a submodule, `core.worktree` names its folder. The program follows no other name. It resolves the links of a projects folder and of the folders above it. A name with another symbolic link in its path does not count.
 
-A folder of `jail.projects` itself never counts, and neither does a worktree that holds the main checkout. A path under `jail.read_only` inside one of these places stays read-only, by `jail:read-only-inside-writable`. So does the git folder of the user behind a link, also where it is one of these places itself or holds the start folder. The session then starts, and it can only read there.
+A folder of `jail.projects` itself never counts, and neither does a worktree that holds the main checkout. A path that a `!` line of `jail.write` closes inside one of these places stays read-only, by `jail:user-extends-the-layout`. So does the git folder of the user behind a link, also where it is one of these places itself or holds the start folder. The session then starts, and it can only read there.
 
-Where the `.git` of the start folder leads to a place outside its checkout that does not name it back, that place is not in the write set, unless a pattern opens it. The session starts, and stderr names the file and the place. The user documentation says that `git worktree repair` corrects a worktree that the user moved, and that the user first makes sure that the place is the right repository.
+Where the `.git` of the start folder leads to a place outside its checkout that does not name it back, that place is not in the write set, unless a line of `jail.write` opens it. The session starts, and stderr names the file and the place. The user documentation says that `git worktree repair` corrects a worktree that the user moved, and that the user first makes sure that the place is the right repository.
 
-The user documentation lists two limits. An agent can make a folder above the project a repository, or a worktree of a repository that has no main checkout in it. An agent can also replace the project with a link to a neighbor. The next session there can then write in that folder.
+The user documentation lists three limits. An agent can make a folder above the project a repository, or a worktree of a repository that has no main checkout in it. An agent can also replace the project with a link to a neighbor. The next session there can then write in that folder. Where the user deleted the folder of a linked worktree by hand, the git folder of its repository still names it. A session of a neighbor can create that folder again with a `.git` file that names this entry, so both sides name each other. A session that the user starts there then counts as one of that repository, gets its variables, and can write in it. The way out is `git worktree remove`, or `git worktree prune` after a removal by hand.
 
 #### Scenario: A start in a linked worktree
 
@@ -75,9 +80,9 @@ The user documentation lists two limits. An agent can make a folder above the pr
 
 #### Scenario: A read-only file in the repository
 
-- GIVEN `jail.read_only` holds `~/Projects/foo/deploy.sh`, and a session starts in `foo`
+- GIVEN `jail.show` holds `~/Projects/foo/deploy.sh`, and a session starts in `foo`, and then again with the printed line under `jail.write`
 - WHEN a command writes to `deploy.sh`, renames it, and creates another file beside it
-- THEN the write and the rename fail, and the new file is on the host
+- THEN the first exit code is 78, and stderr holds `!~/Projects/foo/deploy.sh`. In the second session, the write and the rename fail, and the new file is on the host
 
 #### Scenario: A bare repository in a hidden folder
 
@@ -119,7 +124,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::session_writes
 
 ### `write-set:session-writes-its-folder` — A session outside a repository writes its folder
 
-When a session starts strictly inside a projects folder and in no git repository, the write set MUST hold the start folder and the matches of the patterns only.
+When a session starts strictly inside a projects folder and in no git repository, the write set MUST hold the start folder and the matches of `jail.write` only.
 
 #### Scenario: Notes with no repository
 
@@ -131,7 +136,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::session_writes
 
 ### `write-set:sibling-worktree-can-be-created` — A session can create a sibling worktree
 
-When a session starts in a git repository whose main checkout is strictly inside a projects folder, the write set MUST let it create an entry beside the main checkout, and keep each entry that is already there read-only, except the worktrees of that repository, each entry that a pattern of the user opens, and each symbolic link. A session can replace a link there, and the user documentation states this risk. Where a path of `jail.projects`, as the list writes it, goes through such a link, the start stops, by `jail:read-only-inside-writable`.
+When a session starts in a git repository whose main checkout is strictly inside a projects folder, the write set MUST let it create an entry beside the main checkout, and keep each entry that is already there read-only, except the worktrees of that repository, each entry that a line of `jail.write` opens, and each symbolic link. A session can replace a link there, and the user documentation states this risk. Where a path of `jail.projects`, a line of `show`, or a `!` line of `write`, as the list writes it and with no wildcard, goes through such a link, the start stops, by `jail:read-only-inside-writable`.
 
 The user documentation states one more risk. A tool that looks for its files in the folders above a project can take a new entry that a session created beside its own project. Such files are the settings of an agent such as OpenCode, `.cargo/config.toml`, and the instruction files of Claude Code, pi, and OpenCode. The first two can start a command on the host in each neighbor project. The instructions weigh more where an agent runs with bypassed permissions, because no question stands between the text and a command. A repository in a folder of its own, such as `~/Projects/foo.ws/foo`, keeps the new entries in that folder.
 
@@ -141,71 +146,69 @@ The user documentation states one more risk. A tool that looks for its files in 
 - WHEN it runs `git worktree add ../foo@new`, and then removes it with `git worktree remove`
 - THEN both commands pass, and a write to `bar` fails
 
-#### Scenario: A neighbor that a pattern opens
+#### Scenario: A neighbor that a line opens
 
-- GIVEN `~/Projects` holds `foo`, `bar`, and `baz.ws`, `jail.write_projects` holds `~/Projects/*.ws`, and a session starts in `foo`
+- GIVEN `~/Projects` holds `foo`, `bar`, and `baz.ws`, `jail.write` holds `~/Projects/*.ws/`, and a session starts in `foo`
 - WHEN a command writes to `baz.ws`, and then to `bar`
 - THEN the first write passes, and the second one fails
+
+#### Scenario: A line that goes through a link beside the project
+
+- GIVEN `~/Projects/ext` is a link to `/data/ext`, which holds `a`, and `~/Projects/foo` is a repository
+- WHEN the user runs `agents-bunker run -- true` in `foo` with `~/Projects/ext/a/` in `jail.show`, then with `!~/Projects/ext/a/` there, then with that `!` line in `jail.write`, and then with `~/Projects/ext/a/` in `jail.write`
+- THEN the first three exit codes are 78, and stderr names `~/Projects/ext`, `/data/ext`, and the line. The last one is 0
 
 Verify: `cargo nextest run --test acceptance -E 'test(=write_set::sibling_worktree_can_be_created)'`
 
 ### `write-set:patterns-open-more-folders` — Patterns open more folders
 
-Where `jail.write_projects` holds patterns, the write set MUST hold each path that the patterns match when the session starts.
+Where a line of `jail.write` opens paths inside a projects folder, the write set MUST hold each path that it matches when the session starts.
 
-A later pattern that starts with `!` removes its matches, and everything under them, from the matches of the earlier patterns.
+The rules on the lines and their order are those of `jail:user-extends-the-layout`. The program looks for the matches only once, at the start.
 
-A path with a symbolic link below a projects folder matches no pattern, with or without a wildcard.
-
-A pattern that matches nothing adds nothing. A folder that the program cannot read is skipped with no message. Neither one stops the start.
+A path with a symbolic link below a projects folder matches no line that opens it, with or without a wildcard. For a `!` line with no wildcard, `jail:read-only-inside-writable` holds. A line that matches nothing adds nothing. A folder that the program cannot read is skipped with no message. Neither one stops the start.
 
 #### Scenario: Every workspace except one group
 
-- GIVEN `jail.write_projects` is `["~/Projects/**/*.ws", "!~/Projects/work/**"]`
+- GIVEN `jail.write` is `["~/Projects/**/*.ws/", "!~/Projects/work/"]`
 - WHEN a session starts in `~/Projects/a.ws/a`
 - THEN it writes in `~/Projects/b.ws`, and it cannot write in `~/Projects/work/c.ws`
 
 #### Scenario: A part of an excluded group
 
-- GIVEN `jail.write_projects` is `["~/Projects/**/*.ws", "!~/Projects/work/**", "~/Projects/work/a*.ws"]`
+- GIVEN `jail.write` is `["~/Projects/**/*.ws/", "!~/Projects/work/", "~/Projects/work/a*.ws/"]`
 - WHEN a session starts in `~/Projects/c.ws/c`
 - THEN it writes in `~/Projects/work/a1.ws`, and it cannot write in `~/Projects/work/b.ws`
 
+#### Scenario: A workspace of a later hour
+
+- GIVEN a session runs with the line `~/Projects/*.ws/`
+- WHEN the user creates `~/Projects/new.ws` on the host
+- THEN the running session cannot write there, and the next session can
+
 #### Scenario: A link with a matching name
 
-- GIVEN `jail.write_projects` is `["~/Projects/**/*.ws"]`, and `~/Projects/evil.ws` is a link to `~/Projects/bar`
+- GIVEN `jail.write` is `["~/Projects/**/*.ws/"]`, and `~/Projects/evil.ws` is a link to `~/Projects/bar`
 - WHEN a session starts in `~/Projects/a.ws/a`, and a command writes to `~/Projects/bar`
 - THEN the session starts, and the write fails
 
-#### Scenario: A pattern with no match and a closed folder
+#### Scenario: A line with no match and a closed folder
 
-- GIVEN `jail.write_projects` is `["~/Projects/old.ws", "~/Projects/**/*.ws"]`, no `old.ws` exists, and `~/Projects/closed` has the mode 0000
+- GIVEN `jail.write` is `["~/Projects/old.ws/", "~/Projects/**/*.ws/"]`, no `old.ws` exists, and `~/Projects/closed` has the mode 0000
 - WHEN the user runs `agents-bunker run -- true`
 - THEN the exit code is 0, and stderr names neither of them
 
 Verify: `cargo nextest run --test acceptance -E 'test(=write_set::patterns_open_more_folders)'`
 
-### `write-set:patterns-expand-once` — Patterns expand once
+### `write-set:bad-pattern-stops-the-start` — A bad line stops the start
 
-The program MUST expand the patterns at the start of the session only.
+If a line of `show` or `write` is outside the grammar, then `agents-bunker run` on the host MUST exit with 78, name the line and its reason, and start no command. For a line with an inner slash and no start, the message shows both correct forms.
 
-#### Scenario: A workspace of a later hour
+#### Scenario: A path with no start
 
-- GIVEN a session runs with the pattern `~/Projects/*.ws`
-- WHEN the user creates `~/Projects/new.ws` on the host
-- THEN the running session cannot write there, and the next session can
-
-Verify: `cargo nextest run --test acceptance -E 'test(=write_set::patterns_expand_once)'`
-
-### `write-set:bad-pattern-stops-the-start` — A bad pattern stops the start
-
-If a pattern is outside the grammar, then `agents-bunker run` on the host MUST exit with 78, name the pattern and its reason, and start no command.
-
-#### Scenario: A broken exclusion
-
-- GIVEN `jail.write_projects` holds `!~/Projects/[work]/**`
+- GIVEN `jail.show` holds `!docs/a.key`
 - WHEN the user starts a session
-- THEN the exit code is 78, stderr names the pattern, and no command ran
+- THEN the exit code is 78, stderr names the line, `!~/docs/a.key`, and `!**/docs/a.key`, and no command ran
 
 Verify: `cargo nextest run --test acceptance -E 'test(=write_set::bad_pattern_stops_the_start)'`
 
@@ -281,21 +284,21 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::envrc_is_writa
 
 ### `write-set:start-folder-is-inside-the-projects` — The start folder is inside the projects
 
-If a session on the host starts in a folder that is outside `jail.projects` and that no list of the configuration or of a catalog file in use shows, then `agents-bunker run` MUST exit with 70 and name `jail.projects`. One message serves each such case. It names the start folder, and says to start in a folder of the projects or to open this folder in the configuration.
+If a session on the host starts in a folder that is outside `jail.projects` and that no list of the configuration or of a catalog file in use shows, then `agents-bunker run` MUST exit with 70 and name `jail.projects`. The same holds for a start folder that a `!` line hides. One message serves each such case. It names the start folder, and says to start in a folder of the projects or to open this folder in the configuration.
 
-A folder of the default layout, such as `/tmp`, does not count as shown. In a path of a list, the start folder keeps the access of that list. In a folder of `jail.projects` itself, only the matches of the patterns are writable. The user documentation warns never to add the home folder, `/tmp`, or a folder above the projects to `jail.projects`, because this opens everything in it. It also says why the start stops there: the home folder and `/tmp` are private and empty in a session, and their files are gone at the end.
+A folder of the default layout, such as `/tmp`, does not count as shown. In a path of a list, the start folder keeps the access of that list. In a folder of `jail.projects` itself, only the matches of `jail.write` are writable. The user documentation warns never to add the home folder, `/tmp`, or a folder above the projects to `jail.projects`, because this opens everything in it. It also says why the start stops there: the home folder and `/tmp` are private and empty in a session, and their files are gone at the end.
 
 #### Scenario: A start in the home folder
 
 - GIVEN `jail.projects` is `["~/Projects"]`
 - WHEN the user runs `agents-bunker run -- true` in the home folder, and then in `~/Projects` itself
-- THEN the first exits with 70, and stderr names the home folder and both next steps. The second runs with no writable folder in `~/Projects` except the matches of `jail.write_projects`
+- THEN the first exits with 70, and stderr names the home folder and both next steps. The second runs with no writable folder in `~/Projects` except the matches of `jail.write`
 
 Verify: `cargo nextest run --test acceptance -E 'test(=write_set::start_folder_is_inside_the_projects)'`
 
 ### `write-set:git-folders-stay-inside-the-projects` — A git folder outside the projects opens nothing
 
-The write set MUST leave out each git folder, main checkout, and worktree that is outside the folders of `jail.projects`, except a path that a pattern names.
+The write set MUST leave out each git folder, main checkout, and worktree that is outside the folders of `jail.projects`, except a path that a line of `jail.write` names.
 
 The resolved path decides, so a `..` or a link in a name opens nothing outside. A `..` alone is no reason to refuse a name, because git writes relative paths too. The user documentation says that git does not work in a session in a worktree of a repository whose main checkout is outside, because the data of the repository is absent there.
 

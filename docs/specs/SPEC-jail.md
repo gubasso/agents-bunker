@@ -16,7 +16,6 @@
   - [`jail:links-stay-links` — A symbolic link stays a link](#jaillinks-stay-links--a-symbolic-link-stays-a-link)
   - [`jail:read-only-inside-writable` — A folder can be read-only inside a writable one](#jailread-only-inside-writable--a-folder-can-be-read-only-inside-a-writable-one)
   - [`jail:variables-can-name-folders` — A variable can name a folder](#jailvariables-can-name-folders--a-variable-can-name-a-folder)
-  - [`jail:masked-folder-keeps-named-parts` — A masked folder keeps only its named parts](#jailmasked-folder-keeps-named-parts--a-masked-folder-keeps-only-its-named-parts)
   - [`jail:host-sockets-are-closed` — The sockets of the desktop and the key agents are closed](#jailhost-sockets-are-closed--the-sockets-of-the-desktop-and-the-key-agents-are-closed)
   - [`jail:network-and-processes-are-shared` — The network and the process table are those of the host](#jailnetwork-and-processes-are-shared--the-network-and-the-process-table-are-those-of-the-host)
   - [`jail:jail-ends-with-its-parent` — The jail ends with its parent](#jailjail-ends-with-its-parent--the-jail-ends-with-its-parent)
@@ -117,7 +116,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::two_marks_prove_the
 
 ### `jail:layout-has-safe-defaults` — The default layout is safe
 
-The default layout MUST show each path of the [interface contract](./SPEC-jail/interface-contract.md#default-layout) with the access that it states, and give the jail an empty private `/tmp`, `/run`, runtime folder, and home folder. A path of that contract inside one of these folders is still there. A command in the jail gains no new privileges, for example from a program with the setuid bit. Each other file of `$XDG_CONFIG_HOME/git` is absent, unless a list names it or the folder is behind a link to a place that the session sees, and `tokens:secret-file-is-hidden-in-the-jail` hides its `credentials`. The user documentation says that git ignores a missing included file with no message, and can then use another user name, so that a commit gets a wrong author. So a user with such an absent file names it under `jail.read_only`, and also its target where the file is a link. It also says that a session can show the old or the new content of a git file that a program of the host replaces, until its next start, and that a change inside `hooks` can show at once.
+The default layout MUST show each path of the [interface contract](./SPEC-jail/interface-contract.md#default-layout) with the access that it states, and give the jail an empty private `/tmp`, `/run`, runtime folder, and home folder. A path of that contract inside one of these folders is still there. A command in the jail gains no new privileges, for example from a program with the setuid bit. Each other file of `$XDG_CONFIG_HOME/git` is absent, unless a list names it or the folder is behind a link to a place that the session sees, and `tokens:secret-file-is-hidden-in-the-jail` hides its `credentials`. The user documentation says that git ignores a missing included file with no message, and can then use another user name, so that a commit gets a wrong author. So a user with such an absent file names it under `jail.show`, and also its target where the file is a link. It also says that a session can show the old or the new content of a git file that a program of the host replaces, until its next start, and that a change inside `hooks` can show at once.
 
 #### Scenario: Two sessions and a temporary file
 
@@ -129,41 +128,61 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::layout_has_safe_def
 
 ### `jail:user-extends-the-layout` — The configuration extends the layout
 
-Where the configuration lists a path under `jail.read_only`, `jail.writable`, or `jail.hidden`, the jail MUST show it read-only, show it writable, or hide it.
+Where a line of `jail.show` or `jail.write` opens a path, the jail MUST show the path, and let a command write it only where a line of `jail.write` opens it or the write set of the session holds it. Each agent file and each tool file has the same two lists. The lists have the syntax of gitignore, reversed: a line opens what it matches, and a line that starts with `!` closes it. The last matching line wins, also inside a folder that an earlier line opened, so the order of the lines counts. The [interface contract](./SPEC-jail/interface-contract.md#a-line-of-show-or-write) gives each form of a line. A `!` line of `show` hides a path, also in a folder that `write` opens. A `!` line of `write` keeps a path read-only, also in the write set of a session. What the program itself hides or protects, such as a secret file, wins over each line. Each file is read by itself, and a path is closed where one file closes it. In a folder that a catalog file closes, a line of the configuration opens only a place inside that it names with no wildcard, such as one hook script.
 
-A path under `jail.hidden` stays hidden when another list holds it or its parent. A hidden file that a program of the host replaces during the session can appear in the jail. The user documentation states this risk, and advises to hide a folder in place of a file.
+The lines match what exists when the session starts. A hidden folder also hides each file that comes later. In each other folder, a new path that matches a `!` line is readable until the next session, and so is a hidden file that a program of the host replaces. The search for the matches runs only once, so another session that moves a folder in the same writable place during this time can keep a file from it. The user documentation states these risks, and advises to hide a folder in place of a file. It also says that a second hard link of a hidden file at another visible path still shows the content, and names two ways out: a `!` line for that path too, or no hard link to a secret. A hidden folder is a private folder that holds only what a later line opens and each client file that the jail shows there. A hidden file in an open folder is an empty file that no command can read, change, or remove. The user documentation says that the removal of its folder then fails, that git sees the empty file, and that a later line, such as `testdata/`, shows the files of one folder again. It also says that a move into another writable folder copies the folder, with an empty file in place of a hidden one. No file is lost, because its content is still at the old place.
 
-#### Scenario: A hidden folder in an open parent
+In three cases, the start stops with exit code 78, and stderr names the line and what to do, in words for an agent and a person. In the first case, a line of `jail.show` with no wildcard names a place that the session can otherwise write, and no line of `jail.write` matches that place itself. The message prints the missing `!` line, ready to copy. A line that takes back an earlier `!` line of `jail.show` does not stop the start, and changes nothing for writing. Where a catalog file names such a place under `show`, the place is read-only with no message. In the second case, git tracks a hidden file in a repository that the session can write. The message names the repository, the number of files, and the first three, and gives two ways: take the files out of git, or add a later line that shows them. In the third case, the lists hide more files than `bwrap` can take. The message names the line with the most matches and their number, and says to hide a folder in place of its files.
 
-- GIVEN `jail.read_only` holds `~/.config/tool` and `jail.hidden` holds `~/.config/tool/secrets`
-- WHEN a command lists `~/.config/tool`
-- THEN the folder is readable, and `secrets` shows no content
+#### Scenario: A hidden part, a pattern, and a way back
+
+- GIVEN `jail.show` is `["~/.config/tool/", "!~/.config/tool/secrets/", "!*.key", "testdata/"]`, and the folder holds `a.key`, `b.toml`, `secrets/c`, and `testdata/d.key`
+- WHEN a command reads all four
+- THEN the session starts, and only the reads of `b.toml` and `testdata/d.key` pass
+
+#### Scenario: A writable folder with closed files
+
+- GIVEN `jail.write` is `["~/work/", "!~/work/run.sh"]`, `jail.show` is `["!*.key"]`, and `~/work` holds `run.sh`, `old/a.key`, `b/b.key`, `c/c.key`, and a folder `.git`
+- WHEN a command writes to `run.sh`, renames it, reads `old/a.key`, moves `old` into `.git` and reads the file there, removes that folder, writes `new.key`, and takes away the right to list `b` and the right to enter `c`. A command in the next session tries to give both rights back, and reads all four files
+- THEN only the move, the write of `new.key`, and the changes of the rights pass in the first session, no read of a `.key` file shows its content, stderr of the next session names `b` and `c`, and the host still has all four files
+
+#### Scenario: Files that git tracks, and more files than fit
+
+- GIVEN `jail.show` is `["~/data/", "!*.key", "!.env"]`, `~/data` holds 5000 files that end in `.key`, and git tracks five files named `.env` in `~/Projects/foo`
+- WHEN a session starts in `foo`, then with only the first two lines, and then with `["!.env", "~/Projects/foo/"]`
+- THEN the first exit code is 78, and stderr names `!.env`, `foo`, the number 5, three of the files, and both ways. The second one is 78, and stderr names `!*.key`, the number 5000, and the way out. The last session starts
 
 Verify: `cargo nextest run --test acceptance -E 'test(=jail::user_extends_the_layout)'`
 
 ### `jail:missing-path-is-handled-by-its-kind` — A missing path is handled by its kind
 
-If a configured path does not exist, then the program MUST skip a read-only path, and stop the start with exit code 70 for a writable one and name it.
+If a configured path does not exist, then the program MUST skip a path of `show`, and stop the start with exit code 70 for a path of `jail.write` and name it. The message says whether a file or a folder is missing, and names `agents-bunker setup`, which creates it. A line that ends in `/` names a folder, and each other one a file. Where a variable is set and names no existing folder, and where a path of `write` is a link to nothing, the start stops with 70 too, for each list of the configuration and of a catalog file. A line with a wildcard that matches nothing stops nothing, and neither does a line of `jail.write` inside `jail.projects`.
 
-This also holds for the paths of the agent file that `run` picks. Where a variable is set and names no existing folder, the start stops with 70 for a read-only path too. Where a path of `jail.hidden` does not exist, the session starts, and stderr names the path and says that nothing is hidden there.
+Before the start, the program creates each other missing path that `write` of a catalog file names with no wildcard, and each missing folder that a `!` line of its `show` names. A folder has the mode 0700. So the state of a program stays for the next session, and a login that the host creates there later stays hidden. Where a `!` line of the configuration with no wildcard names a missing path, the session starts, and stderr names the path and says that nothing is closed there. The user documentation says to create such a folder first, because the program does not create it, and a later one can show until the next session.
 
 #### Scenario: A cache folder that nobody created
 
-- GIVEN `jail.writable` holds `~/.cache/foo`, which does not exist
+- GIVEN `jail.write` holds `~/.cache/foo/`, which does not exist
 - WHEN the user starts a session
-- THEN the exit code is 70, and stderr names `~/.cache/foo` and `agents-bunker setup`
+- THEN the exit code is 70, and stderr names `~/.cache/foo`, a folder, and `agents-bunker setup`
+
+#### Scenario: A state folder with parts that stay
+
+- GIVEN `~/.tool` holds `cache.json`, `settings.json`, and `old`, which is a link to a folder that no list names. A tool file in use hides `~/.tool/`, shows `settings.json`, `history/`, and `old/` in it, and opens the last two under `write`
+- WHEN a command lists `~/.tool` and writes to each of the three, once with `jail.show` empty, once with `~/` in it, and once with `~/.tool/cache.json` in it
+- THEN the first two sessions see only these three, the write to `settings.json` fails, and the other two files are on the host, the second one in the folder behind the link. The third session also sees `cache.json`
 
 Verify: `cargo nextest run --test acceptance -E 'test(=jail::missing_path_is_handled_by_its_kind)'`
 
 ### `jail:links-stay-links` — A symbolic link stays a link
 
-Where a listed read-only path is a symbolic link, the jail MUST show the same link with the same target. Where a writable path, or a folder that a variable names, is a link in a place that the session cannot write, a command reaches the place behind the link at that path, with the access of the list. In each other place, `jail:read-only-inside-writable` holds. Where `/etc/resolv.conf` is a link into `/run`, the jail also shows its target read-only, so that names resolve. Outside the jail, the program follows no link in a place that a session can write, where it writes, creates, or removes something, and where it reads what decides the project of a session, its variables, or what the jail shows. The session that starts or runs there counts, and the limits of `jail:read-only-inside-writable` and of `write-set:session-writes-its-repository` stay. This holds at the moment of the action, because a session can run at the same time. A link in a place that no session can write, such as a projects folder that leads to another disk, works as before, except in the name of a table `projects."<folder>"`, by `config:context-comes-from-the-folder`. The program replaces a link only in the place of a client file, by `services:session-gets-only-enabled-services`. In each other case, also for a link on the way, the action for that place does not happen, and a message that the program prints anyway names the place in one line. The start stops only where another rule says so.
+Where a path of `show` is a symbolic link, the jail MUST show the same link with the same target. Where a path of `write`, or a folder that a variable names, is a link in a place that the session cannot write, a command reaches the place behind the link at that path, with the access of the list. In each other place, `jail:read-only-inside-writable` holds. Where `/etc/resolv.conf` is a link into `/run`, the jail also shows its target read-only, so that names resolve. A line with a wildcard follows no link. So where a `!` line with a wildcard matches a link, the link stays, and a command can read the place behind it where the session sees that place. The user documentation states this limit. A `!` line with no wildcard also closes the place at the end of the link. Outside the jail, the program follows no link in a place that a session can write, where it writes, creates, or removes something, and where it reads what decides the project of a session, its variables, or what the jail shows. The session that starts or runs there counts, and the limits of `jail:read-only-inside-writable` and of `write-set:session-writes-its-repository` stay. This holds at the moment of the action, because a session can run at the same time. A link in a place that no session can write, such as a projects folder that leads to another disk, works as before, except in the name of a table `projects."<folder>"`, by `config:context-comes-from-the-folder`. The program replaces a link only in the place of a client file, by `services:session-gets-only-enabled-services`. In each other case, also for a link on the way, the action for that place does not happen, and a message that the program prints anyway names the place in one line. The start stops only where another rule says so.
 
 #### Scenario: A generated file in the home folder
 
-- GIVEN `~/.gitconfig` is a link into a store that the jail shows, and `jail.writable` holds `~/.cache/foo`, which is a link to a folder that no list names
-- WHEN a command runs `readlink ~/.gitconfig`, and then writes a file into `~/.cache/foo`
-- THEN the first prints the target of the host, and the file is in the folder behind the second link
+- GIVEN `~/.gitconfig` and `~/.config/tool/a.toml` are links into a read-only store that the jail shows, `jail.show` holds `~/.config/tool/a.toml`, and `jail.write` holds `~/.cache/foo/`, which is a link to a folder that no list names
+- WHEN a command runs `readlink ~/.gitconfig`, reads `~/.config/tool/a.toml`, and then writes a file into `~/.cache/foo`
+- THEN the session starts, the first prints the target of the host, the read gives the content of the store, and the file is in the folder behind the last link
 
 Verify: `cargo nextest run --test acceptance -E 'test(=jail::links_stay_links)'`
 
@@ -171,19 +190,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::links_stay_links)'`
 
 Where the configuration lists a folder under `jail.protected`, the jail MUST show it read-only inside its writable parent, and create it when it is missing.
 
-Where a path that the configuration or a catalog file names is inside a writable folder of the host, and it is read-only, masked, or hidden, no command in the jail can rename or remove a folder that leads to it from that writable folder. The same holds for a configuration or catalog file, and for a folder of `jail.projects` in a place of the host that the session can write. Such a place is also a worktree of its repository, an entry beside its main checkout that a pattern opens, and a kept part of a masked folder. A new entry can then never take the place of the path. A rename out of such a folder or into it fails, as between two file systems. Where a projects folder stands inside a checkout or a worktree, `git worktree remove` of that worktree fails, and so does a `git checkout` that removes a folder above the projects folder. The user documentation says so. In the private home folder, such a rename changes nothing on the host and can pass.
+Where a path that the configuration or a catalog file names is inside a writable folder of the host, and it is read-only or hidden, no command in the jail can rename or remove a folder that leads to it from that writable folder. The same holds for a configuration or catalog file, and for a folder of `jail.projects` in a place of the host that the session can write. Such a place is also a worktree of its repository, and an entry beside its main checkout that a line of `jail.write` opens. A new entry can then never take the place of the path. A rename out of such a folder or into it fails, as between two file systems. Where a projects folder stands inside a checkout or a worktree, `git worktree remove` of that worktree fails, and so does a `git checkout` that removes a folder above the projects folder. The user documentation says so. In the private home folder, such a rename changes nothing on the host and can pass. A rename also passes where only a `!` line of `show` with no inner slash hides the path, this line acts in the whole writable folder, and no line of either list shows a path again that it hides. This session keeps the path hidden after the rename, and the next one finds it at its new place. Where a line leaves the path visible and read-only, such as a `!` line of `write`, the rename fails. Otherwise a session can put a file of its own at the old place, and the host can then trust it.
 
-The rule covers the commands of this session. Where another session shows the same writable folder without this protection, or a program of the host moves such a folder, a hidden file can show at its new place, and a new entry can take the old one. The same limit holds for each rule of another spec that hides a path or shows it read-only. The user documentation states this limit. It advises to end the open sessions after a change that closes a path, and to move no folder that holds a secret while a session runs. Where a git path of the default layout, or a configuration or catalog file, is a link into a folder that the session can write, and a program of the host replaces the file behind it, such as `git config`, a command can possibly write the new file. The host or the next session then trusts it. The user documentation states this risk, and advises to change such a file only while no session can write its folder.
+The rule covers the commands of this session. Where another session shows the same writable folder without this protection, or a program of the host moves such a folder, a hidden file can show at its new place, and a new entry can take the old one. A new file at the old place is visible in the running session, and so is a folder that no list names and that the host moves into a listed one. Another session with weaker lists can also copy a hidden file to a new name, so the weakest open session decides for a shared folder. The same limits hold for each rule of another spec that hides a path or shows it read-only. The user documentation states these limits. It advises to keep the `!` lines in the configuration, where they hold for each session, to end the open sessions after a change that closes a path, and to move no folder that holds a secret, or into a listed folder, while a session runs. Where a git path of the default layout, or a configuration or catalog file, is a link into a folder that the session can write, and a program of the host replaces the file behind it, such as `git config`, a command can possibly write the new file. The host or the next session then trusts it. The user documentation states this risk, and advises to change such a file only while no session can write its folder.
 
-Where a configuration or catalog file, a git path of the default layout, which is `~/.gitconfig`, the git folder, or an entry of the default layout in it, also in a real folder among them, or a masked or hidden path is reached through links, this rule covers each link on the way and the place at the end. The jail hides that place for a masked or hidden path, and shows it read-only for each other one. Where `~/.gitconfig` or the git folder is missing at a place of the host that the session can write, with a link at any step of the way or not, the start stops with exit code 78. The same holds for an entry of the default layout in the git folder that is a link to nothing at such a place. The private home folder of a session is no such place. The message names the missing path, says whether to create an empty file or an empty folder, and says that a session with that place closed starts too. The program creates none of them itself. The user documentation says that `git config --global` writes into `~/.gitconfig` once that file exists. Where a part of such a path inside the writable folder is a symbolic link, the start stops with exit code 78 and names the path, because a command can point the link to another place. The same holds for a path that is writable itself, and for the path of a projects folder as `jail.projects` writes it, also where only one of several links on that path stands in such a place, or beside the main checkout of the session. A link that no such path goes through stops nothing, also where it leads to a projects folder. For a writable path and a projects folder, the message names the link, its real place, and the line to change, and says to make sure first that the link leads to the right place. Otherwise a later session can read private files behind a changed link, or get the variables of another project. The user documentation says that both can still happen in two cases: a session already runs when the user adds the link, or a session changed the link before that.
+Where a configuration or catalog file, a git path of the default layout, which is `~/.gitconfig`, the git folder, or an entry of the default layout in it, also in a real folder among them, or a path that a line with no wildcard hides is reached through links, this rule covers each link on the way and the place at the end. The jail hides that place for a hidden path, and shows it read-only for each other one. Where `~/.gitconfig` or the git folder is missing at a place of the host that the session can write, with a link at any step of the way or not, the start stops with exit code 78. The same holds for an entry of the default layout in the git folder that is a link to nothing at such a place. The private home folder of a session is no such place. The message names the missing path, says whether to create an empty file or an empty folder, and says that a session with that place closed starts too. The program creates none of them itself. The user documentation says that `git config --global` writes into `~/.gitconfig` once that file exists. Where a part of such a path inside the writable folder is a symbolic link, the start stops with exit code 78 and names the path, because a command can point the link to another place. The same holds for a path that is writable itself, for a path that a line of `show` or a `!` line of `write` names with no wildcard, and for the path of a projects folder as `jail.projects` writes it. For each of them, one such link of several on the path is enough, and a link beside the main checkout of the session counts too. The one exception is a line of `jail.write` that opens a path inside `jail.projects`: it opens nothing behind a link and stops nothing, by `write-set:patterns-open-more-folders`. A link that the session cannot change on the host stops nothing, and `jail:links-stay-links` holds, also where the link leads to a read-only place. A link that no such path goes through stops nothing either, also where it leads to a projects folder. For a path of `show`, `write`, or `jail.projects`, the message names the link, its real place, the line to change, and the way out in one line: to write the real place there, or, where a list opens the folder of the link for writing, to open only the parts of it that do not hold the link. It says to make sure first that the link leads to the right place. Where the configuration has no `jail.projects`, it shows the line to add, `jail.projects = [...]` with the real place. Otherwise a later session can read private files behind a changed link, or get the variables of another project. The user documentation says that both can still happen in two cases: a session already runs when the user adds the link, or a session changed the link before that.
 
-The patterns of `jail.write_projects`, and the files that `write-set:git-hooks-stay-protected` and `write-set:protected-files-join-the-guard` protect, follow `SPEC-write-set.md` in place of this rule. A path that `jail.read_only` names too follows this rule.
-
-#### Scenario: A run folder inside a state folder
-
-- GIVEN `~/.local/state/foo` is writable and `~/.local/state/foo/run` is protected and missing
-- WHEN a session starts, and a command writes to both
-- THEN the write to the parent passes, and the write to `run` fails
+The lines of `jail.write` that open a path inside `jail.projects`, and the files that `write-set:git-hooks-stay-protected` and `write-set:protected-files-join-the-guard` protect, follow `SPEC-write-set.md` in place of this rule. A path that a `!` line closes there follows this rule. The state folder and the data folder of agents-bunker count as hidden folders of the configuration. The program creates both before the start, by `saves:saves-are-open-and-tokens-are-closed` and `agents:sessions-have-a-folder-of-their-own`.
 
 #### Scenario: A git file behind a link
 
@@ -200,20 +213,26 @@ The patterns of `jail.write_projects`, and the files that `write-set:git-hooks-s
 #### Scenario: A host with no git settings
 
 - GIVEN the host has no `~/.gitconfig` and no `~/.config/git`
-- WHEN the user runs `agents-bunker run -- true`, and then again with the home folder under `jail.writable`
+- WHEN the user runs `agents-bunker run -- true`, and then again with `~/` under `jail.write`
 - THEN the first exit code is 0, the second one is 78, and the host still has no git file and no git folder there
 
 #### Scenario: A renamed parent folder
 
-- GIVEN `~/.local/state/foo` is writable, and `~/.local/state/foo/a/run` is protected
-- WHEN a command renames `~/.local/state/foo/a`, and then writes to `~/.local/state/foo/a/run`
-- THEN the rename fails, and the write fails
+- GIVEN `~/.local/state/foo` is writable and holds `a`, and `~/.local/state/foo/a/run` is protected and missing. A tool file in use opens `~/.tool/` for writing, `jail.write` is `["~/.tool/prod/"]`, `jail.show` is `["!*.key"]`, and `~/.tool/prod/keys` holds `a.key`
+- WHEN a command writes to `~/.local/state/foo`, renames `~/.local/state/foo/a`, writes to `~/.local/state/foo/a/run`, and moves `~/.tool/prod/keys` to `~/.tool/keys`
+- THEN the first write passes, the rename and the second write fail, and no session can read `a.key`
+
+#### Scenario: A renamed folder above a read-only one
+
+- GIVEN `jail.write` is `["/demo/", "!hooks"]`, `jail.show` is `["/demo/sub/hooks/"]`, and `/demo/sub/hooks` exists
+- WHEN an agent renames `/demo/sub`, and then writes a new `/demo/sub/hooks/h`
+- THEN both fail, and the host has no such file
 
 #### Scenario: A listed path that is a link
 
-- GIVEN `~/.local/state/foo` is writable, a list names `~/.local/state/foo/run` as protected, read-only, masked, or hidden, and an agent replaced it with a symbolic link to `~/private`
-- WHEN the user runs `agents-bunker run -- true`
-- THEN the exit code is 78, and stderr names `~/.local/state/foo/run`
+- GIVEN `~/.local/state/foo` is writable, a line protects `~/.local/state/foo/run`, closes it for writing, or hides it, and an agent replaced it with a symbolic link to `~/private`
+- WHEN the user runs `agents-bunker run -- true`, and then an agent whose agent file alone opens `~/.local/state/foo` for writing and names that path under `show`
+- THEN each exit code is 78, and stderr names `~/.local/state/foo/run`, and the second time also `~/private` and both ways out
 
 #### Scenario: A hidden login that is a link
 
@@ -225,41 +244,21 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::read_only_inside_wr
 
 ### `jail:variables-can-name-folders` — A variable can name a folder
 
-Where a list names an environment variable in place of a path, the jail MUST use the folder that the variable holds when the session starts. Where it is unset or empty, an `XDG` variable of [the configuration contract](./SPEC-config/interface-contract.md#configuration-keys) has its default, and each other variable adds nothing. Where the value is a relative path or holds a `..` part, the start stops with exit code 78 and names the variable, also when the folder does not exist. Where a missing folder stops the start by `jail:missing-path-is-handled-by-its-kind`, the message names the variable and its value. No message prints the value of a variable that no list names. In a list of writable paths, only the value in the environment of the caller counts, and never one of `jail.env`, of `projects."<folder>".env`, or of a file that a session can write. The user documentation advises to write a full path there, or a variable that the starting command itself sets, as a wrapper with login groups does. A variable that a loader can take from a project does not belong there, because such a loader does not always ask again when a file of the project changes. Such a value can then also change which programs start on the host, and this limit exists without the program.
+Where a list names an environment variable in place of a path, the jail MUST use the folder that the variable holds when the session starts. Where it is unset or empty, an `XDG` variable of [the configuration contract](./SPEC-config/interface-contract.md#configuration-keys) has its default, and each other variable adds nothing. Where the value is a relative path or holds a `..` part, the start stops with exit code 78 and names the variable, also when the folder does not exist. Where a missing folder stops the start by `jail:missing-path-is-handled-by-its-kind`, the message names the variable and its value. No message prints the value of a variable that no list names. In `write`, only the value in the environment of the caller counts, and never one of `jail.env`, of `projects."<folder>".env`, or of a file that a session can write. The user documentation advises to write a full path there, or a variable that the starting command itself sets, as a wrapper with login groups does. A variable that a loader can take from a project does not belong there, because such a loader does not always ask again when a file of the project changes. Such a value can then also change which programs start on the host, and this limit exists without the program.
 
 #### Scenario: A caller picks the state folder
 
-- GIVEN an agent file lists `$CODEX_HOME` as writable, and the caller sets it to `/srv/state/7`
+- GIVEN an agent file holds `$CODEX_HOME/` under `write`, and the caller sets it to `/srv/state/7`
 - WHEN the session starts
 - THEN the jail shows `/srv/state/7` writable
 
 #### Scenario: A value that climbs out of its folder
 
-- GIVEN `jail.writable` holds `$TOOL_DIR`, and the caller sets it to `/srv/state/../private`
+- GIVEN `jail.write` holds `$TOOL_DIR/`, and the caller sets it to `/srv/state/../private`
 - WHEN the session starts
 - THEN the exit code is 78, and stderr names `TOOL_DIR`
 
 Verify: `cargo nextest run --test acceptance -E 'test(=jail::variables_can_name_folders)'`
-
-### `jail:masked-folder-keeps-named-parts` — A masked folder keeps only its named parts
-
-Where an entry masks a folder, the jail MUST show an empty private folder that holds only the subfolders that the entry keeps, the paths inside it that an entry of `read_only` or `writable` names, and each client file that the jail shows there.
-
-Where the masked folder does not exist and its parent is visible in the jail, the program creates it on the host with mode 0700 before the start, so that it stays hidden when the host fills it later. Both sentences hold inside a read-only folder and inside a writable one. The program also creates each missing subfolder that the entry keeps, so that its files stay after the session. A kept part can be a link on the host. It then counts as a writable path in `jail:links-stay-links`, `jail:read-only-inside-writable`, and `jail:missing-path-is-handled-by-its-kind`, so the program creates no target of a link to nothing. A protected or a hidden path wins, also behind the link. The state folder and the data folder of agents-bunker count as masked folders that the configuration names, also for `jail:read-only-inside-writable`. The program creates both before the start, by `saves:saves-are-open-and-tokens-are-closed` and `agents:sessions-have-a-folder-of-their-own`.
-
-#### Scenario: A state folder with a login file
-
-- GIVEN a folder holds `login.json`, `history/`, and `old`, which is a link to a folder that no list names, and its entry masks it and keeps `history` and `old`
-- WHEN a command lists the folder, and then writes a file into `history` and one into `old`
-- THEN it sees only `history` and `old`, and both files are on the host, the second one in the folder behind the link
-
-#### Scenario: A settings file inside a masked folder
-
-- GIVEN a folder holds `login.json` and `settings.json`, its entry masks it, and `read_only` names `settings.json`
-- WHEN a command reads both files and writes to the second
-- THEN only the read of `settings.json` passes
-
-Verify: `cargo nextest run --test acceptance -E 'test(=jail::masked_folder_keeps_named_parts)'`
 
 ### `jail:host-sockets-are-closed` — The sockets of the desktop and the key agents are closed
 
