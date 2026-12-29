@@ -19,7 +19,7 @@
   - [`safeguard:program-deletes-no-save` — The program deletes no save](#safeguardprogram-deletes-no-save--the-program-deletes-no-save)
   - [`safeguard:saves-can-be-found-and-restored` — A save can be found and restored](#safeguardsaves-can-be-found-and-restored--a-save-can-be-found-and-restored)
   - [`safeguard:saves-are-open-and-tokens-are-closed` — A session reaches the saves and no token](#safeguardsaves-are-open-and-tokens-are-closed--a-session-reaches-the-saves-and-no-token)
-  - [`safeguard:saves-are-not-trusted` — The program does not trust the saves](#safeguardsaves-are-not-trusted--the-program-does-not-trust-the-saves)
+  - [`safeguard:saves-are-not-trusted` — The program trusts neither the saves nor the repository](#safeguardsaves-are-not-trusted--the-program-trusts-neither-the-saves-nor-the-repository)
   - [`safeguard:agent-file-holds-the-hook-entry` — The agent file holds the entry of the hook](#safeguardagent-file-holds-the-hook-entry--the-agent-file-holds-the-entry-of-the-hook)
 
 <!--TOC-->
@@ -148,9 +148,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::failed_save_re
 
 ### `safeguard:broken-hook-lets-git-go-on` — A broken hook stops no command
 
-If the hook cannot read its input or ends with an internal error, then it MUST exit with a code other than 2, and each agent then runs the command.
-
-The same holds where the program is missing. The user documentation states that no save exists then.
+If the hook cannot read its input or ends with an internal error, then it MUST exit with a code other than 2, and each agent then runs the command. The same holds where the program is missing. The user documentation states that no save exists then.
 
 #### Scenario: An unknown input
 
@@ -164,13 +162,19 @@ Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::broken_hook_le
 
 When the text holds a git command that destroys the record of the repository or of the server, the hook MUST refuse it and name the reason and a safe way.
 
-These are the commands with the answer `refuse` in the contract, and `rm` with a path that ends in `.git`.
+These are the commands with the answer `refuse` in the contract, and `rm` with a path that ends in `.git`. The contract also refuses `--no-verify`, because the hooks of a project are its checks, and an agent does not skip them. The hook reads each option by its place, so the text of a commit message decides nothing.
 
 #### Scenario: The record of the repository
 
 - GIVEN a repository with an amended commit
 - WHEN an agent passes `git gc --prune=now`, `git filter-branch HEAD`, and `rm -rf .git`
 - THEN each exit code is 2, and each reason names the command
+
+#### Scenario: A skipped check and a message about it
+
+- GIVEN a repository with a staged change
+- WHEN an agent passes `git commit -n -m fix`, `git commit -anm fix`, `git commit -m "-n"`, and `git commit -m "explain --no-verify"`
+- THEN the exit codes are 2, 2, 0, and 0
 
 Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::lost_for_good_is_refused)'`
 
@@ -226,9 +230,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::saves_live_out
 
 ### `safeguard:same-state-is-saved-once` — The same state is saved once
 
-Where the last save of a repository holds the same state, the program MUST make no new save.
-
-A content that two saves share is stored once.
+Where the last save of a repository holds the same state, the program MUST make no new save. A content that two saves share is stored once.
 
 #### Scenario: Two commands with no change between them
 
@@ -240,9 +242,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::same_state_is_
 
 ### `safeguard:program-deletes-no-save` — The program deletes no save
 
-The program MUST delete no save, and set no limit of age or size.
-
-No later command of git or of the program removes the content of a save. `setup --remove` leaves the saves too. The user documentation says where they are, that they only grow, and how to delete those of one repository or all of them by hand.
+The program MUST delete no save, and set no limit of age or size. No later command of git or of the program removes the content of a save. `setup --remove` leaves the saves too. The user documentation says where they are, that they only grow, and how to delete those of one repository or all of them by hand.
 
 #### Scenario: An old save
 
@@ -286,17 +286,23 @@ The program creates the folder with mode 0700 before the start. So a session can
 
 Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::saves_are_open_and_tokens_are_closed)'`
 
-### `safeguard:saves-are-not-trusted` — The program does not trust the saves
+### `safeguard:saves-are-not-trusted` — The program trusts neither the saves nor the repository
 
-While the program uses the folder of the saves, it MUST start no command that a file in it names, and follow no link in it.
+While the program makes, reads, or restores a save, it MUST start no command that a file in the saves or in the repository names, and follow no link in the saves.
 
-A session in the jail can write there. Without this rule, a changed git configuration in a save would run a command on the host.
+Examples are `core.fsmonitor`, a filter, and a hook. A save holds the bytes of each file as they are. A session in the jail can write into the saves, and without this rule a changed git configuration there would run a command on the host. The git command of the agent can still start a command that the repository names. The user documentation states this limit.
 
 #### Scenario: A planted configuration
 
 - GIVEN a session wrote a command for `core.fsmonitor` and a hook into the folder of a save, and replaced the folder of another repository with a link to `~/private`
 - WHEN the hook runs on the host in both repositories, and the user lists and restores
 - THEN the planted command did not run, and nothing in `~/private` changed
+
+#### Scenario: A repository that names commands
+
+- GIVEN the configuration of a repository names a command for `core.fsmonitor` and a filter, and its attributes use the filter
+- WHEN an agent passes `git reset --hard`, and the hook makes a save
+- THEN neither command ran, and the save holds the bytes of each file
 
 Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::saves_are_not_trusted)'`
 

@@ -60,6 +60,8 @@ The strictest answer in a text wins: `refuse`, then `save`, then `run`. A row na
 | `push`                                                                                                                                                                                                                             | each                                                                                                         | `run`    |
 | `push`                                                                                                                                                                                                                             | `--force`, `-f`, a refspec with `+`, `--delete`, `-d`, a refspec with an empty source, `--mirror`, `--prune` | `refuse` |
 | `push`                                                                                                                                                                                                                             | `--force-with-lease` to the trunk or a release line                                                          | `refuse` |
+| `commit`, `am`                                                                                                                                                                                                                     | `--no-verify`, `-n`                                                                                          | `refuse` |
+| `merge`, `rebase`, `push`                                                                                                                                                                                                          | `--no-verify`                                                                                                | `refuse` |
 | each other command, an alias included                                                                                                                                                                                              | each                                                                                                         | `save`   |
 
 ### How the hook reads a text
@@ -67,7 +69,7 @@ The strictest answer in a text wins: `refuse`, then `save`, then `run`. A row na
 - It reads each command between `;`, `&`, `&&`, `|`, `||`, line ends, and parentheses.
 - It skips variable assignments, `env`, `command`, `time`, `timeout`, `nohup`, and `sudo` before `git`.
 - It follows `cd <path>` and the options `-C`, `--git-dir`, and `--work-tree` of git to find the repository. Where it cannot, it takes the folder of the input.
-- A quoted text, such as a commit message, is one argument and no command.
+- A quoted text, such as a commit message, is one argument and no command. The value of an option is no option. In a group of short options, such as `-anm`, each letter up to one that takes a value counts.
 - Where the folder is in no repository, there is nothing to save, and the command runs.
 
 ### The rebase workflow
