@@ -46,7 +46,7 @@ pub struct AgentLogin {
     pub pipe_env: Option<VariableName>,
 }
 
-/// A file that the jail or the host shows, with its text.
+/// A file that the jail shows, with its text.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClientFile {
@@ -76,8 +76,6 @@ pub struct ToolFile {
     pub session_files: Vec<ClientFile>,
     #[serde(default)]
     pub login: ToolLogin,
-    #[serde(default)]
-    pub host_files: Vec<ClientFile>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]

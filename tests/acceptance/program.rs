@@ -11,13 +11,12 @@ use crate::support::service::{demo, demo_server, token_file};
 use crate::support::terminal::Terminal;
 
 /// Each command of the program.
-const COMMANDS: [&str; 28] = [
+const COMMANDS: [&str; 25] = [
     "run",
     "gateway",
     "status",
     "setup",
     "setup tools",
-    "setup tool",
     "setup token",
     "setup skills",
     "doctor",
@@ -34,8 +33,6 @@ const COMMANDS: [&str; 28] = [
     "service explain",
     "service test",
     "service command",
-    "project",
-    "project secrets-path",
     "skill",
     "skill list",
     "skill show",
@@ -282,7 +279,7 @@ fn json_is_versioned() {
     fx.config(&demo.table);
     fx.catalog(
         "tools/hammer",
-        "description = \"A tool\"\nkind = \"tool\"\nhost_files = [{ path = \"~/.hammer.sh\", content = \"a\\n\" }]\n",
+        "description = \"A tool\"\nkind = \"tool\"\n",
     );
     let _gateway = fx.gateway(&[demo.port]);
     let explain = format!("service explain GET {}/api/a", server.url);
@@ -296,13 +293,11 @@ fn json_is_versioned() {
         "service list",
         "service test demo",
         &explain,
-        "project secrets-path",
         "setup --print",
         "setup tools",
         "setup --check",
         "setup --yes",
         "setup skills --yes",
-        "setup tool hammer --yes",
         "doctor",
         "doctor config",
     ] {
@@ -356,7 +351,6 @@ fn json_errors_are_objects() {
     assert!(message.contains("nope"), "{message}");
     fails(run("status --nope --json"), 64, "usage");
     fails(run("config get jail.nope --json"), 64, "usage");
-    fails(run("project secrets-path --json"), 64, "not-a-repository");
     fails(run("service test demo --json"), 69, "gateway-down");
     {
         // The service answers with another status than its test expects.

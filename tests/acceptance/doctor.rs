@@ -15,7 +15,7 @@ use crate::support::storage::Storage;
 use crate::support::x_server::{another_is_open, x_server};
 
 /// Each check with its category and its kind.
-const CHECKS: [(&str, &str, &str); 30] = [
+const CHECKS: [(&str, &str, &str); 29] = [
     ("system-supported", "host", "hard"),
     ("setup-complete", "host", "hard"),
     ("protocols-file", "host", "soft"),
@@ -41,11 +41,10 @@ const CHECKS: [(&str, &str, &str); 30] = [
     ("token-expiry", "tokens", "soft"),
     ("storage-encrypted", "storage", "hard"),
     ("storage-answers", "storage", "hard"),
-    ("secrets-private", "secrets", "hard"),
-    ("secrets-hidden", "secrets", "hard"),
     ("secret-names", "secrets", "soft"),
     ("login-visible", "agents", "note"),
     ("skills-current", "agents", "soft"),
+    ("safeguard-entry", "agents", "note"),
 ];
 
 /// The checks that run while the configuration holds an error.
@@ -184,7 +183,6 @@ fn doctor_changes_nothing() {
     ));
     let store = fx.mkdir("~/.local/state/agents-bunker/tokens");
     set_mode(&store, 0o755);
-    fx.write("~/.config/project-env/github.com/acme/foo.env", "A=1\n");
     let before = fx.home_state();
 
     let tokens = doctor(&fx, &["tokens"]);
@@ -257,11 +255,15 @@ fn exit_code_follows_the_result() {
     run(&["--strict"]).exits(1);
     assert_eq!(status(), "warn");
 
-    let file = fx.write("~/.config/project-env/local/foo.env", "A=1\n");
-    set_mode(&file, 0o644);
-    run(&[]).exits(78);
-    run(&["--strict"]).exits(78);
-    assert_eq!(status(), "fail");
+    // A hard check fails beside the warning, because no gateway runs.
+    let server = demo_server();
+    fx.config(&demo(&fx, &server).table);
+    let report = doctor(&fx, &[]);
+    is(&report, "secret-names", "warn", &[]);
+    is(&report, "gateway-running", "fail", &[]);
+    assert_eq!(report["status"], "fail");
+    fx.ab(&["doctor"]).go().exits(78);
+    fx.ab(&["doctor", "--strict"]).go().exits(78);
 
     // A note changes no result.
     let (_, token) = token_file(&fx, "github");
@@ -671,7 +673,7 @@ fn config_check_survives_a_broken_file() {
     }
     let skipped = whole["skipped"].as_array().expect("the list");
     let plain = fx.ab(&["doctor"]).go().exits(78).stdout;
-    for id in ["setup-complete", "jail-starts", "secrets-private"] {
+    for id in ["setup-complete", "jail-starts", "secret-names"] {
         assert!(skipped.contains(&json!(id)), "{skipped:?}");
         assert!(plain.contains(id), "{plain}");
     }
@@ -684,50 +686,6 @@ fn config_check_survives_a_broken_file() {
         .says(&["config.toml", "jail.projects=[\"~/Projects\"]"])
         .never_says(&["~/work"])
         .names_line(4);
-}
-
-/// VERIFIES doctor:secrets-folder-is-private
-#[test]
-fn secrets_folder_is_private() {
-    let fx = Fixture::new();
-    let project = fx.repository("~/Projects/foo");
-    let folder = fx.mkdir("~/.config/project-env/github.com/acme");
-    // The guard searches each output for the value.
-    let file = fx.write(
-        folder.join("foo.env"),
-        &format!("API_KEY={}\n", fx.secret("personal")),
-    );
-    for path in ["~/.config/project-env", "~/.config/project-env/github.com"] {
-        set_mode(fx.path(path), 0o700);
-    }
-    set_mode(&folder, 0o700);
-    set_mode(&file, 0o600);
-    is(&doctor(&fx, &["secrets"]), "secrets-private", "pass", &[]);
-    let jail = doctor_in_the_jail(&fx, &project, "secrets");
-    is(&jail, "secrets-hidden", "pass", &[]);
-
-    set_mode(&file, 0o644);
-    let command = format!("chmod 600 {}", file.display());
-    fx.ab(&["doctor", "secrets"])
-        .go()
-        .exits(78)
-        .says(&[&command]);
-    is(
-        &doctor(&fx, &["secrets"]),
-        "secrets-private",
-        "fail",
-        &[&command],
-    );
-    set_mode(&file, 0o600);
-
-    fx.git(fx.path("~/.config/project-env"), &["init", "--quiet"]);
-    is(
-        &doctor(&fx, &["secrets"]),
-        "secrets-private",
-        "fail",
-        &["project-env"],
-    );
-    fx.ab(&["doctor", "secrets"]).go().exits(78);
 }
 
 /// VERIFIES doctor:secret-names-in-projects-warn
@@ -743,7 +701,7 @@ fn secret_names_in_projects_warn() {
     fx.ab(&["doctor", "secrets"]).go().exits(0).says(&[
         file.to_str().unwrap(),
         "agent",
-        "project-env",
+        "jail.hidden",
     ]);
     is(
         &doctor(&fx, &["secrets"]),

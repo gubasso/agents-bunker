@@ -9,7 +9,6 @@ use toml::Table;
 
 use crate::support::Fixture;
 use crate::support::agent::{AGENTS, Agent, BIN};
-use crate::support::fixture::program;
 use crate::support::forge::{APP, Forge, INSTALLATION, shipped_file};
 use crate::support::http::{Seen, send_json};
 use crate::support::issuer::{app_key, moment_after};
@@ -727,44 +726,6 @@ fn server_tools_are_limited() {
     }
     assert_eq!(server.logins(), logins, "a command reached the server");
     command("info").exits(0).never_says(&["new/repo"]);
-}
-
-/// VERIFIES shipped-files:direnv-loads-the-personal-values
-#[test]
-fn direnv_loads_the_personal_values() {
-    let fx = Fixture::new();
-    fx.link(program(), "bin/agents-bunker");
-    let project = fx.repository("~/Projects/foo");
-    fx.git(&project, &["remote", "add", "origin", GITHUB]);
-    let outside = fx.mkdir("~/Projects/outside");
-    for folder in [&project, &outside] {
-        let text = "export FROM_ENVRC=\"envrc ${API_KEY:+saw the key}\"\n";
-        fx.write(folder.join(".envrc"), text);
-    }
-    // The user allows each file of these projects.
-    let allowed = format!("[whitelist]\nprefix = [{:?}]\n", fx.path("~/Projects"));
-    fx.write("~/.config/direnv/direnv.toml", &allowed);
-    fx.config("tools = [\"direnv\"]\n");
-    fx.ab(&["setup", "tool", "direnv", "--yes"]).go().exits(0);
-    fx.setup();
-    let path = fx.ab(&["project", "secrets-path"]).dir(&project).go();
-    let path = path.exits(0).stdout.trim_end().to_owned();
-    let show = ["sh", "-c", "echo \"$FROM_ENVRC; ${API_KEY:+set}\""];
-    let host = |folder: &Path| {
-        let start = fx.start(&[&["direnv", "exec", "."], &show[..]].concat());
-        start.dir(folder).go().exits(0).stdout
-    };
-
-    assert_eq!(host(&project), "envrc ; \n");
-    fx.write(&path, &format!("API_KEY={}\n", fx.secret("personal")));
-    assert_eq!(host(&project), "envrc saw the key; set\n");
-    assert_eq!(host(&outside), "envrc ; \n");
-    assert_eq!(fx.git(&project, &["status", "--porcelain"]), "?? .envrc");
-
-    let jail = fx
-        .jail(&project, &format!("direnv exec . sh -c '{}'", show[2]))
-        .go();
-    assert_eq!(jail.exits(0).stdout, "envrc ; \n");
 }
 
 /// A session of Claude Code reads the settings of the user, writes only its own

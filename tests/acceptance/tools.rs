@@ -6,7 +6,6 @@ use toml::Table;
 use crate::support::Fixture;
 use crate::support::forge::shipped_file;
 use crate::support::storage::{Storage, annex_remote};
-use crate::support::terminal::Terminal;
 
 /// The names of the variables that a shipped tool file sets.
 fn variables(fx: &Fixture, tool: &str) -> Vec<String> {
@@ -313,54 +312,4 @@ fn no_large_files_tool_by_default() {
     let proposals = object["proposals"].as_array().expect("the proposals");
     let tools: Vec<&Value> = proposals.iter().map(|proposal| &proposal["tool"]).collect();
     assert_eq!(tools, ["git-annex"]);
-}
-
-/// VERIFIES tools:tool-can-add-to-the-host
-#[test]
-fn tool_can_add_to_the_host() {
-    const TEXT: &str = "export HAMMER=steel\n";
-    let fx = Fixture::new();
-    fx.catalog(
-        "tools/hammer",
-        &format!(
-            "description = \"A tool\"\nkind = \"tool\"\nhost_files = [{{ path = \"~/.hammer.sh\", content = {TEXT:?} }}, {{ path = \"~/.shellrc\", content = {TEXT:?} }}]\n"
-        ),
-    );
-    fx.write("~/.shellrc", "alias a=b\n");
-    let command = ["setup", "tool", "hammer"];
-    let with = |flag: &str| fx.ab(&[&command[..], &[flag]].concat()).go();
-    let shown = [".hammer.sh", ".shellrc", "export HAMMER=steel"];
-    let before = fx.home_state();
-
-    with("--print").exits(0).says(&shown);
-    fx.ab(&command).go().exits(77).says(&["--yes"]);
-    let answer = |answer: &str| {
-        let mut terminal = Terminal::start(&fx, &command);
-        terminal.wait_for(".shellrc");
-        terminal.type_line(answer);
-        terminal.end()
-    };
-    let (code, text) = answer("n");
-    assert_eq!(code, 77, "{text}");
-    assert_eq!(fx.home_state(), before);
-
-    let (code, text) = answer("y");
-    assert_eq!(code, 0, "{text}");
-    assert_eq!(fx.read("~/.hammer.sh"), TEXT);
-    let extended = fx.read("~/.shellrc");
-    assert!(
-        extended.starts_with("alias a=b\n") && extended.contains(TEXT),
-        "{extended}"
-    );
-    let ready = fx.home_state();
-    with("--yes").exits(0);
-    assert_eq!(fx.home_state(), ready);
-
-    // A configuration manager generates the file.
-    fx.link(fx.write("~/store/shellrc", "alias a=b\n"), "~/.shellrc");
-    let before = fx.home_state();
-    with("--yes")
-        .exits(0)
-        .says(&[".shellrc", "export HAMMER=steel"]);
-    assert_eq!(fx.home_state(), before);
 }

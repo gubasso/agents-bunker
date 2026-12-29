@@ -368,6 +368,12 @@ fn missing_path_is_handled_by_its_kind() {
         format!("{RAN}\n")
     );
 
+    fx.config("[jail]\nhidden = [\"~/private/none\"]\n");
+    let outcome = fx.jail(&project, RUNS).go().exits(0);
+    assert_eq!(outcome.stdout, format!("{RAN}\n"));
+    outcome.stderr_says(&["private/none"]);
+    fx.config("[jail]\nread_only = [\"{bin}\"]\n");
+
     fx.catalog(
         "agents/demo",
         "description = \"A demo\"\ncommand = \"demo\"\nwritable = [\"~/.demo\"]\nread_only = [\"$DEMO_HOME\"]\n",
@@ -649,6 +655,14 @@ fn masked_folder_keeps_named_parts() {
         "the masked folder is not private"
     );
 
+    // Each kept folder that is missing exists on the host after the start.
+    fx.config("[jail]\nmasked = [{ path = \"~/.demo\", keep = [\"plans\", \"tasks\"] }]\n");
+    fx.jail(&project, "echo new > ~/.demo/plans/new")
+        .go()
+        .exits(0);
+    assert_eq!(fx.read("~/.demo/plans/new"), "new\n");
+    assert!(fx.path("~/.demo/tasks").is_dir(), "no folder on the host");
+
     // Two lists can also show a path inside the folder.
     for (path, text) in [("settings.json", "set\n"), ("log", "old\n")] {
         fx.write(format!("~/.demo/{path}"), text);
@@ -845,6 +859,8 @@ fn jail_ends_with_its_parent() {
 fn configuration_sets_variables() {
     let fx = Fixture::new();
     let foo = fx.repository("~/Projects/foo");
+    fx.git(&foo, &["worktree", "add", "-q", "-b", "fix", "../foo@fix"]);
+    let fix = fx.path("~/Projects/foo@fix");
     let bar = fx.repository("~/Projects/bar");
     let tool = |name: &str, value: &str| {
         let text = format!(
@@ -856,12 +872,14 @@ fn configuration_sets_variables() {
     tool("two", "second");
     let project = "[projects.\"~/Projects/foo\".env]\nTEST_SERVER = \"http://127.0.0.1:9000\"\n";
     let script = "echo \"${TEST_SERVER-unset} ${TOOL_MODE-unset} ${GENERAL-unset}\"";
-    let values = |folder| fx.jail(folder, script).go().exits(0).stdout;
+    let values = |folder: &Path| fx.jail(folder, script).go().exits(0).stdout;
 
     fx.config(&format!(
         "tools = [\"one\"]\n[jail.env]\nGENERAL = \"yes\"\n{project}"
     ));
-    assert_eq!(values(&foo), "http://127.0.0.1:9000 first yes\n");
+    for folder in [&foo, &fix] {
+        assert_eq!(values(folder), "http://127.0.0.1:9000 first yes\n");
+    }
     assert_eq!(values(&bar), "unset first yes\n");
 
     fx.config("tools = [\"one\"]\n[jail.env]\nTOOL_MODE = \"mine\"\n");

@@ -21,7 +21,6 @@ mod config;
 mod doctor;
 mod gateway;
 mod jail;
-mod personal_values;
 mod program;
 mod safeguard;
 mod saves;

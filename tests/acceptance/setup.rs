@@ -250,36 +250,26 @@ fn user_decides_where_the_setup_lands() {
     let after: Vec<String> = paths.iter().map(|path| fx.read(path)).collect();
     assert_eq!(after, placed);
 
-    // The setup of a tool and of the skills prints the same object.
+    // The setup of the skills prints the same object.
     let claude = Agent::install(&fx, "claude");
-    fx.catalog(
-        "tools/hammer",
-        "description = \"A tool\"\nkind = \"tool\"\nhost_files = [{ path = \"~/.hammer.sh\", content = \"export HAMMER=steel\\n\" }]\n",
-    );
     let folder = claude.file["skills"].as_str().expect("a folder");
     let skills = ["agents-bunker-setup", "agents-bunker-use"].map(|name| {
         let text = fx.ab(&["skill", "show", name]).go().exits(0).stdout;
         (fx.path(format!("{folder}/{name}/SKILL.md")), text)
     });
-    let tool = [(fx.path("~/.hammer.sh"), "export HAMMER=steel\n".to_owned())];
     let before = fx.home_state();
-    for (command, expected) in [
-        (&["setup", "tool", "hammer"][..], &tool[..]),
-        (&["setup", "skills"], &skills),
-    ] {
-        let args = [command, &["--print", "--json"]].concat();
-        let object = fx.ab(&args).go().exits(0).json();
-        let files = object["files"].as_array().expect("the files");
-        for (path, content) in expected {
-            let named = |file: &&Value| {
-                let text = file["path"].as_str().expect("a path");
-                fx.path(text) == *path
-            };
-            let file = files.iter().find(named);
-            let file = file.unwrap_or_else(|| panic!("no {} in {object}", path.display()));
-            assert_eq!(file["content"].as_str(), Some(content.as_str()));
-            assert!(!file["mode"].is_null(), "{file}");
-        }
+    let args = ["setup", "skills", "--print", "--json"];
+    let object = fx.ab(&args).go().exits(0).json();
+    let files = object["files"].as_array().expect("the files");
+    for (path, content) in &skills {
+        let named = |file: &&Value| {
+            let text = file["path"].as_str().expect("a path");
+            fx.path(text) == *path
+        };
+        let file = files.iter().find(named);
+        let file = file.unwrap_or_else(|| panic!("no {} in {object}", path.display()));
+        assert_eq!(file["content"].as_str(), Some(content.as_str()));
+        assert!(!file["mode"].is_null(), "{file}");
     }
     assert_eq!(fx.home_state(), before);
 }
@@ -305,7 +295,6 @@ fn setup_refuses_in_the_jail() {
         "setup",
         "setup --remove --yes",
         "setup token demo",
-        "setup tool direnv --yes",
         "setup skills --yes",
     ] {
         fx.jail(&project, &format!("echo text | \"$AB\" {line}"))
@@ -317,7 +306,6 @@ fn setup_refuses_in_the_jail() {
         "setup --check",
         "setup --print",
         "setup tools",
-        "setup tool direnv --print",
         "setup skills --print",
     ] {
         fx.jail(&project, &format!("\"$AB\" {line}")).go().exits(0);
@@ -332,10 +320,6 @@ fn setup_refuses_in_the_jail() {
 fn setup_without_a_terminal_needs_yes() {
     let fx = fresh();
     Agent::install(&fx, "claude");
-    fx.catalog(
-        "tools/hammer",
-        "description = \"A tool\"\nkind = \"tool\"\nhost_files = [{ path = \"~/.hammer.sh\", content = \"a\\n\" }]\n",
-    );
     let before = fx.home_state();
 
     // An answer from a pipe is no yes.
@@ -344,7 +328,7 @@ fn setup_without_a_terminal_needs_yes() {
         .go()
         .exits(77)
         .says(&["--yes"]);
-    let subcommands = ["setup", "setup skills", "setup tool hammer"];
+    let subcommands = ["setup", "setup skills"];
     for command in subcommands {
         let args: Vec<&str> = command.split(' ').collect();
         fx.ab(&args).stdin("y\n").go().exits(77);
@@ -470,7 +454,6 @@ fn removal_leaves_the_files_of_the_user() {
         "[jail]\nwritable = [\"~/.new\", {{ path = \"~/.log\", kind = \"file\" }}]\n{}",
         demo.table
     ));
-    fx.write("~/.config/project-env/github.com/acme/foo.env", "A=1\n");
     let kept = fx.home_state();
     fx.setup();
     fx.write("~/.new/file", "text\n");
@@ -488,9 +471,10 @@ fn removal_leaves_the_files_of_the_user() {
         fx.read("systemd/calls")
     );
     assert!(!fx.exists(UNIT) && !fx.exists(STATE));
+    // A file that is gone is no folder, so it counts here.
     let after = fx.home_state();
     for (path, state) in &kept {
-        if path.is_file() {
+        if !path.is_dir() {
             assert_eq!(after.get(path), Some(state), "{}", path.display());
         }
     }

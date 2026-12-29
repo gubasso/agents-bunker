@@ -36,8 +36,6 @@ pub struct Config {
     #[schemars(extend("x-part" = "\"<folder>\""))]
     pub projects: BTreeMap<String, Project>,
     #[serde(default)]
-    pub personal_values: PersonalValues,
-    #[serde(default)]
     pub doctor: Doctor,
 }
 
@@ -369,23 +367,6 @@ pub struct LargeFiles {
     /// The storage service for the large files of this project.
     #[schemars(extend("x-accepted" = "the name of a storage service"))]
     pub storage: Option<String>,
-}
-
-/// The table `personal_values`.
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields, default)]
-pub struct PersonalValues {
-    /// The folder that holds the secret values of each project.
-    #[schemars(extend("x-accepted" = "a folder"))]
-    pub folder: Option<PathText>,
-}
-
-impl Default for PersonalValues {
-    fn default() -> Self {
-        Self {
-            folder: Text::new("~/.config/project-env"),
-        }
-    }
 }
 
 /// The table `doctor`.

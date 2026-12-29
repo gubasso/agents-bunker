@@ -56,16 +56,13 @@ fn note(port: u16, project: &str) -> u16 {
 #[test]
 fn plain_files_on_standard_paths() {
     let fx = Fixture::new();
-    let folder = |name: &str| format!("version = 1\npersonal_values.folder = \"~/{name}\"\n");
+    let folder = |name: &str| format!("version = 1\njail.projects = [\"~/{name}\"]\n");
     let shows = |name: &str| {
-        let outcome = fx
-            .ab(&["config", "get", "personal_values.folder"])
-            .go()
-            .exits(0);
+        let outcome = fx.ab(&["config", "get", "jail.projects"]).go().exits(0);
         assert!(
             outcome
                 .stdout
-                .ends_with(&format!("\tpersonal_values.folder=\"~/{name}\"\n")),
+                .ends_with(&format!("\tjail.projects=[\"~/{name}\"]\n")),
             "{outcome:?}"
         );
         outcome.stdout
@@ -85,7 +82,7 @@ fn plain_files_on_standard_paths() {
     fx.ab(&["config", "list"])
         .go()
         .exits(0)
-        .says(&["personal_values.folder=\"~/one\""]);
+        .says(&["jail.projects=[\"~/one\"]"]);
     assert_eq!(fx.home_state(), before);
     // The fixture must be able to delete the folder.
     fs::set_permissions(fx.path("~/store"), Permissions::from_mode(0o755)).expect("a mode");
@@ -109,7 +106,7 @@ fn plain_files_on_standard_paths() {
     // With no file, each value is the one of an empty configuration.
     let fx = Fixture::new();
     let value = || {
-        let get = fx.ab(&["config", "get", "personal_values.folder"]).go();
+        let get = fx.ab(&["config", "get", "jail.projects"]).go();
         get.exits(0).stdout
     };
     let empty = value();
@@ -602,11 +599,7 @@ fn list_shows_values_and_sources() {
     has("project", &user("push"), "services.github.allow.push=true");
     has("user", &user("EDITOR"), "jail.env.EDITOR=\"vi\"");
     has("session", &user("EDITOR"), "session.env.EDITOR=\"vi\"");
-    has(
-        "default",
-        "-",
-        "personal_values.folder=\"~/.config/project-env\"",
-    );
+    has("default", "-", "jail.projects=[\"~/Projects\"]");
     has("default", "-", "services.github.key_created=<unset>");
     let hammer = fx.path("~/.config/agents-bunker/tools/hammer.toml");
     has(
@@ -884,14 +877,13 @@ fn options_lists_every_setting() {
         "jail.writable",
         "jail.write_projects",
     ];
-    const OTHERS: [&str; 27] = [
+    const OTHERS: [&str; 26] = [
         "version",
         "agents",
         "tools",
         "projects.\"<folder>\".env",
         "projects.\"<folder>\".large_files.tool",
         "projects.\"<folder>\".large_files.storage",
-        "personal_values.folder",
         "doctor.credential_paths",
         "doctor.socket_paths",
         "doctor.secret_names",
