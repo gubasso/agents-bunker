@@ -30,6 +30,7 @@ The jail shows each path that exists, by `jail:layout-has-safe-defaults`:
 | `/proc`                                                                               | the process table of the host                                                             |
 | `/dev`                                                                                | a small private set: `null`, `zero`, `full`, `random`, `urandom`, `tty`, `pts`, and `shm` |
 | `/tmp`, `/run`, `$XDG_RUNTIME_DIR`, and the home folder                               | empty, private, and writable                                                              |
+| `/run/current-system`, the programs of a NixOS host                                   | read-only                                                                                 |
 | `~/.gitconfig` and `$XDG_CONFIG_HOME/git/`, without `credentials`                     | read-only                                                                                 |
 | `$XDG_CONFIG_HOME/agents-bunker/` and the program itself                              | read-only                                                                                 |
 | `$XDG_STATE_HOME/agents-bunker/`                                                      | only `saves/`, writable                                                                   |

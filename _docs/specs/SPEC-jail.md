@@ -117,7 +117,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::two_marks_prove_the
 
 ### `jail:layout-has-safe-defaults` — The default layout is safe
 
-The default layout MUST show each path of the [interface contract](./SPEC-jail/interface-contract.md#default-layout) with the access that it states, and give the jail an empty private `/tmp`, `/run`, runtime folder, and home folder.
+The default layout MUST show each path of the [interface contract](./SPEC-jail/interface-contract.md#default-layout) with the access that it states, and give the jail an empty private `/tmp`, `/run`, runtime folder, and home folder. A path of that contract inside one of these folders is still there.
 
 #### Scenario: Two sessions and a temporary file
 
@@ -145,7 +145,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::user_extends_the_la
 
 If a configured path does not exist, then the program MUST skip a read-only path, and stop the start with exit code 70 for a writable one and name it.
 
-This also holds for the paths of the agent file that `run` picks. Where a variable is set and names no existing folder, the start stops with 70 for a read-only path too.
+This also holds for the paths of the agent file that `run` picks. Where a variable is set and names no existing folder, the start stops with 70 for a read-only path too. Where a path of `jail.hidden` does not exist, the session starts, and stderr names the path and says that nothing is hidden there.
 
 #### Scenario: A cache folder that nobody created
 
@@ -233,7 +233,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::variables_can_name_
 
 Where an entry masks a folder, the jail MUST show an empty private folder that holds only the subfolders that the entry keeps, the paths inside it that an entry of `read_only` or `writable` names, and each client file that the jail shows there.
 
-Where the masked folder does not exist and its parent is visible in the jail, the program creates it on the host with mode 0700 before the start, so that it stays hidden when the host fills it later. Both sentences hold inside a read-only folder and inside a writable one.
+Where the masked folder does not exist and its parent is visible in the jail, the program creates it on the host with mode 0700 before the start, so that it stays hidden when the host fills it later. Both sentences hold inside a read-only folder and inside a writable one. The program also creates each missing subfolder that the entry keeps, so that its files stay after the session.
 
 #### Scenario: A state folder with a login file
 
