@@ -179,7 +179,7 @@ When a session starts, the jail MUST set the variables and show the client files
 
 The client files are apart from those of the user, and the variables hold a dummy in place of each credential.
 
-A session can write each folder of `session.folders`, and its files stay for the next session. The program creates it with the mode 0700 before the start. It is never the folder with the user's own login of that tool. The user documentation says that a session can change the settings that a later session uses there.
+A session can write each folder of `session.folders`, and its files stay for the next session, except a file that `session.files` puts there. The program writes that file again at each start of a session, so an edit does not last. It replaces a link at that place, by `jail:links-stay-links`. The program creates the folder with the mode 0700 before the start. It is never the folder with the user's own login of that tool. The user documentation says that a session can change the settings that a later session uses there.
 
 #### Scenario: Only one service
 
@@ -193,17 +193,31 @@ A session can write each folder of `session.folders`, and its files stay for the
 - WHEN a session runs `gh alias set co 'pr checkout'`, and the next one runs `gh alias list`
 - THEN the output names `co`, and the files of the user are unchanged
 
+#### Scenario: A file of the program in a client folder
+
+- GIVEN GitLab is enabled, and a session put a link to a file of its project in the place of the configuration file of `glab` in `GLAB_CONFIG_DIR`
+- WHEN the next session starts
+- THEN the configuration file is no link and holds the content of the service file, and the file of the project is unchanged
+
 Verify: `cargo nextest run --test acceptance -E 'test(=services::session_gets_only_enabled_services)'`
 
 ### `services:list-names-each-rule` — Service list names each rule
 
-When the user runs `agents-bunker service list`, the program MUST print each enabled service with its port, its address, and each rule with its reason.
+When the user runs `agents-bunker service list`, the program MUST print each enabled service with its port, each address that it reaches, and each rule with its reason and, where it has one, its source.
+
+For a storage service, it prints the remote in place of an address. The text output also says that the gateway refuses each other request. Where no service is enabled, it says that.
 
 #### Scenario: Read the rules of one service
 
 - GIVEN GitHub and Jira are enabled
 - WHEN the user runs `agents-bunker service list jira --json`
 - THEN the output holds only Jira, and each of its rules has a `reason`
+
+#### Scenario: A forge with two addresses and a storage service
+
+- GIVEN GitHub and a storage service are enabled, and a rule of GitHub has a `source`
+- WHEN the user runs `agents-bunker service list`
+- THEN the output names each address of GitHub, that source, the remote of the storage service, and the refusal of each other request
 
 Verify: `cargo nextest run --test acceptance -E 'test(=services::list_names_each_rule)'`
 

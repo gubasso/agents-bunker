@@ -64,7 +64,7 @@ These limits serve `safeguard:hook-gives-one-of-three-answers`.
 
 - The hook reads the text only. It does not see a git command that another program, a script, `sh -c`, or git itself starts, and not what the configuration of git changes, such as the branch of a push.
 - A save holds the state before the whole text, and no staged version that differs from the file.
-- Work inside a submodule or a nested repository, and content that git-annex or Git LFS keeps elsewhere, is in no save of the outer repository.
+- Work inside a submodule or a nested repository is in no save of the outer repository. The same holds for the content of an unchanged file that git-annex or Git LFS keeps elsewhere. A changed large file is in the save, whole.
 
 ### The rebase workflow
 

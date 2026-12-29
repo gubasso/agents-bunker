@@ -44,13 +44,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::setup_makes_a_host
 
 When setup finds a change to make, the program MUST print each file and each service that it will create, and make the change only after a yes or with `--yes`.
 
-With `--check`, the program prints the same list and each open step, and changes nothing.
+With `--check`, the program prints the same list and each open step, changes nothing, and runs no diagnosis. The exit code is then 0, also where a change or a step waits.
 
 #### Scenario: Look before the change
 
 - GIVEN a host with no setup
 - WHEN the user runs `agents-bunker setup --check`
-- THEN the output lists each file, each service, and each open step, and no file changed
+- THEN the output lists each file, each service, and each open step, no file changed, and the exit code is 0
 
 Verify: `cargo nextest run --test acceptance -E 'test(=setup::setup_shows_its_changes_first)'`
 
@@ -156,7 +156,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::encrypted_storage_
 
 When the user runs `agents-bunker status`, the program MUST print the state and the port of each enabled service, and exit with 0 also when one of them does not listen.
 
-The text output also names the side where the command runs. Where no service is enabled, it says that.
+The text output also names the side where the command runs. Where no service is enabled, it says that. The user documentation says that `agents-bunker status` in a session shows whether the agent runs in the jail, also where a session manager started it.
 
 #### Scenario: One port is taken
 
@@ -170,11 +170,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::status_names_each_
 
 When the user runs `agents-bunker setup --remove`, the program MUST stop its services and remove the files that it created, and leave the configuration, the catalog files of the user, the saves of the git safeguard, and each writable folder and file of the configuration and of the catalog files.
 
+The folders of `session.folders` stay too, and the output names them. Each installed skill goes, except one that the user changed. The program follows no link for this, by `jail:links-stay-links`.
+
 #### Scenario: Leave the program
 
-- GIVEN a host with a full setup
+- GIVEN a host with a full setup, a client folder with a file of a session, and two installed skills, one of which the user changed
 - WHEN the user runs `agents-bunker setup --remove --yes`
-- THEN no service of the program runs, its stored tokens are gone, and `config.toml` is unchanged
+- THEN no service of the program runs, its stored tokens and the unchanged skill are gone, the changed skill and `config.toml` are unchanged, and the client folder still holds the file and is in the output
 
 Verify: `cargo nextest run --test acceptance -E 'test(=setup::removal_leaves_the_files_of_the_user)'`
 
@@ -182,7 +184,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::removal_leaves_the
 
 Where the setup is complete, the gateway MUST start at the login of the user and start again after a crash.
 
-At each login, the program also creates the missing writable paths of the jail in the runtime folder of the user, because this folder is empty after a boot.
+At each login, the program also creates the missing writable paths of the jail in the runtime folder of the user, because this folder is empty after a boot. A folder that it creates there has the mode 0700.
 
 #### Scenario: A crash
 
@@ -194,7 +196,7 @@ At each login, the program also creates the missing writable paths of the jail i
 
 - GIVEN `jail.writable` names a folder in the runtime folder, and the host starts again
 - WHEN the user logs in and runs `agents-bunker run -- true`
-- THEN the exit code is 0, and the folder exists
+- THEN the exit code is 0, and the folder exists with the mode 0700
 
 Verify: `cargo nextest run --test acceptance -E 'test(=setup::gateway_starts_with_the_session)'`
 

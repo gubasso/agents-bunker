@@ -63,7 +63,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::run_returns_the_sta
 
 ### `jail:failed-start-runs-nothing` — A failed start runs nothing
 
-If the jail cannot start, then `agents-bunker run` MUST exit with 70, name the cause, and leave the command unstarted. Where a program that the jail needs is missing or too old, stderr names that program and the oldest version that works. Where a `bwrap` with the setuid bit does not start, stderr names that bit as a possible cause. The start also stops where `HOME` is unset or names no folder, or where a folder of `jail.projects` does not exist, and stderr names it.
+If the jail cannot start, then `agents-bunker run` MUST exit with 70, name the cause, and leave the command unstarted. Where a program that the jail needs is missing or too old, stderr names that program and the oldest version that works. Where a `bwrap` with the setuid bit does not start, stderr names that bit as a possible cause. The start also stops where `HOME` is unset or names no folder, or where a folder of `jail.projects` does not exist, and stderr names it. A relative path in `HOME` counts as no folder, also where a list names `HOME`.
 
 #### Scenario: User namespaces are off
 
@@ -157,13 +157,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::missing_path_is_han
 
 ### `jail:links-stay-links` — A symbolic link stays a link
 
-Where a listed path is a symbolic link, the jail MUST show the same link with the same target. Where `/etc/resolv.conf` is a link into `/run`, the jail also shows its target read-only, so that names resolve.
+Where a listed read-only path is a symbolic link, the jail MUST show the same link with the same target. Where a writable path, or a folder that a variable names, is a link in a place that the session cannot write, a command reaches the place behind the link at that path, with the access of the list. In each other place, `jail:read-only-inside-writable` holds. Where `/etc/resolv.conf` is a link into `/run`, the jail also shows its target read-only, so that names resolve. Outside the jail, the program follows no link in a place that a session can write, where it writes, creates, or removes something, and where it reads what decides the project of a session, its variables, or what the jail shows. The session that starts or runs there counts, and the limits of `jail:read-only-inside-writable` and of `write-set:session-writes-its-repository` stay. This holds at the moment of the action, because a session can run at the same time. A link in a place that no session can write, such as a projects folder that leads to another disk, works as before. The program replaces a link only in the place of a file that it writes again at each start of a session. In each other case, also for a link on the way, the action for that place does not happen, and a message that the program prints anyway names the place in one line. The start stops only where another rule says so.
 
 #### Scenario: A generated file in the home folder
 
-- GIVEN `~/.gitconfig` is a link into a store that the jail shows
-- WHEN a command runs `readlink ~/.gitconfig`
-- THEN it prints the target of the host
+- GIVEN `~/.gitconfig` is a link into a store that the jail shows, and `jail.writable` holds `~/.cache/foo`, which is a link to a folder that no list names
+- WHEN a command runs `readlink ~/.gitconfig`, and then writes a file into `~/.cache/foo`
+- THEN the first prints the target of the host, and the file is in the folder behind the second link
 
 Verify: `cargo nextest run --test acceptance -E 'test(=jail::links_stay_links)'`
 
@@ -301,7 +301,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::jail_ends_with_its_
 
 ### `jail:configuration-sets-variables` — The configuration sets variables in the jail
 
-Where the configuration, a tool file, or a service file in use sets a variable, the jail MUST give it to the command. Where two of them set the same variable, the configuration of the user wins. If two catalog files set it to different values, the program rejects the configuration and names both. A variable of `projects."<folder>".env` reaches each session of that project, its linked worktrees included, and no session of another project. The project of a session is the `context.project` of `agents-bunker config list --json`, so a linked worktree of a repository with a separate git folder is a project of its own.
+Where the configuration, a tool file, or a service file in use sets a variable, the jail MUST give it to the command. Where two of them set the same variable, the configuration of the user wins. If two catalog files set it to different values, the program rejects the configuration and names both. A variable of `projects."<folder>".env` reaches each session of that project, its linked worktrees included, and no session of another project. The project of a session is the `context.project` of `agents-bunker config list --json`, so a linked worktree of a repository with a separate git folder is a project of its own. A place that only one side names never counts, by `config:context-comes-from-the-folder`.
 
 #### Scenario: A project value
 

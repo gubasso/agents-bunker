@@ -209,6 +209,38 @@ Where a command reads the configuration for a context, the program MUST use the 
 
 A value of `--project` that starts with `/`, `~`, or `.` is a folder. Each other value is the name of a repository, and the project tables of that name apply in every service. For a folder, those tables apply only in the service that has the address of its `origin`. A folder that does not exist, and `--project` together with `--general`, are usage errors.
 
+The project of a folder in a repository is its main checkout. Another place counts only where both sides name each other, by the test of `write-set:session-writes-its-repository`. Otherwise the project is the checkout itself. This holds for each command that reads a context, and for the start of a session. The user documentation says that a checkout with a separate git folder is its own project.
+
+#### Scenario: A changed git file that names a neighbor
+
+- GIVEN an agent changed the `.git` file of `foo@fix` so that it names the git folder of `~/Projects/bar`, or a worktree entry in it, and `projects."~/Projects/bar".env` sets `TEST_SERVER`
+- WHEN the next session starts in `foo@fix`, and the user runs `agents-bunker config list --json --project ~/Projects/foo@fix`
+- THEN the session has no `TEST_SERVER`, and `context.project` is the path of `foo@fix`
+
+#### Scenario: A linked worktree
+
+- GIVEN `~/Projects/foo` has the linked worktree `foo@fix`, and `projects."~/Projects/foo".env` sets `TEST_SERVER`
+- WHEN a session starts in `foo@fix`, and the user runs `agents-bunker config list --json` there
+- THEN the session has `TEST_SERVER`, and `context.project` is the path of `foo`
+
+#### Scenario: A linked worktree of a bare repository
+
+- GIVEN `~/Projects/h/.bare` is a bare repository with the worktree `~/Projects/h/main`
+- WHEN the user runs `agents-bunker config list --json` in `h/main`
+- THEN `context.project` is the path of `h/.bare`
+
+#### Scenario: A submodule
+
+- GIVEN `~/Projects/foo` has the submodule `lib`
+- WHEN the user runs `agents-bunker config list --json` in `foo/lib`
+- THEN `context.project` is the path of `foo/lib`
+
+#### Scenario: A separate git folder
+
+- GIVEN the `.git` file of `~/Projects/foo` names `~/Projects/foo-data`, which names no checkout, and `foo` has the linked worktree `foo@fix`
+- WHEN the user runs `agents-bunker config list --json` in each of the two
+- THEN each `context.project` is the path of the checkout itself
+
 #### Scenario: The same key in two contexts
 
 - GIVEN the current folder is a clone of `acme/foo`, which allows a push

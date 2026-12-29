@@ -217,7 +217,7 @@ When the user runs `agents-bunker doctor tokens`, the program MUST print the sou
 
 It warns when `key_created` is more than 365 days ago.
 
-The check `secret-files-private` fails where the mode of a file that a service names as the `file` of a secret source or as its `key` lets the group or another user read it. The output names the file and the command that corrects it, `chmod go= <file>`. Where the file is a link, the mode of its target counts. A session starts all the same. The check `token-present` fails where such a file is missing or cannot be read.
+The check `secret-files-private` fails where the mode of a file that a service names as the `file` of a secret source or as its `key`, or of the configuration of rclone that a storage service uses, lets the group or another user read it. The output names the file and the command that corrects it, `chmod go= <file>`. Where the file is a link, the mode of its target counts. A session starts all the same. The check `token-present` fails where the `file` of a secret source or a `key` is missing or cannot be read.
 
 #### Scenario: A key that is a year old
 
@@ -227,9 +227,9 @@ The check `secret-files-private` fails where the mode of a file that a service n
 
 #### Scenario: A secret file that others can read
 
-- GIVEN `services.jira.token` names a file that is a link, and its target has the mode 0640
-- WHEN the user runs `agents-bunker doctor tokens`, then `agents-bunker run -- true`, and then the first command again after `chmod go=` on the file
-- THEN the first exit code is 78, and the output names the file and `chmod go=`, the second one is 0, and `secret-files-private` passes at the end
+- GIVEN `services.jira.token` names a file that is a link, and its target has the mode 0640. The configuration of rclone of a storage service has the mode 0644
+- WHEN the user runs `agents-bunker doctor tokens`, then `agents-bunker run -- true`, and then the first command again after `chmod go=` on both files
+- THEN the first exit code is 78, and the output names both files and `chmod go=`, the second one is 0, and `secret-files-private` passes at the end
 
 Verify: `cargo nextest run --test acceptance -E 'test(=tokens::token_state_is_visible)'`
 

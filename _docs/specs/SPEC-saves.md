@@ -68,7 +68,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=saves::program_deletes_no
 
 The program MUST list the saves of the current repository, show the content of one, and restore a file, a stash entry, a branch, or a tag from it.
 
-Before a restore writes into a worktree, it makes a save. It writes only inside the current worktree and through no link, and it deletes no file. It replaces no branch and no tag that names another commit. It fails where `core.worktree` makes git name another folder than the nearest one, at or above the current one, that holds a `.git`. Otherwise a session can send a restore on the host into the home folder.
+Before a restore writes into a worktree, it makes a save. It writes only inside the current worktree and through no link, and it deletes no file. It runs no filter, and it leaves a file that already has the state of the save. The user documentation says that an unchanged large file can come back as its pointer, which is the short text that git holds for it. It names `git lfs checkout` for Git LFS and `git annex fix` for git-annex, which bring the content back. It replaces no branch and no tag that names another commit. It fails where `core.worktree` makes git name another folder than the nearest one, at or above the current one, that holds a `.git`. Otherwise a session can send a restore on the host into the home folder.
 
 With `--of <path>`, each of the three commands reads the saves of a repository that was at that path, so the saves of a moved repository stay in reach. `list --all` names each path that has saves.
 

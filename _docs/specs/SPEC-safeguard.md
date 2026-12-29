@@ -47,7 +47,9 @@ Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::hook_gives_one
 
 When the answer is to save, the hook MUST finish a save of each worktree that the command names before it exits with 0.
 
-A save holds what git would track: each tracked file as it is, and each new file that git does not ignore. It also holds each stash entry, each branch, and each tag as they are. Two hooks at the same time each end with a complete save. An ignored file, such as `.env`, is in no save and stops no command. The user documentation says that the user keeps a copy of ignored files in another way.
+A save holds what git would track: each tracked file as it is, and each new file that git does not ignore. It also holds each stash entry, each branch, and each tag as they are. A changed or a new file is stored whole, and an unchanged one as git holds it. A symbolic link is stored as a link, as git tracks it. No filter runs, also not one that the user defined. Two hooks at the same time each end with a complete save. An ignored file, such as `.env`, is in no save and stops no command. The user documentation says that the user keeps a copy of ignored files in another way.
+
+A file counts as unchanged where its size and its times equal those that git recorded for it. In each case of doubt, for example where a file is as new as that record, the save stores it whole, so no work is lost. The user documentation says that a changed large file takes its full size in each save. It also says that a copied project with many large files can pass the 90 seconds of `safeguard:failed-save-refuses-the-command` one time, and that `agents-bunker run -- git status` in that project writes the records again.
 
 #### Scenario: Each way to lose work
 

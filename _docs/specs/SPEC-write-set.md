@@ -193,6 +193,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::bad_pattern_st
 
 The jail MUST show `.git/hooks` and `.git/config` of each main checkout in the write set read-only, and create `.git/hooks` when it is missing.
 
+Outside the jail, the program starts no git command that can run a command, a filter, or a helper that the settings or the attributes of a repository name, where a session can write them. It reads these files itself, or runs that git inside the jail. This covers the saves, the restore, and the project of a context. Where neither way is possible, the program does not do the action and says so. A setting of the user in a place that no session can write stays as it is. The reviewer confirms this by reading the code.
+
 Where a part of such a path is a symbolic link, the jail does not protect it, because a command can replace the link. The session starts, and stderr names the path. The jail follows no link there, creates nothing, and shows no new file for the path.
 
 The user documentation says that this protection stops a direct change only, and that git on the host is not safe in a project that a session can write. A plain `git status` there can start a command of the session, or bring a private file into the project. So it advises to run git inside the jail in such a project. It lists five limits. A command can replace a symbolic link in the path. A command can rename `.git` or a folder above it, and create a new one. A linked worktree has no such protection, because git could then not remove it. When a program of the host replaces `.git/config`, the new file is writable until the session ends. A command can create `.git/commondir`, which sends git to the hooks and the configuration of another folder.

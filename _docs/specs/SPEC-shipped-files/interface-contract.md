@@ -104,6 +104,10 @@ These files serve `shipped-files:starting-set-of-tools`.
 | `dvc`       | `large-files` | `.dvc/`                                 |
 | `rclone`    | `large-files` | none                                    |
 
+The file `git-annex` sets two git settings of the session. `annex.security.allowed-ip-addresses` is `127.0.0.1`, because git-annex refuses a local server without it. `annex.cachecreds` is `false`, so git-annex stores no login in the clone. The user documentation says that git-annex in the shell of the user refuses the local address until the user sets the first one there.
+
+With the file `direnv`, the sessions have a cache of their own for the layouts of direnv. It stays for the next session, and it is apart from the cache of the host. The file does this with its own fields, and the direnv of the user stays as it is.
+
 ## The credential list
 
 The file `checks/credentials` serves `doctor:jail-shows-no-secret`. It lists the keys of SSH and GPG, the password stores, the key and the decrypted files of common secret managers, such as sops, the logins of the cloud tools, of the container registries, of the package registries, such as cargo, and of rclone, the login files `~/.git-credentials`, `$XDG_CONFIG_HOME/git/credentials`, and `~/.netrc`, the token folder of agents-bunker, the state of Syncthing in `$XDG_STATE_HOME/syncthing`, the logins of each shipped agent and tool, the client logins of each shipped service, and the sockets of the desktop, the key agents, the password stores, the container engines, the systemd user manager, the session bus, and each program that starts commands for a client, such as a terminal or a browser tool. Each entry is a default path, and the program searches for no other path.
@@ -113,6 +117,8 @@ The file `checks/credentials` serves `doctor:jail-shows-no-secret`. It lists the
 The names `claude`, `codex`, `pi`, and `opencode` serve `shipped-files:four-agents-are-shipped`.
 
 The file `opencode` names both `opencode.db` and `auth.json` under `login.files`, with the reason. OpenCode copies the logins of the second file into the first, so hiding only one of them protects nothing.
+
+The file `codex` shows the skill folder of the user, `~/.agents/skills`, read-only.
 
 The file `claude` masks the state folder of Claude Code. A session reads `settings.json`, `CLAUDE.md`, `skills`, `agents`, `commands`, `rules`, `plugins`, and `output-styles`, and cannot change them. It keeps `projects`, `plans`, `tasks`, and `history.jsonl`, so conversations, memory, plans, and tasks stay for the next session. It has its own `.claude.json`, and it does not see `file-history`. The user documentation states what follows:
 

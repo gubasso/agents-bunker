@@ -63,7 +63,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=storage::storage_secrets_
 
 If the remote of a storage service is not encrypted and `encrypted` is not `false`, then the program MUST reject the configuration and name the key.
 
-A remote counts as encrypted only where it encrypts the content, the file names, and the folder names, and has a salt. The [interface contract](./SPEC-storage/interface-contract.md#an-encrypted-remote) names the settings of rclone. The message names each part that is missing. It says that a change of these settings makes the files that are already in the remote unreadable. With `encrypted = false`, the program accepts any other remote. Where the program cannot read the configuration of rclone, the check `storage-encrypted` fails and names the file.
+A remote counts as encrypted only where it encrypts the content, the file names, and the folder names, and has a salt. The [interface contract](./SPEC-storage/interface-contract.md#an-encrypted-remote) names the settings of rclone. The message names each part that is missing. It says that a change of these settings makes the files that are already in the remote unreadable. The user documentation says that a later change of `filename_encoding`, of the password, or of the salt makes the files that are already there unreadable through that remote, and that `agents-bunker doctor` does not name it. With `encrypted = false`, the program accepts any other remote. Where the program cannot read the configuration of rclone, the check `storage-encrypted` fails and names the file.
 
 #### Scenario: A plain remote
 

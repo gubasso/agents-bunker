@@ -8,7 +8,8 @@ The shared interface of every command. Each entry serves the rule of `SPEC-progr
 | -------------------------------------------------------------------------------------------- | ---------------- | ----- | ------------------------------ | ------------------------------- |
 | `agents-bunker`                                                                              | none             | none  | prints the usage, exit code 64 | `program:help-on-every-command` |
 | `agents-bunker`                                                                              | `--version`      | none  | off                            | `program:help-on-every-command` |
-| each command                                                                                 | `--help`         | none  | off                            | `program:help-on-every-command` |
+| `agents-bunker help`                                                                         | none             | none  | none                           | `program:help-on-every-command` |
+| each command                                                                                 | `--help`, `-h`   | none  | off                            | `program:help-on-every-command` |
 | each command that reads, `setup --print`, `setup skills --print`, and `setup tools` included | `--json`         | none  | off                            | `program:json-is-versioned`     |
 
 ## Exit codes
