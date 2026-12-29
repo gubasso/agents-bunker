@@ -8,6 +8,7 @@ pub mod forge;
 pub mod http;
 pub mod issuer;
 pub mod process;
+pub mod saves;
 pub mod secure;
 pub mod service;
 pub mod ssh;
