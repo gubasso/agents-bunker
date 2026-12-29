@@ -6,27 +6,19 @@
 - [Requirements](#requirements)
   - [`safeguard:hook-gives-one-of-three-answers` — The hook gives one of three answers](#safeguardhook-gives-one-of-three-answers--the-hook-gives-one-of-three-answers)
   - [`safeguard:work-is-saved-before-the-command` — The work is saved before the command runs](#safeguardwork-is-saved-before-the-command--the-work-is-saved-before-the-command-runs)
-  - [`safeguard:lists-name-only-what-a-save-leaves-out` — A save holds everything that no list names](#safeguardlists-name-only-what-a-save-leaves-out--a-save-holds-everything-that-no-list-names)
-  - [`safeguard:hidden-file-is-in-no-save` — A file that the jail hides is in no save](#safeguardhidden-file-is-in-no-save--a-file-that-the-jail-hides-is-in-no-save)
   - [`safeguard:unsaved-secret-stops-the-command` — A command that deletes an unsaved secret is refused](#safeguardunsaved-secret-stops-the-command--a-command-that-deletes-an-unsaved-secret-is-refused)
   - [`safeguard:failed-save-refuses-the-command` — A failed save refuses the command](#safeguardfailed-save-refuses-the-command--a-failed-save-refuses-the-command)
   - [`safeguard:broken-hook-lets-git-go-on` — A broken hook stops no command](#safeguardbroken-hook-lets-git-go-on--a-broken-hook-stops-no-command)
   - [`safeguard:lost-for-good-is-refused` — A command that no save covers is refused](#safeguardlost-for-good-is-refused--a-command-that-no-save-covers-is-refused)
   - [`safeguard:rebase-workflow-passes` — The whole rebase workflow passes](#safeguardrebase-workflow-passes--the-whole-rebase-workflow-passes)
   - [`safeguard:force-push-has-one-safe-form` — A force push has one safe form](#safeguardforce-push-has-one-safe-form--a-force-push-has-one-safe-form)
-  - [`safeguard:saves-live-outside-the-repository` — The saves live outside the repository](#safeguardsaves-live-outside-the-repository--the-saves-live-outside-the-repository)
-  - [`safeguard:same-state-is-saved-once` — The same state is saved once](#safeguardsame-state-is-saved-once--the-same-state-is-saved-once)
-  - [`safeguard:program-deletes-no-save` — The program deletes no save](#safeguardprogram-deletes-no-save--the-program-deletes-no-save)
-  - [`safeguard:saves-can-be-found-and-restored` — A save can be found and restored](#safeguardsaves-can-be-found-and-restored--a-save-can-be-found-and-restored)
-  - [`safeguard:saves-are-open-and-tokens-are-closed` — A session reaches the saves and no token](#safeguardsaves-are-open-and-tokens-are-closed--a-session-reaches-the-saves-and-no-token)
-  - [`safeguard:saves-are-not-trusted` — The program trusts neither the saves nor the repository](#safeguardsaves-are-not-trusted--the-program-trusts-neither-the-saves-nor-the-repository)
   - [`safeguard:agent-file-holds-the-hook-entry` — The agent file holds the entry of the hook](#safeguardagent-file-holds-the-hook-entry--the-agent-file-holds-the-entry-of-the-hook)
 
 <!--TOC-->
 
 ## Purpose
 
-An optional helper that saves the work of a repository before an agent runs a git command that can lose it, and gives the work back. It works with and without the jail. It helps against a mistake and is no security boundary. The commands, the list of git commands, and the facts about each agent are in [the interface contract](./SPEC-safeguard/interface-contract.md).
+An optional helper that saves the work of a repository before an agent runs a git command that can lose it, and gives the work back. It works with and without the jail. It helps against a mistake and is no security boundary. What a save holds, where it lives, and how it comes back belong to `SPEC-saves.md`. The commands, the list of git commands, and the facts about each agent are in [the interface contract](./SPEC-safeguard/interface-contract.md).
 
 ## Requirements
 
@@ -34,11 +26,7 @@ An optional helper that saves the work of a repository before an agent runs a gi
 
 When an agent passes the text of a shell command to `agents-bunker safeguard hook`, the program MUST let it run, save the work and let it run, or refuse it, by the [list of the contract](./SPEC-safeguard/interface-contract.md#git-commands).
 
-The hook reads each git command in the text. The strictest answer wins, and a refusal saves nothing. The hook never runs the command itself. It needs no configuration, no jail, and no gateway.
-
-Where the text names `git` and the hook cannot tell the git command, or the list does not name it, the hook saves the work and lets the command run. Examples are an alias, a variable, and `sh -c`. A failed save then stops nothing. A text without the word `git` runs with no save.
-
-`agents-bunker safeguard commands` prints the list, which is the only one in the program.
+The hook reads each git command in the text. The strictest answer wins, and a refusal saves nothing. The hook never runs the command itself. It needs no configuration, no jail, and no gateway. Where the text names `git` and the hook cannot tell the git command, or the list does not name it, the hook saves the work and lets the command run. Examples are an alias, a variable, and `sh -c`. A failed save then stops nothing. A text without the word `git` runs with no save. `agents-bunker safeguard commands` prints the list, which is the only one in the program.
 
 #### Scenario: Three commands
 
@@ -58,9 +46,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::hook_gives_one
 
 When the answer is to save, the hook MUST finish a save of each worktree and repository that the command names before it exits with 0.
 
-A save holds the tracked files as they are, the staged version of each file that differs, the new files, each stash entry, and the tip of each branch and of `HEAD`. A new file is one that git does not follow yet. Where the index holds a conflict, the save holds the files and no staged version, and does not fail for it.
-
-Work inside a submodule is not in the save of the outer repository, so the hook refuses the commands that throw it away. A command inside the submodule saves the submodule. The user documentation states this limit.
+A save holds the tracked files as they are, the staged version of each file that differs, the new files, each stash entry, each tag, and the tip of each branch and of `HEAD`. A new file is one that git does not follow yet. Where the index holds a conflict, the save holds the files and no staged version, and does not fail for it. Work inside a submodule is not in the save of the outer repository, so the hook refuses the commands that throw it away. A command inside the submodule saves the submodule. The user documentation states this limit.
 
 #### Scenario: Each way to lose work
 
@@ -75,42 +61,6 @@ Work inside a submodule is not in the save of the outer repository, so the hook 
 - THEN the save holds both files of `foo@fix`
 
 Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::work_is_saved_before_the_command)'`
-
-### `safeguard:lists-name-only-what-a-save-leaves-out` — A save holds everything that no list names
-
-The save MUST hold each tracked file and each new file, except the new files that one of three lists names.
-
-Each list has the syntax of `.gitignore`. The first is the shipped file `checks/unsaved-files`. The second is the ignore files of the project, and the third is `save-ignore` of the user in the configuration folder. The first two exclude on their own. A `!` line of the project brings back only what the project excludes. A line of the user wins over both. So a repository can never bring a secret into a save, and the user can.
-
-A secret in a new file with an ordinary name is in the save. The user documentation states this limit.
-
-#### Scenario: An environment file
-
-- GIVEN a project with the new files `notes.txt`, `.env`, and `.env.example`, and no ignore file
-- WHEN the hook makes a save
-- THEN the save holds `notes.txt` and `.env.example`, and not `.env`
-
-#### Scenario: A project that asks for its secret
-
-- GIVEN the `.gitignore` of a project holds `!.env.local`, and the project has a new file `.env.local`
-- WHEN the hook makes a save, then the user writes `!.env.local` into `save-ignore`, and the hook makes another one
-- THEN only the second save holds `.env.local`
-
-Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::lists_name_only_what_a_save_leaves_out)'`
-
-### `safeguard:hidden-file-is-in-no-save` — A file that the jail hides is in no save
-
-The program MUST keep each file that the configuration or a catalog file hides in the jail out of each save, tracked or not, and no list brings one back.
-
-Each session can read each save, so this also holds for a save on the host. A commit in a save can hold an earlier version of such a file, because the session can read the commits of the repository anyway.
-
-#### Scenario: A hidden tracked file
-
-- GIVEN `jail.hidden` names `~/Projects/foo/keys.json`, which git tracks, and the file has a change
-- WHEN an agent on the host passes `git status` and `git reset --hard`, and the same two again after the user committed the file
-- THEN the exit codes are 0, 2, 0, and 0, stderr names `keys.json`, and no save lists the file
-
-Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::hidden_file_is_in_no_save)'`
 
 ### `safeguard:unsaved-secret-stops-the-command` — A command that deletes an unsaved secret is refused
 
@@ -207,104 +157,6 @@ The hook cannot know that another person uses a branch. The text for the agents 
 - THEN the exit codes are 0, 2, 2, and 2
 
 Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::force_push_has_one_safe_form)'`
-
-### `safeguard:saves-live-outside-the-repository` — The saves live outside the repository
-
-The program MUST keep the saves of a repository in a folder of its own below `$XDG_STATE_HOME/agents-bunker/saves/`, with its own copy of each object, and write nothing into the repository.
-
-The real path of the git folder names the folder of the saves, so linked worktrees share it, and two projects with one name do not. A value that an agent can write, such as the address of a remote, names nothing.
-
-#### Scenario: The repository is gone
-
-- GIVEN a save of a repository, whose commit was amended after it
-- WHEN `git gc --prune=now` runs in the repository, and then its git folder is deleted
-- THEN `agents-bunker safeguard restore` gives each file of the save back into a new repository at the same path
-
-#### Scenario: Two projects with one name
-
-- GIVEN `~/Projects/a/foo` and `~/Projects/b/foo` have the same remote
-- WHEN the hook makes a save in each
-- THEN `agents-bunker safeguard list` in one shows only its own save
-
-Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::saves_live_outside_the_repository)'`
-
-### `safeguard:same-state-is-saved-once` — The same state is saved once
-
-Where the last save of a repository holds the same state, the program MUST make no new save. A content that two saves share is stored once.
-
-#### Scenario: Two commands with no change between them
-
-- GIVEN a save before `git rebase origin/main` that changed nothing
-- WHEN the hook saves again before `git rebase --abort`
-- THEN `agents-bunker safeguard list` shows one save
-
-Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::same_state_is_saved_once)'`
-
-### `safeguard:program-deletes-no-save` — The program deletes no save
-
-The program MUST delete no save, and set no limit of age or size. No later command of git or of the program removes the content of a save. `setup --remove` leaves the saves too. The user documentation says where they are, that they only grow, and how to delete those of one repository or all of them by hand.
-
-#### Scenario: An old save
-
-- GIVEN a save of last year, and 100 later ones
-- WHEN the hook makes one more
-- THEN the old save still gives each of its files back
-
-Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::program_deletes_no_save)'`
-
-### `safeguard:saves-can-be-found-and-restored` — A save can be found and restored
-
-The program MUST list the saves of the current repository, show the content of one, and restore a file, a staged version, a stash entry, or a branch from it.
-
-Before a restore writes into a worktree, it makes a save. It writes only inside the current worktree and never into a git folder, and it replaces no branch that has another tip. With `--of <path>`, each of the three commands reads the saves of a repository that was at that path. So the saves of a moved repository stay in reach. `list --all` names each path that has saves.
-
-#### Scenario: A lost file
-
-- GIVEN a save before `git reset --hard`, and a later change of the same file
-- WHEN an agent runs `agents-bunker safeguard restore <id> src/a.rs`
-- THEN the file has the content of the save, and a new save holds the later change
-
-#### Scenario: A moved repository
-
-- GIVEN `~/Projects/foo` has a save, and the user moved it to `~/Projects/bar`
-- WHEN the user runs `agents-bunker safeguard list --of ~/Projects/foo` in `bar`
-- THEN the output holds the save
-
-Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::saves_can_be_found_and_restored)'`
-
-### `safeguard:saves-are-open-and-tokens-are-closed` — A session reaches the saves and no token
-
-The jail MUST show `saves/` writable in each session, and nothing else of `$XDG_STATE_HOME/agents-bunker/`.
-
-The program creates the folder with mode 0700 before the start. So a session can save in each repository that it can write, also in a new one. A session can read and delete the saves of other projects. The user documentation states this risk.
-
-#### Scenario: A folder that does not exist yet
-
-- GIVEN a service has a stored token, and `saves/` does not exist
-- WHEN a session starts, makes a save, creates the link `saves/x` to `../tokens`, and reads the folder above and the link
-- THEN the save is on the host, and both reads show no token
-
-Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::saves_are_open_and_tokens_are_closed)'`
-
-### `safeguard:saves-are-not-trusted` — The program trusts neither the saves nor the repository
-
-While the program makes, reads, or restores a save, it MUST start no command that a file in the saves or in the repository names, and follow no link in the saves.
-
-Examples are `core.fsmonitor`, a filter, and a hook. A save holds the bytes of each file as they are. A session in the jail can write into the saves, and without this rule a changed git configuration there would run a command on the host. The git command of the agent can still start a command that the repository names. The user documentation states this limit.
-
-#### Scenario: A planted configuration
-
-- GIVEN a session wrote a command for `core.fsmonitor` and a hook into the folder of a save, and replaced the folder of another repository with a link to `~/private`
-- WHEN the hook runs on the host in both repositories, and the user lists and restores
-- THEN the planted command did not run, and nothing in `~/private` changed
-
-#### Scenario: A repository that names commands
-
-- GIVEN the configuration of a repository names a command for `core.fsmonitor` and a filter, and its attributes use the filter
-- WHEN an agent passes `git reset --hard`, and the hook makes a save
-- THEN neither command ran, and the save holds the bytes of each file
-
-Verify: `cargo nextest run --test acceptance -E 'test(=safeguard::saves_are_not_trusted)'`
 
 ### `safeguard:agent-file-holds-the-hook-entry` — The agent file holds the entry of the hook
 

@@ -77,7 +77,7 @@ The file `checks/credentials` serves `doctor:jail-shows-no-secret`. It lists the
 
 ## The list of unsaved files
 
-The file `checks/unsaved-files` serves `safeguard:lists-name-only-what-a-save-leaves-out`.
+The file `checks/unsaved-files` serves `saves:lists-name-only-what-a-save-leaves-out`.
 
 - `secrets`: `.env`, `.env.*`, `!.env.example`, `!.env.sample`, `!.env.template`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.pkcs12`, `*.jks`, `*.keystore`, `*.ppk`, `*_rsa`, `*_dsa`, `*_ecdsa`, `*_ed25519`, `.netrc`, `_netrc`, `.git-credentials`, `.npmrc`, `.pypirc`, `.pgpass`, `.htpasswd`, `.aws/credentials`, `.docker/config.json`, `*.kdb`, `*.kdbx`, `*.psafe3`, `*.ovpn`, `*.tfvars`, `*.tfvars.json`, `*.tfstate`, `*.tfstate.*`
 - `generated`: `node_modules/`, `.venv/`, `__pycache__/`, `.tox/`, `.nox/`, `.terraform/`, `.gradle/`, `.direnv/`

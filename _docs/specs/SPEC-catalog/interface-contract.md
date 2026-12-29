@@ -38,7 +38,7 @@ The public interface of `SPEC-catalog.md`.
 ### `checks/unsaved-files.toml`
 
 - Encoding and syntax: UTF-8 TOML, with the fields above
-- Rule: `safeguard:lists-name-only-what-a-save-leaves-out`
+- Rule: `saves:lists-name-only-what-a-save-leaves-out`
 
 | Field       | Type            | Required | Meaning                                                                |
 | ----------- | --------------- | -------- | ---------------------------------------------------------------------- |

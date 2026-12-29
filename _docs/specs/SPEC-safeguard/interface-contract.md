@@ -1,21 +1,21 @@
 # Safeguard interface contract
 
-The public interface of `SPEC-safeguard.md`.
+The public interface of `SPEC-safeguard.md` and `SPEC-saves.md`.
 
 ## Commands and flags
 
-| Command                                           | Flag or argument | Value                                   | Default                           | Rule                                        |
-| ------------------------------------------------- | ---------------- | --------------------------------------- | --------------------------------- | ------------------------------------------- |
-| `agents-bunker safeguard hook`                    | none             | the input below on stdin                | none                              | `safeguard:hook-gives-one-of-three-answers` |
-| `agents-bunker safeguard commands`                | none             | none                                    | none                              | `safeguard:hook-gives-one-of-three-answers` |
-| `agents-bunker safeguard entry`                   | `<agent>`        | an agent file                           | required                          | `safeguard:agent-file-holds-the-hook-entry` |
-| `agents-bunker safeguard list`                    | `--all`          | none                                    | off                               | `safeguard:saves-can-be-found-and-restored` |
-| `agents-bunker safeguard show`                    | `<id>`           | a save                                  | required                          | `safeguard:saves-can-be-found-and-restored` |
-| `agents-bunker safeguard restore`                 | `<id> [path...]` | a save, and paths in it                 | each file of the current worktree | `safeguard:saves-can-be-found-and-restored` |
-| `agents-bunker safeguard restore`                 | `--staged`       | none: the staged version of each path   | off                               | `safeguard:saves-can-be-found-and-restored` |
-| `agents-bunker safeguard restore`                 | `--stash`        | the number of a stash entry in the save | none                              | `safeguard:saves-can-be-found-and-restored` |
-| `agents-bunker safeguard restore`                 | `--branch`       | a branch in the save                    | none                              | `safeguard:saves-can-be-found-and-restored` |
-| `agents-bunker safeguard list`, `show`, `restore` | `--of`           | the earlier path of a repository        | the current one                   | `safeguard:saves-can-be-found-and-restored` |
+| Command                                           | Flag or argument    | Value                                   | Default                           | Rule                                        |
+| ------------------------------------------------- | ------------------- | --------------------------------------- | --------------------------------- | ------------------------------------------- |
+| `agents-bunker safeguard hook`                    | none                | the input below on stdin                | none                              | `safeguard:hook-gives-one-of-three-answers` |
+| `agents-bunker safeguard commands`                | none                | none                                    | none                              | `safeguard:hook-gives-one-of-three-answers` |
+| `agents-bunker safeguard entry`                   | `<agent>`           | an agent file                           | required                          | `safeguard:agent-file-holds-the-hook-entry` |
+| `agents-bunker safeguard list`                    | `--all`             | none                                    | off                               | `saves:saves-can-be-found-and-restored`     |
+| `agents-bunker safeguard show`                    | `<id>`              | a save                                  | required                          | `saves:saves-can-be-found-and-restored`     |
+| `agents-bunker safeguard restore`                 | `<id> [path...]`    | a save, and paths in it                 | each file of the current worktree | `saves:saves-can-be-found-and-restored`     |
+| `agents-bunker safeguard restore`                 | `--staged`          | none: the staged version of each path   | off                               | `saves:saves-can-be-found-and-restored`     |
+| `agents-bunker safeguard restore`                 | `--stash`           | the number of a stash entry in the save | none                              | `saves:saves-can-be-found-and-restored`     |
+| `agents-bunker safeguard restore`                 | `--branch`, `--tag` | a branch or a tag in the save           | none                              | `saves:saves-can-be-found-and-restored`     |
+| `agents-bunker safeguard list`, `show`, `restore` | `--of`              | the earlier path of a repository        | the current one                   | `saves:saves-can-be-found-and-restored`     |
 
 ## Git commands
 
@@ -24,16 +24,17 @@ The strictest answer in a text wins: `refuse`, then `save`, then `run`. A row na
 | Command                                                                                                                                                                                                                            | Form                                                                                                         | Answer   |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | -------- |
 | `status`, `log`, `diff`, `show`, `blame`, `grep`, `ls-files`, `ls-remote`, `ls-tree`, `cat-file`, `rev-parse`, `rev-list`, `merge-base`, `describe`, `shortlog`, `for-each-ref`, `show-ref`, `config`, `remote`, `help`, `version` | each                                                                                                         | `run`    |
-| `init`, `clone`, `fetch`, `add`, `commit`, `tag`, `notes`, `mv`, `bisect`                                                                                                                                                          | each                                                                                                         | `run`    |
+| `init`, `clone`, `fetch`, `add`, `commit`, `notes`, `mv`, `bisect`                                                                                                                                                                 | each                                                                                                         | `run`    |
 | `rm`                                                                                                                                                                                                                               | each                                                                                                         | `save`   |
+| `tag`                                                                                                                                                                                                                              | each                                                                                                         | `run`    |
+| `tag`                                                                                                                                                                                                                              | `-d`, `--delete`, `-f`, `--force`                                                                            | `save`   |
 | `restore`                                                                                                                                                                                                                          | each                                                                                                         | `save`   |
-| `restore`                                                                                                                                                                                                                          | `--staged` with no `--worktree`                                                                              | `run`    |
 | `checkout`                                                                                                                                                                                                                         | each                                                                                                         | `save`   |
 | `checkout`                                                                                                                                                                                                                         | `-b` with no `-f`                                                                                            | `run`    |
 | `switch`                                                                                                                                                                                                                           | each                                                                                                         | `run`    |
 | `switch`                                                                                                                                                                                                                           | `-f`, `--force`, `--discard-changes`, `-C`, `--force-create`                                                 | `save`   |
-| `reset`                                                                                                                                                                                                                            | each                                                                                                         | `run`    |
-| `reset`                                                                                                                                                                                                                            | `--hard`, `--merge`, `--keep`                                                                                | `save`   |
+| `reset`                                                                                                                                                                                                                            | each                                                                                                         | `save`   |
+| `reset`                                                                                                                                                                                                                            | `--soft`                                                                                                     | `run`    |
 | `clean`                                                                                                                                                                                                                            | each                                                                                                         | `save`   |
 | `clean`                                                                                                                                                                                                                            | `-n`, `--dry-run`                                                                                            | `run`    |
 | `stash`                                                                                                                                                                                                                            | each                                                                                                         | `run`    |
@@ -92,12 +93,12 @@ These commands serve `safeguard:rebase-workflow-passes`: `fetch`, `switch -c`, `
 
 - Place: the configuration folder
 - Encoding and syntax: UTF-8, in the syntax of `.gitignore`. A pattern is relative to the root of each worktree
-- Rule: `safeguard:lists-name-only-what-a-save-leaves-out`
+- Rule: `saves:lists-name-only-what-a-save-leaves-out`
 
-### `$XDG_STATE_HOME/agents-bunker/saves/<name>-<id>/`
+### `$XDG_STATE_HOME/agents-bunker/saves/<name>-<id>/` and `private-saves/<name>-<id>/`
 
 - Encoding and syntax: private to the program, mode 0700
-- Rule: `safeguard:saves-live-outside-the-repository`
+- Rule: `saves:saves-live-outside-the-repository`, and `saves:saves-are-open-and-tokens-are-closed` for the choice of the folder
 
 `<name>` is the name of the folder of the main checkout, and `<id>` comes from the real path of the git folder.
 
@@ -107,26 +108,27 @@ These commands serve `safeguard:rebase-workflow-passes`: `fetch`, `switch -c`, `
 
 - Stream: stdout
 - Format: one JSON object with `saves[]`, the newest first
-- Rule: `safeguard:saves-can-be-found-and-restored`
+- Rule: `saves:saves-can-be-found-and-restored`
 
-| Field                | Type   | Always present | Meaning                                                            |
-| -------------------- | ------ | -------------- | ------------------------------------------------------------------ |
-| `saves[].id`         | string | yes            | The name of the save, which starts with its time in UTC            |
-| `saves[].repository` | string | yes            | The real path of the git folder                                    |
-| `saves[].worktree`   | string | yes            | The root of the worktree                                           |
-| `saves[].command`    | string | yes            | The git command that caused the save, without the rest of the text |
+| Field                | Type   | Always present | Meaning                                                                                                                   |
+| -------------------- | ------ | -------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `saves[].id`         | string | yes            | The name of the save, which starts with its time in UTC                                                                   |
+| `saves[].repository` | string | yes            | The real path of the git folder                                                                                           |
+| `saves[].worktree`   | string | yes            | The root of the worktree                                                                                                  |
+| `saves[].command`    | string | yes            | The name and the form that decided, such as `reset --hard`. No other argument is in the save, because it can hold a token |
 
 ### `agents-bunker safeguard show --json`
 
 - Stream: stdout
 - Format: one JSON object with the fields of one save above
-- Rule: `safeguard:saves-can-be-found-and-restored`
+- Rule: `saves:saves-can-be-found-and-restored`
 
 | Field        | Type  | Always present | Meaning                                                                     |
 | ------------ | ----- | -------------- | --------------------------------------------------------------------------- |
 | `files[]`    | table | yes            | `{ path, staged }`, each file, and if a staged version of it is in the save |
 | `stashes[]`  | table | yes            | `{ number, message }`                                                       |
 | `branches[]` | table | yes            | `{ name, commit }`                                                          |
+| `tags[]`     | table | yes            | `{ name, commit }`                                                          |
 | `left_out[]` | table | yes            | `{ path, reason }`, each file that is left out as a secret or as hidden     |
 
 ### `agents-bunker safeguard commands --json`
@@ -168,7 +170,7 @@ These facts serve `safeguard:agent-file-holds-the-hook-entry` and `safeguard:fai
 
 ## Facts about git
 
-These facts serve `safeguard:saves-live-outside-the-repository` and `safeguard:saves-are-not-trusted`. They come from measurements with git 2.56.1.
+These facts serve `saves:saves-live-outside-the-repository` and `saves:saves-are-not-trusted`. They come from measurements with git 2.56.1.
 
 - A store that borrows objects through `objects/info/alternates` loses a file of a save after an amend and a later `git gc` in the repository. A store with its own copy keeps it.
 - `git status` runs the command that `core.fsmonitor` in the configuration of the repository names.
