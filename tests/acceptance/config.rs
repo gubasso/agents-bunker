@@ -115,6 +115,17 @@ fn plain_files_on_standard_paths() {
     let empty = value();
     fs::remove_file(fx.path(FILE)).expect("the file goes");
     assert_eq!(value(), empty);
+
+    // A link to nothing is no missing file.
+    for name in ["/config.toml", "/services", ""] {
+        let path = format!("~/.config/agents-bunker{name}");
+        // The folder is empty when its turn comes.
+        let _ = fs::remove_dir(fx.path(&path));
+        fx.link("gone", &path);
+        let list = fx.ab(&["config", "list"]).go().exits(78);
+        list.stderr_says(&[&path[2..]]);
+        fs::remove_file(fx.path(&path)).expect("the link goes");
+    }
 }
 
 /// VERIFIES config:program-never-writes-the-configuration
@@ -382,16 +393,43 @@ fn unknown_key_is_an_error() {
 fn secret_in_the_configuration_is_an_error() {
     let fx = Fixture::new();
     let planted = fx.secret("pasted");
+    let token = format!("token = {}\n", token_file(&fx, "jira").1);
 
-    for key in ["token", "signing_key"] {
-        fx.config(&format!("[services.github]\n{key} = \"{planted}\"\n"));
+    for (service, key, value, more) in [
+        ("github", "token", planted.clone(), ""),
+        ("github", "signing_key", planted.clone(), ""),
+        (
+            "jira",
+            "url",
+            format!("https://ada:{planted}@jira.example"),
+            &token,
+        ),
+        (
+            "storage",
+            "remote",
+            format!("cloud,pass={planted}:backup"),
+            "",
+        ),
+    ] {
+        fx.config(&format!(
+            "[services.{service}]\n{key} = \"{value}\"\n{more}"
+        ));
         for command in [["doctor", "config"], ["config", "list"]] {
             fx.ab(&command)
                 .go()
                 .exits(78)
-                .says(&[&format!("services.github.{key}"), "file", "command"])
+                .says(&[&format!("services.{service}.{key}"), "file", "command"])
                 .names_line(3);
         }
+    }
+
+    // A token of digits with no quotes is a number that TOML cannot hold.
+    let digits = "73829104658203947561029384756";
+    fx.guard(&digits[..8]);
+    fx.guard(&digits[digits.len() - 8..]);
+    fx.config(&format!("[services.github]\ntoken = {digits}\n"));
+    for command in [["doctor", "config"], ["config", "list"]] {
+        fx.ab(&command).go().exits(78);
     }
 }
 
