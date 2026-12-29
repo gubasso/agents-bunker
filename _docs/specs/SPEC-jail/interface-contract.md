@@ -32,6 +32,7 @@ The jail shows each path that exists, by `jail:layout-has-safe-defaults`:
 | `/tmp`, `/run`, `$XDG_RUNTIME_DIR`, and the home folder                               | empty, private, and writable                                                              |
 | `~/.gitconfig` and `$XDG_CONFIG_HOME/git/`, without `credentials`                     | read-only                                                                                 |
 | `$XDG_CONFIG_HOME/agents-bunker/` and the program itself                              | read-only                                                                                 |
+| `$XDG_STATE_HOME/agents-bunker/`                                                      | only `saves/`, writable                                                                   |
 
 ## Configuration keys
 

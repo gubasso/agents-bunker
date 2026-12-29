@@ -143,9 +143,9 @@ Verify: reviewer confirms that the skill and the user documentation hold the thr
 
 The skill `agents-bunker-setup` MUST offer a git practice for Claude Code, Codex, and pi as an optional step, and add it to an agent only after a yes.
 
-The practice lets an agent commit, amend, and rebase on its own branch. It keeps the agent from a command that loses work, from a change of the commits that the trunk or a shared branch already has, and from a force push. It is a short text for the agent and, where the agent has rules for commands, entries in that form.
+The practice lets an agent commit, amend, and rebase on its own branch. It has two parts. The first is the hook of the git safeguard, which saves work before a risky command, by `safeguard:agent-file-holds-the-hook-entry`. The second is a short text for the agent. It says how to list and restore a save, that the commits of the trunk and of a shared branch never change, and which form a force push has. The skill also shows each command rule of the agent that `agents-bunker safeguard commands` makes unnecessary, and proposes its removal.
 
-The skill shows the exact change first, keeps each rule of the user, and names each one that contradicts the practice. A later run removes exactly what the skill added. The jail and the gateway enforce nothing of the practice, and work the same without it.
+The skill shows the exact change first, keeps each rule of the user, and names each one that contradicts the practice. A later run removes exactly what the skill added. At the end, the skill proves the hook with a risky command in a new, empty repository. The jail and the gateway enforce nothing of the practice, and work the same without it.
 
 #### Scenario: A user with own git rules
 
@@ -159,7 +159,7 @@ The skill shows the exact change first, keeps each rule of the user, and names e
 - WHEN the user asks the skill to remove it
 - THEN the configuration of both agents is as it was before, and each rule of the user is still there
 
-Verify: reviewer confirms that a run of the skill adds the practice to each of the three agents after a yes, keeps the rules of the user, and removes exactly what it added
+Verify: reviewer confirms that a run of the skill adds the practice to each of the three agents after a yes, proves the hook in each one, keeps the rules of the user, and removes exactly what it added
 
 ### `skills:use-skill-explains-a-refusal` — The use skill explains a refusal
 
@@ -199,15 +199,15 @@ Verify: reviewer confirms that a run with a planted host name and path shows a t
 
 ## Unenforced
 
-| Rule                                              | Reviewer confirms                                                                                                                            |
-| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `skills:setup-skill-covers-the-whole-life`        | The skill holds each task, and each task ends with a command that proves its result                                                          |
-| `skills:setup-skill-fits-each-kind-of-user`       | A run of the skill on a host with plain files and one with generated files changes the right file on each                                    |
-| `skills:setup-skill-researches-an-unknown-tool`   | A run of the skill for an unknown tool names its sources and waits for the yes                                                               |
-| `skills:setup-skill-checks-the-agents`            | A run of the skill finds a planted problem in the configuration of each shipped agent                                                        |
-| `skills:setup-skill-proposes-the-personal-values` | The proposal fits a user with direnv, one with another tool, and one with none                                                               |
-| `skills:setup-skill-names-the-host-conditions`    | The skill and the user documentation hold the three conditions, each with its steps                                                          |
-| `skills:setup-skill-offers-a-git-practice`        | A run of the skill adds the practice to each of the three agents after a yes, keeps the rules of the user, and removes exactly what it added |
-| `skills:use-skill-explains-a-refusal`             | A session with the skill stops at a refused push and a missing path, and reports both                                                        |
-| `skills:skill-in-the-jail-only-proposes`          | Both skills state this rule in their first section                                                                                           |
-| `skills:issue-report-needs-a-yes`                 | A run with a planted host name and path shows a text that holds neither                                                                      |
+| Rule                                              | Reviewer confirms                                                                                                                                                         |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `skills:setup-skill-covers-the-whole-life`        | The skill holds each task, and each task ends with a command that proves its result                                                                                       |
+| `skills:setup-skill-fits-each-kind-of-user`       | A run of the skill on a host with plain files and one with generated files changes the right file on each                                                                 |
+| `skills:setup-skill-researches-an-unknown-tool`   | A run of the skill for an unknown tool names its sources and waits for the yes                                                                                            |
+| `skills:setup-skill-checks-the-agents`            | A run of the skill finds a planted problem in the configuration of each shipped agent                                                                                     |
+| `skills:setup-skill-proposes-the-personal-values` | The proposal fits a user with direnv, one with another tool, and one with none                                                                                            |
+| `skills:setup-skill-names-the-host-conditions`    | The skill and the user documentation hold the three conditions, each with its steps                                                                                       |
+| `skills:setup-skill-offers-a-git-practice`        | A run of the skill adds the practice to each of the three agents after a yes, proves the hook in each one, keeps the rules of the user, and removes exactly what it added |
+| `skills:use-skill-explains-a-refusal`             | A session with the skill stops at a refused push and a missing path, and reports both                                                                                     |
+| `skills:skill-in-the-jail-only-proposes`          | Both skills state this rule in their first section                                                                                                                        |
+| `skills:issue-report-needs-a-yes`                 | A run with a planted host name and path shows a text that holds neither                                                                                                   |

@@ -158,7 +158,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::status_names_each_
 
 ### `setup:removal-leaves-the-files-of-the-user` — A removal leaves the files of the user
 
-When the user runs `agents-bunker setup --remove`, the program MUST stop its services and remove the files that it created, and leave the configuration, the catalog files of the user, the personal values, and each writable folder and file of the configuration and of the catalog files.
+When the user runs `agents-bunker setup --remove`, the program MUST stop its services and remove the files that it created, and leave the configuration, the catalog files of the user, the personal values, the saves of the git safeguard, and each writable folder and file of the configuration and of the catalog files.
 
 #### Scenario: Leave the program
 

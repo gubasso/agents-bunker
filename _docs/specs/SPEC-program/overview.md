@@ -13,12 +13,12 @@ The goals, the non-goals, and the feature inventory of `agents-bunker`. The spec
 
 ## Non-goals
 
-- The program protects no project from a mistake of the agent inside the folders that it can write.
+- The program does not prevent each mistake of the agent inside the folders that it can write. The optional git safeguard saves work before a risky git command, and it is no security boundary.
 - The program hides no process and no local port of the host from the agent.
 - The program judges no forge rule, such as a required approval. The forge does that.
 - The program activates no project environment and installs no tool.
 - The program opens no general SSH login and no file copy to a server.
-- The program stores no copy of a personal value of the user.
+- The program stores no copy of a personal value of the user, except where a file with an ordinary name holds one and the git safeguard saves that file.
 - The program runs on no system other than Linux with systemd.
 
 ## Feature inventory
@@ -59,3 +59,5 @@ The goals, the non-goals, and the feature inventory of `agents-bunker`. The spec
 | Shipped agent files          | resource      | `shipped-files:four-agents-are-shipped`, `shipped-files:codex-commands-cannot-read-the-login`                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | Shipped tool files           | resource      | `shipped-files:starting-set-of-tools`, `shipped-files:direnv-trust-stays-in-the-jail`, `shipped-files:direnv-loads-the-personal-values`, `shipped-files:shipped-tool-file-is-proven`                                                                                                                                                                                                                                                                                                                                                              |
 | Shipped service files        | resource      | `shipped-files:product-knowledge-is-only-in-files`, `shipped-files:forges-and-services-are-shipped`, `shipped-files:server-tools-are-limited`, `shipped-files:daily-work-passes-by-default`, `shipped-files:risky-actions-are-refused-by-default`, `shipped-files:push-covers-every-way-to-change-a-ref`, `shipped-files:gh-works-inside-a-clone`, `shipped-files:github-app-tokens-are-renewed`, `shipped-files:gitlab-token-is-rotated`                                                                                                         |
+| Git safeguard: the hook      | top-level API | `safeguard:hook-gives-one-of-three-answers`, `safeguard:work-is-saved-before-the-command`, `safeguard:unsaved-secret-stops-the-command`, `safeguard:failed-save-refuses-the-command`, `safeguard:broken-hook-lets-git-go-on`, `safeguard:lost-for-good-is-refused`, `safeguard:rebase-workflow-passes`, `safeguard:force-push-has-one-safe-form`, `safeguard:agent-file-holds-the-hook-entry`, `shipped-files:safeguard-hook-works-in-each-agent`                                                                                                 |
+| Git safeguard: the saves     | resource      | `safeguard:lists-name-only-what-a-save-leaves-out`, `safeguard:hidden-file-is-in-no-save`, `safeguard:saves-live-outside-the-repository`, `safeguard:same-state-is-saved-once`, `safeguard:program-deletes-no-save`, `safeguard:saves-can-be-found-and-restored`, `safeguard:saves-are-open-and-tokens-are-closed`, `safeguard:saves-are-not-trusted`                                                                                                                                                                                             |

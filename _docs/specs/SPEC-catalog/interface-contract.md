@@ -35,6 +35,16 @@ The public interface of `SPEC-catalog.md`.
 | `paths`   | list of tables | yes      | `{ path, reason }`, each path that holds a credential         |
 | `sockets` | list of tables | yes      | `{ path, reason }`, each socket that gives access to the host |
 
+### `checks/unsaved-files.toml`
+
+- Encoding and syntax: UTF-8 TOML, with the fields above
+- Rule: `safeguard:lists-name-only-what-a-save-leaves-out`
+
+| Field       | Type            | Required | Meaning                                                                |
+| ----------- | --------------- | -------- | ---------------------------------------------------------------------- |
+| `secrets`   | list of strings | yes      | Lines in the syntax of `.gitignore` for files that often hold a secret |
+| `generated` | list of strings | yes      | Lines in the same syntax for folders that a tool creates again         |
+
 ## Machine output
 
 ### `agents-bunker catalog list --json`

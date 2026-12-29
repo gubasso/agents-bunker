@@ -46,6 +46,7 @@ A check id is stable. The side says where the check runs.
 | `secrets` | `secret-names`         | host | soft | `doctor:secret-names-in-projects-warn`        |
 | `agents`  | `login-visible`        | both | note | `agents:needed-login-is-an-accepted-risk`     |
 | `agents`  | `skills-current`       | both | soft | `skills:skills-match-the-program`             |
+| `agents`  | `safeguard-entry`      | both | note | `safeguard:agent-file-holds-the-hook-entry`   |
 
 While the configuration holds an error, only these checks run: `config-valid`, `system-supported`, `protocols-file`, `terminal-injection`, `desktop-closed`, and `skills-current`. Each one still runs only on its side and in its category, and `config-valid` runs with each category. `skills-current` then covers only the agents whose command is on the host.
 
