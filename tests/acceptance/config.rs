@@ -405,6 +405,18 @@ fn secret_in_the_configuration_is_an_error() {
             &token,
         ),
         (
+            "jira",
+            "url",
+            format!("https://jira.example/?key={planted}"),
+            &token,
+        ),
+        (
+            "jira",
+            "url",
+            format!("https://jira.example/#{planted}"),
+            &token,
+        ),
+        (
             "storage",
             "remote",
             format!("cloud,pass={planted}:backup"),
@@ -422,6 +434,35 @@ fn secret_in_the_configuration_is_an_error() {
                 .names_line(3);
         }
     }
+
+    // The contract refuses these forms, and the error shows only the place.
+    let github = format!(
+        "[services.github]\ntoken = {}\n",
+        token_file(&fx, "github").1
+    );
+    let project = |name: &str| format!("{github}[services.github.projects.\"{name}\"]\n");
+    for text in [
+        format!("[services.storage]\nremote = \"cloud://{planted}\"\n"),
+        project(&format!("https://ada:{planted}@git.example/acme/foo")),
+        project(&format!("git.example:{planted}/foo")),
+    ] {
+        fx.config(&text);
+        for command in [["doctor", "config"], ["config", "list"]] {
+            fx.ab(&command)
+                .go()
+                .exits(78)
+                .says(&["config.toml"])
+                .names_line(line_of(&fx, &planted));
+        }
+    }
+
+    // These values are visible by choice.
+    let address = "https://ada:word@git.example/?key=word#word";
+    fx.config(&format!(
+        "[jail.env]\nA = \"{address}\"\n[projects.\"~/Projects/foo\".env]\nB = \"{address}\"\n\
+         {github}push_help = \"{address}\"\n"
+    ));
+    fx.ab(&["config", "list"]).go().exits(0);
 
     // A token of digits with no quotes is a number that TOML cannot hold.
     let digits = "73829104658203947561029384756";
@@ -721,8 +762,16 @@ fn context_comes_from_the_folder() {
         json!({ "project": null, "repository": null, "service": null })
     );
 
+    // A git hook has this variable, and the folder decides.
+    let list = fx.ab(&["config", "list", "--json"]).dir(&clone);
+    let list = list.env("GIT_DIR", other.join(".git")).go().exits(0);
+    assert_eq!(list.json()["context"], context(&[]));
+
+    fx.write("~/Projects/broken/.git", "gitdir: ../gone\n");
     for more in [
         &["--project", "~/Projects/none"][..],
+        &["--project", "~/Projects/broken"],
+        &["--project", "github.com:acme/foo"],
         &["--project", "acme/foo", "--general"],
     ] {
         for command in [
