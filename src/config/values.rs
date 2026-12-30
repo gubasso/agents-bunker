@@ -317,6 +317,7 @@ impl<'a> Listed<'a> {
     fn names(&self, path: &[&str]) -> Vec<String> {
         match path {
             ["services"] => self.config.services.keys().cloned().collect(),
+            ["logins"] => self.config.logins.keys().cloned().collect(),
             ["projects"] => self.scope.tables().to_vec(),
             ["services", name, table] => {
                 let file = self.service(name).map(|(_, file)| file);

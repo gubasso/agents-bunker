@@ -1273,9 +1273,10 @@ fn options_lists_every_setting() {
         "jail.show",
         "jail.write",
     ];
-    const OTHERS: [&str; 27] = [
+    const OTHERS: [&str; 28] = [
         "version",
         "agents",
+        "logins.<agent>",
         "tools",
         "projects.\"<folder>\".env",
         "projects.\"<folder>\".processes",

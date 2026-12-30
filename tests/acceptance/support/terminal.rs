@@ -117,9 +117,15 @@ impl Terminal {
     }
 
     pub fn type_line(&mut self, text: &str) {
-        writeln!(self.input, "{text}")
+        self.type_keys(&format!("{text}\n"));
+    }
+
+    /// Types the text with no end of a line.
+    pub fn type_keys(&mut self, text: &str) {
+        self.input
+            .write_all(text.as_bytes())
             .and_then(|()| self.input.flush())
-            .expect("the terminal takes a line");
+            .expect("the terminal takes the text");
     }
 
     /// Waits for the end, and returns the exit code with the whole output.

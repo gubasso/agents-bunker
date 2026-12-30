@@ -56,6 +56,7 @@ pub struct AgentLogin {
     pub visible_reason: Option<String>,
     pub token_env: Option<VariableName>,
     pub pipe_env: Option<VariableName>,
+    pub token_step: Option<String>,
 }
 
 /// A file that the jail shows, with its text.

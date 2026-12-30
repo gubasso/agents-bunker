@@ -3,21 +3,24 @@
 use std::collections::BTreeSet;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::Path;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 use crate::support::Fixture;
-use crate::support::fixture::{Outcome, RAN, RUNS};
+use crate::support::agent::{BIN, CLIENTS};
+use crate::support::fixture::{Outcome, RAN, RUNS, Start};
 use crate::support::forge::{Forge, carries};
 use crate::support::http::{Answer, Seen, Server, get};
 use crate::support::issuer::{APP, Issuer, moment_after};
-use crate::support::process::{LIMIT, descendants, process_file, throughout, until};
+use crate::support::process::{
+    LIMIT, Running, descendants, own_processes, process_file, signal, throughout, until,
+};
 use crate::support::service::{DEMO, demo_server, service, token_file};
 use crate::support::ssh::make_key;
 use crate::support::storage::{RCLONE, Storage, storage_table};
@@ -163,6 +166,713 @@ fn secret_has_a_source() {
     get(demo.port, "/api/a").is(503);
     fx.write(&unlocked, "");
     get(demo.port, "/api/a").is(200);
+}
+
+/// A user whose agent `foo` can get its login from a key under `logins`.
+struct Logins {
+    fx: Fixture,
+    project: PathBuf,
+}
+
+impl Logins {
+    /// The agent keeps the token of its pipe in `got` and says that it runs.
+    /// With `SEARCH`, it prints each environment of the jail, which holds no token.
+    fn new() -> Self {
+        let fx = Fixture::new();
+        let project = fx.repository("~/Projects/foo");
+        for name in ["foo", "bar"] {
+            let script = format!(
+                "#!/bin/sh\nif test \"$FOO_PIPE\"; then cat \"/dev/fd/$FOO_PIPE\"; else echo none; fi > got\n{RUNS}\ntest -z \"$SEARCH\" && exit\n{}\n",
+                own_processes()
+            );
+            fx.script(format!("bin/{name}"), &script);
+        }
+        fx.catalog(
+            "agents/foo",
+            "description = \"Foo\"\ncommand = \"foo\"\n\
+             login = { token_env = \"FOO_TOKEN\", pipe_env = \"FOO_PIPE\", token_step = \"foo make-token\" }\n",
+        );
+        fx.catalog(
+            "agents/bar",
+            "description = \"Bar\"\ncommand = \"bar\"\nextends = \"foo\"\n",
+        );
+        Self { fx, project }
+    }
+
+    /// Writes the configuration with the source for one agent.
+    fn source(&self, agent: &str, source: &str) {
+        self.fx
+            .config(&format!("{BIN}[logins]\n{agent} = {{ {source} }}\n"));
+    }
+
+    fn start(&self, command: &str) -> Start<'_> {
+        self.fx.ab(&["run", "--", command]).dir(&self.project)
+    }
+
+    /// The token that the last agent got.
+    fn got(&self) -> String {
+        self.fx.read(self.project.join("got")).trim_end().to_owned()
+    }
+}
+
+/// VERIFIES tokens:agent-login-has-a-source
+/// VERIFIES agents:token-variable-is-handed-over
+#[test]
+fn agent_login_has_a_source() {
+    let user = Logins::new();
+    let fx = &user.fx;
+    let (one, two) = (fx.secret("one"), fx.secret("two"));
+    let file = fx.write("secrets/one", &format!("{one}\nnot the token\n"));
+    fs::set_permissions(&file, Permissions::from_mode(0o600)).expect("a mode");
+    let calls = user.project.join("calls");
+    // The command gets a variable of the caller. It runs in `/`, so a file of the
+    // project has no effect on it.
+    fx.set_env("SOURCE", file.display().to_string());
+    fx.write(user.project.join(".vault"), "of the project\n");
+    let command = format!(
+        "command = \"pwd >> {}; cat .vault 2>/dev/null; cat $SOURCE\"",
+        calls.display()
+    );
+    user.source("foo", &command);
+    for (value, token) in [(None, &one), (Some(""), &one), (Some(two.as_str()), &two)] {
+        let start = user.start("foo").env("SEARCH", "yes");
+        let start = match value {
+            Some(value) => start.env("FOO_TOKEN", value),
+            None => start,
+        };
+        start.go().exits(0).says(&[RAN, "AGENTS_BUNKER_JAIL=1"]);
+        assert!(user.got() == *token, "another token");
+    }
+    assert_eq!(fx.read(&calls), "/\n/\n");
+    // A value of the configuration counts before both others. Where the
+    // configuration takes the one of the caller away, the key counts.
+    let of_env = fx.secret("env");
+    for (line, token, reads) in [
+        (format!("env = {{ FOO_TOKEN = \"{of_env}\" }}"), &of_env, 2),
+        ("remove_env = [\"FOO_TOKEN\"]".to_owned(), &one, 3),
+    ] {
+        fx.config(&format!("{BIN}{line}\n[logins]\nfoo = {{ {command} }}\n"));
+        let start = user.start("foo").env("FOO_TOKEN", &two);
+        start.go().exits(0).says(&[RAN]);
+        assert!(user.got() == *token, "another token");
+        assert_eq!(fx.read(&calls), "/\n".repeat(reads));
+    }
+    // The key counts for no other agent, and a start inside the jail reads no source.
+    user.start("bar").go().exits(0).says(&[RAN]);
+    assert_eq!(user.got(), "none");
+    fx.jail(&user.project, "\"$AB\" run -- foo")
+        .go()
+        .exits(0)
+        .says(&[RAN]);
+    assert_eq!(fx.read(&calls), "/\n".repeat(3));
+
+    // Each start reads the source again, also a long token. An agent file can take
+    // its login variable from another one.
+    let next = format!("{}{}", fx.secret("next"), "x".repeat(4000));
+    user.source("bar", &format!("file = \"{}\"", file.display()));
+    for token in [&one, &next] {
+        fx.write(&file, &format!("{token}\n"));
+        user.start("bar").go().exits(0).says(&[RAN]);
+        assert!(user.got() == *token, "another token");
+    }
+}
+
+/// VERIFIES tokens:agent-login-has-a-source
+#[test]
+fn key_of_a_login_names_an_agent_with_a_login_variable() {
+    let user = Logins::new();
+    user.fx.catalog(
+        "agents/plain",
+        "description = \"Plain\"\ncommand = \"plain\"\n",
+    );
+    for agent in ["nobody", "plain"] {
+        user.source(agent, "command = \"echo one\"");
+        let outcome = user.fx.jail(&user.project, RUNS).go().exits(78);
+        outcome
+            .stderr_says(&[&format!("logins.{agent}")])
+            .never_says(&[RAN]);
+    }
+}
+
+/// VERIFIES tokens:agent-login-has-a-source
+#[test]
+fn login_file_of_others_stops_the_start() {
+    let user = Logins::new();
+    let fx = &user.fx;
+    let token = fx.secret("one");
+    let target = fx.write("secrets/target", &format!("{token}\n"));
+    let mode = |bits: u32| {
+        fs::set_permissions(&target, Permissions::from_mode(bits)).expect("a mode");
+    };
+    let link = fx.link(&target, "secrets/login");
+    let source = |file: &Path| user.source("foo", &format!("file = \"{}\"", file.display()));
+    source(&link);
+    mode(0o600);
+    user.start("foo").go().exits(0).says(&[RAN]);
+    assert!(user.got() == token, "another token");
+    for bits in [0o640, 0o620, 0o604, 0o602] {
+        mode(bits);
+        let outcome = user.start("foo").go().exits(78).never_says(&[RAN]);
+        outcome.stderr_says(&["secrets/", "chmod go=", "does not start"]);
+    }
+    // The value of the caller counts, and no other agent needs the file.
+    let other = fx.secret("two");
+    let start = user.start("foo").env("FOO_TOKEN", &other);
+    start.go().exits(0).says(&[RAN]);
+    assert!(user.got() == other, "another token");
+    user.start("bar").go().exits(0).says(&[RAN]);
+
+    // A file of root. In a container, the owner can have another number.
+    let owner = match fs::metadata("/etc/passwd").expect("the file").uid() {
+        0 => "root".to_owned(),
+        number => number.to_string(),
+    };
+    source(&fx.link("/etc/passwd", "secrets/of-root"));
+    let outcome = user.start("foo").go().exits(78).never_says(&[RAN]);
+    outcome.stderr_says(&[
+        "secrets/of-root",
+        "does not start",
+        "owner",
+        &owner,
+        "another file",
+    ]);
+}
+
+/// VERIFIES tokens:agent-login-has-a-source
+/// VERIFIES program:output-holds-no-secret
+#[test]
+fn login_source_that_gives_nothing_stops_the_start() {
+    let user = Logins::new();
+    let fx = &user.fx;
+    let token = fx.secret("one");
+    let closed = fx.write("secrets/closed", &token);
+    fs::set_permissions(&closed, Permissions::from_mode(0o000)).expect("a mode");
+    let empty = fx.write("secrets/empty", "");
+    fs::set_permissions(&empty, Permissions::from_mode(0o600)).expect("a mode");
+    let missing = fx.path("secrets/missing");
+    let file = |path: &Path| format!("file = \"{}\"", path.display());
+    // The output has 7613 characters with its line break.
+    let long = format!("{token}{}", "x".repeat(7612 - token.len()));
+    fx.script(
+        "bin/locked",
+        &format!("#!/bin/sh\necho {long}\nprintf 'locked:  the vault\\n\\tasks for a key\\n' >&2\nexit 113\n"),
+    );
+    fx.script("bin/second", &format!("#!/bin/sh\necho\necho {token}\n"));
+    // A first line above 8 KiB, and an output above 64 KiB in short lines.
+    let wide = fx.write("secrets/wide", &format!("{token}{}\n", "x".repeat(9000)));
+    fs::set_permissions(&wide, Permissions::from_mode(0o600)).expect("a mode");
+    fx.script(
+        "bin/floods",
+        &format!("#!/bin/sh\nyes {token} | head -c 102400\nexit 0\n"),
+    );
+    // The mode of these two does not count, because neither is a file.
+    let folder = fx.mkdir("secrets/folder");
+    let pipe = fx.path("secrets/pipe");
+    fx.start(&["mkfifo", pipe.to_str().unwrap()]).go().exits(0);
+    for (path, bits) in [(&folder, 0o755), (&pipe, 0o644)] {
+        fs::set_permissions(path, Permissions::from_mode(bits)).expect("a mode");
+    }
+    // A command does not run in the folder of the caller.
+    fx.write(user.project.join("token"), &format!("{token}\n"));
+    fx.set_env("EMPTY_DIR", "");
+    // The files that hold the token. No file and no log takes an output.
+    let holders = || {
+        let mut grep = Command::new("grep");
+        let grep = grep.args(["-rlsF", &token]).arg(&fx.root).output();
+        let found = String::from_utf8(grep.expect("grep starts").stdout).expect("paths");
+        found.lines().map(str::to_owned).collect::<BTreeSet<_>>()
+    };
+    let before = holders();
+    for (source, texts) in [
+        (file(&missing), &["secrets/missing", "foo make-token"][..]),
+        (
+            "file = \"$FOO_DIR/token\"".to_owned(),
+            &["FOO_DIR", "foo make-token"],
+        ),
+        (
+            "file = \"$EMPTY_DIR/token\"".to_owned(),
+            &["EMPTY_DIR", "foo make-token"],
+        ),
+        (file(&closed), &["secrets/closed"]),
+        (file(&empty), &["secrets/empty"]),
+        (file(&folder), &["secrets/folder", "regular file"]),
+        (file(&pipe), &["secrets/pipe", "regular file"]),
+        (
+            "command = \"locked\"".to_owned(),
+            &[
+                "113",
+                "locked:  the vault\n\tasks for a key",
+                "withheld",
+                "terminal",
+            ],
+        ),
+        ("command = \"true\"".to_owned(), &["true", "empty"]),
+        ("command = \"second\"".to_owned(), &["second", "empty"]),
+        (file(&wide), &["secrets/wide", "first line", "too long"]),
+        // This one can take 30 seconds.
+        (
+            "command = \"floods\"".to_owned(),
+            &["floods", "output", "too long"],
+        ),
+        (
+            "command = \"cat token\"".to_owned(),
+            &["cat token", "No such file"],
+        ),
+        (
+            "command = \"kill -KILL $$\"".to_owned(),
+            &["kill -KILL $$", "signal"],
+        ),
+    ] {
+        user.source("foo", &source);
+        let outcome = user.start("foo").go().exits(70);
+        let outcome = outcome
+            .stderr_says(&["logins.foo", "does not start"])
+            .stderr_says(texts)
+            .never_says(&[RAN, "7613", "7612", "chmod"]);
+        // The message names the exit code and the folder of the command, and an
+        // output only where the command wrote one.
+        if source.contains("cat token") {
+            let words: Vec<&str> = outcome
+                .stderr
+                .split(|sign: char| !"/._-".contains(sign) && !sign.is_alphanumeric())
+                .map(|word| word.trim_end_matches('.'))
+                .collect();
+            assert!(words.contains(&"/") && words.contains(&"1"), "{outcome:#?}");
+        }
+        if source.contains("kill") {
+            outcome.never_says(&["withheld"]);
+        }
+        assert_eq!(holders(), before, "{source}");
+        // Another command needs no login, also where the agent is a listed one.
+        let config = format!("agents = [\"foo\"]\n{BIN}[logins]\nfoo = {{ {source} }}\n");
+        fx.config(&config);
+        fx.jail(&user.project, RUNS).go().exits(0).says(&[RAN]);
+    }
+    // The shipped file of Claude Code names its own step.
+    fx.script("bin/claude", &format!("#!/bin/sh\n{RUNS}\n"));
+    user.source("claude", &file(&missing));
+    let outcome = user.start("claude").go().exits(70).never_says(&[RAN]);
+    outcome.stderr_says(&["logins.claude", "secrets/missing", "claude setup-token"]);
+}
+
+/// VERIFIES tokens:agent-login-has-a-source
+#[test]
+fn password_manager_asks_only_in_a_terminal() {
+    let user = Logins::new();
+    let fx = &user.fx;
+    let token = fx.secret("one");
+    fx.script(
+        "bin/asks",
+        &format!(
+            "#!/bin/sh\necho 'PIN?' >&2\nread -r answer\ntest \"$answer\" = 1234 && echo {token}\n"
+        ),
+    );
+    user.source("foo", "command = \"asks\"");
+    let ask = || {
+        let line = format!("cd {} && exec \"$AB\" run -- foo", user.project.display());
+        let mut terminal = Terminal::shell(fx, &line);
+        terminal.wait_for("PIN?");
+        terminal
+    };
+    let asked = |text: &str| text.matches("PIN?").count();
+    let script = |start: Start<'_>| {
+        let outcome = start.stdin("1234\n").go().exits(70).never_says(&[RAN]);
+        outcome.stderr_says(&["logins.foo", "asks", "PIN?"]);
+    };
+
+    // An ended process that nobody collected has no command line.
+    let ends = |file: &Path| {
+        let process = fx.read(file).trim().parse().expect("a process id");
+        until(LIMIT, "the process ends", || {
+            process_file(process, "cmdline").is_empty().then_some(())
+        });
+    };
+
+    // With no terminal, a command has 30 seconds. In a terminal, it can take longer.
+    let slow = Logins::new();
+    let child = slow.fx.path("child");
+    let body = format!(
+        "#!/bin/sh\nsleep 80 &\necho $! > {}\nsleep 50\necho one\n",
+        child.display()
+    );
+    slow.fx.script("bin/slow", &body);
+    slow.source("foo", "command = \"slow\"");
+    let mut slow_start = slow.start("foo").command();
+    let log = slow.fx.path("log");
+    slow_start
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(&log).expect("a log"));
+    let begin = Instant::now();
+    let mut slow_start = Running(slow_start.spawn().expect("the program starts"));
+    let mut terminal = ask();
+    let status = slow_start.wait(LIMIT * 2);
+    let time = begin.elapsed().as_secs();
+    assert_eq!(status.code(), Some(70), "{}", slow.fx.read(&log));
+    assert!((29..=34).contains(&time), "the start ended after {time} s");
+    // The limit also ends what the command started.
+    ends(&child);
+    thread::sleep(Duration::from_secs(35).saturating_sub(begin.elapsed()));
+    terminal.type_line("1234");
+    let (code, text) = terminal.end();
+    assert_eq!(
+        (code, asked(&text)),
+        (0, 1),
+        "the terminal shows the question"
+    );
+    assert!(user.got() == token, "another token");
+
+    // A wrong answer. The terminal shows the error output one time.
+    let mut terminal = ask();
+    terminal.type_line("1");
+    let (code, text) = terminal.end();
+    assert_eq!((code, asked(&text)), (70, 1), "{text}");
+    assert!(text.contains("logins.foo") && !text.contains(RAN), "{text}");
+
+    // Ctrl+C ends the command and the start. The command reads nothing, and the
+    // terminal stays open, so nothing else ends the command.
+    let command = fx.path("command");
+    let body = format!(
+        "#!/bin/sh\necho $$ > {}\necho 'PIN?' >&2\nexec sleep 80\n",
+        command.display()
+    );
+    fx.script("bin/waits", &body);
+    user.source("foo", "command = \"waits\"");
+    let line = format!(
+        "trap : INT; cd {} && \"$AB\" run -- foo; echo \"ended $?\"; read -r last",
+        user.project.display()
+    );
+    let mut terminal = Terminal::shell(fx, &line);
+    terminal.wait_for("PIN?");
+    terminal.type_keys("\u{3}");
+    terminal.wait_for("ended ");
+    ends(&command);
+    terminal.type_line("");
+    let (_, text) = terminal.end();
+    assert!(!text.contains("ended 0") && !text.contains(RAN), "{text}");
+    user.source("foo", "command = \"asks\"");
+
+    // The program finds each error of the configuration before it reads the source.
+    fx.config(&format!(
+        "nope = 1\n{BIN}[logins]\nfoo = {{ command = \"asks\" }}\n"
+    ));
+    let line = format!("cd {} && exec \"$AB\" run -- foo", user.project.display());
+    let (code, text) = Terminal::shell(fx, &line).end();
+    assert_eq!((code, asked(&text)), (78, 0), "{text}");
+    user.source("foo", "command = \"asks\"");
+
+    script(user.start("foo"));
+    // Only one of the two streams is a terminal.
+    let log = fx.path("log");
+    let line = format!(
+        "cd {} && exec \"$AB\" run -- foo 2> {}",
+        user.project.display(),
+        log.display()
+    );
+    let (code, text) = Terminal::shell(fx, &line).end();
+    assert_eq!((code, asked(&text)), (70, 0), "{text}");
+    assert_eq!(asked(&fx.read(&log)), 1);
+    // The answer in the pipe stays there for the next reader.
+    let line = format!(
+        "cd {} && printf '1234\\n' | {{ \"$AB\" run -- foo; echo \"ended $?\"; cat; }}",
+        user.project.display()
+    );
+    let (_, text) = Terminal::shell(fx, &line).end();
+    assert!(text.ends_with("ended 70\r\n1234\r\n"), "{text}");
+    assert!(asked(&text) == 1 && !text.contains(RAN), "{text}");
+}
+
+/// VERIFIES tokens:secret-has-a-source
+#[test]
+fn limit_of_a_command_holds_after_the_end_of_the_start() {
+    let user = Logins::new();
+    let fx = &user.fx;
+    let numbers = fx.path("numbers");
+    // Both processes sleep longer than the test looks for them.
+    let body = format!(
+        "#!/bin/sh\nsleep 80 &\necho $$ $! > {}-$NAME\nexec sleep 80\n",
+        numbers.display()
+    );
+    fx.script("bin/slow", &body);
+    user.source("foo", "command = \"slow\"");
+    let runs = |processes: &[u32]| {
+        let mut texts = processes.iter().map(|&id| process_file(id, "cmdline"));
+        texts.any(|text| !text.is_empty())
+    };
+    let rows = ["TERM", "KILL"].map(|name| {
+        let mut start = user.start("foo").env("NAME", name).command();
+        start
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut start = Running(start.spawn().expect("the program starts"));
+        let file = format!("{}-{name}", numbers.display());
+        let line = until(LIMIT, "the command starts", || {
+            let text = fs::read_to_string(&file).ok()?;
+            text.ends_with('\n').then_some(text)
+        });
+        let begin = Instant::now();
+        let processes = line
+            .split_whitespace()
+            .map(|id| id.parse().expect("a number"));
+        let processes: Vec<u32> = processes.collect();
+        assert!(runs(&processes), "no command runs");
+        signal(name, start.0.id());
+        start.wait(LIMIT);
+        (name, begin, processes)
+    });
+    let left = rows.iter().filter(|(_, begin, processes)| {
+        while runs(processes) && begin.elapsed() < Duration::from_secs(34) {
+            thread::sleep(Duration::from_millis(50));
+        }
+        runs(processes)
+    });
+    let left: Vec<_> = left.map(|(name, ..)| *name).collect();
+    assert_eq!(left, [""; 0], "the command still runs after these signals");
+}
+
+/// VERIFIES tokens:secret-file-is-hidden-in-the-jail
+#[test]
+fn login_file_of_a_source_is_hidden() {
+    let user = Logins::new();
+    let fx = &user.fx;
+    let file = fx.write("~/secrets/login", &format!("{}\n", fx.secret("one")));
+    fs::set_permissions(&file, Permissions::from_mode(0o600)).expect("a mode");
+    fx.write("~/secrets/open", "open\n");
+    fx.script(
+        "bin/foo",
+        "#!/bin/sh\ngrep -q open ~/secrets/open && ! grep -q . ~/secrets/login && echo hidden\n",
+    );
+    let named = |lists: &str, path: &str| {
+        fx.config(&format!(
+            "[jail]\n{lists}[logins]\nfoo = {{ file = \"{path}\" }}\n"
+        ));
+    };
+    let config = |lists: &str| named(lists, "~/secrets/login");
+    config("show = [\"{bin}/\", \"~/secrets/\"]\n");
+    let two = fx.secret("two");
+    user.start("foo").go().exits(0).says(&["hidden"]);
+    let start = user.start("foo").env("FOO_TOKEN", &two);
+    start.go().exits(0).says(&["hidden"]);
+    let script = fx.bin.join("foo").display().to_string();
+    fx.jail(&user.project, &script)
+        .go()
+        .exits(0)
+        .says(&["hidden"]);
+
+    // The only way out is another place. No agent file can show this file.
+    config("show = [\"{bin}/\"]\nwrite = [\"~/secrets/\"]\n");
+    let outcome = user.start("foo").go().exits(78);
+    outcome
+        .stderr_says(&["secrets/login", "move"])
+        .never_says(&["hidden", "visible_reason"]);
+
+    // A session could turn a link on the way to the file. The real place is one
+    // way out.
+    let way = fx.link(fx.path("~/secrets"), "~/work/way");
+    let lists = "show = [\"{bin}/\", \"~/secrets/\"]\nwrite = [\"~/work/\"]\n";
+    named(lists, "~/work/way/login");
+    let turn = format!("ln -sfn ~/work ~/work/way; {RUNS}");
+    for start in [user.start("foo"), fx.jail(&user.project, &turn)] {
+        let outcome = start.go().exits(78);
+        assert_eq!(outcome.stdout, "");
+        let path = "~/work/way/login";
+        names_the_link(fx, &outcome, path, &["~/work/way"], "~/secrets/login");
+        assert_eq!(fs::read_link(&way).expect("the link"), fx.path("~/secrets"));
+    }
+    named(lists, "~/secrets/login");
+    user.start("foo").go().exits(0).says(&["hidden"]);
+}
+
+/// VERIFIES tokens:agent-login-has-a-source
+/// VERIFIES tokens:secret-file-is-hidden-in-the-jail
+#[test]
+fn link_that_comes_while_the_source_is_read_stops_the_start() {
+    let user = Logins::new();
+    let fx = &user.fx;
+    fx.write("~/secrets/login", &format!("{}\n", fx.secret("login")));
+    fx.mkdir("~/work");
+    hide_a_login(fx, "~/work/way/login");
+    let start = |command: &str| {
+        fx.config(&format!(
+            "[jail]\nshow = [\"{{bin}}/\", \"~/secrets/\"]\nwrite = [\"~/work/\"]\n\
+             [logins]\nfoo = {{ command = \"{command}\" }}\n"
+        ));
+        user.start("foo").go()
+    };
+    start("echo one").exits(0).says(&[RAN]);
+    // A session can do the same while the command runs.
+    let outcome = start("ln -s ~/secrets ~/work/way; echo one").exits(78);
+    names_the_link(
+        fx,
+        &outcome.never_says(&[RAN]),
+        "~/work/way/login",
+        &["~/work/way"],
+        "~/secrets/login",
+    );
+    // The same holds for a folder of the program itself.
+    fs::remove_file(fx.path("~/work/way")).expect("the link goes");
+    fx.set_env("XDG_STATE_HOME", fx.mkdir("~/state"));
+    let outcome = start("ln -s ~/gone ~/state/agents-bunker; echo one").exits(70);
+    outcome
+        .stderr_says(&["/state/agents-bunker"])
+        .never_says(&[RAN]);
+    assert!(!fx.exists("~/gone"), "the target of the link");
+}
+
+/// VERIFIES agents:token-variable-is-handed-over
+/// VERIFIES agents:sessions-have-a-folder-of-their-own
+#[test]
+fn key_of_a_login_closes_the_folder_of_logins() {
+    const REASON: &str = "The tool renews its login in this place";
+    let user = Logins::new();
+    let fx = &user.fx;
+    // Each command prints its folder of logins with the entries, and tries to write.
+    for name in ["foo", "bar"] {
+        fx.script(
+            format!("bin/{name}"),
+            "#!/bin/sh\necho \"$FOO_LOGIN\"; ls -A \"$FOO_LOGIN\"\n\
+             (echo a > \"$FOO_LOGIN/new\" && rm \"$FOO_LOGIN/new\") 2>/dev/null && echo writable; true\n",
+        );
+    }
+    fx.catalog(
+        "agents/foo",
+        &format!(
+            "description = \"Foo\"\ncommand = \"foo\"\nsession.folders = {{ FOO_LOGIN = \"login\" }}\n\
+             login = {{ files = [\"$FOO_LOGIN/auth\"], visible_reason = \"{REASON}\", token_env = \"FOO_TOKEN\", pipe_env = \"FOO_PIPE\" }}\n"
+        ),
+    );
+    let folder = format!("{CLIENTS}/foo/login");
+    let place = fx.path(&folder).display().to_string();
+    let closed = format!("{place}\n");
+    fx.config(BIN);
+    let outcome = user.start("foo").go().exits(0).stderr_says(&[REASON]);
+    assert_eq!(outcome.stdout, format!("{closed}writable\n"));
+
+    let calls = fx.path("calls");
+    let key = format!(
+        "{{ command = \"echo call >> {}; echo one\" }}",
+        calls.display()
+    );
+    let configure = |agents: &str, keys: &[&str]| {
+        let keys: Vec<String> = keys
+            .iter()
+            .map(|name| format!("{name} = {key}\n"))
+            .collect();
+        let keys = keys.concat();
+        fx.config(&format!("agents = {agents}\n{BIN}[logins]\n{keys}"));
+    };
+    for exists in [false, true] {
+        if exists {
+            fx.write(
+                format!("{folder}/auth"),
+                &format!("{}\n", fx.secret("login")),
+            );
+        }
+        fx.write(&calls, "");
+        configure("[\"foo\"]", &["foo"]);
+        let outcome = user.start("foo").go().exits(0).never_says(&[REASON]);
+        assert_eq!(outcome.stdout, closed, "{exists}");
+        // The key counts too where the session does not read its source.
+        let outcome = fx.jail(&user.project, "foo").go().exits(0);
+        assert_eq!(outcome.stdout, closed, "{exists}: a plain command");
+        // The file `bar` extends `foo` and shares its folder, but not its key.
+        let outcome = user.start("bar").go().exits(0).never_says(&[REASON]);
+        assert_eq!(outcome.stdout, closed, "{exists}: another agent");
+        outcome.stderr_says(&["foo", "logins.bar", "agents", "does not stay"]);
+        assert_eq!(fx.read(&calls), "call\n", "{exists}");
+
+        // Each of the two ways out ends the message.
+        configure("[\"foo\"]", &["foo", "bar"]);
+        let outcome = user.start("bar").go().exits(0);
+        outcome.never_says(&[REASON, "does not stay"]);
+        configure("[]", &["foo"]);
+        let outcome = user
+            .start("bar")
+            .go()
+            .exits(0)
+            .never_says(&["does not stay"]);
+        assert!(outcome.stdout.ends_with("writable\n"), "{outcome:#?}");
+        assert_eq!(outcome.stderr.contains(REASON), !exists, "{outcome:#?}");
+    }
+}
+
+/// VERIFIES tokens:agent-login-has-a-source
+#[test]
+fn missing_login_file_is_an_open_step() {
+    let user = Logins::new();
+    let missing = user.fx.path("secrets/missing").display().to_string();
+    user.source("foo", &format!("file = \"{missing}\""));
+    let outcome = user.fx.ab(&["setup", "--check"]).go().exits(0);
+    outcome.says(&[&missing, "foo make-token"]);
+}
+
+/// VERIFIES tokens:token-state-is-visible
+#[test]
+fn login_file_of_a_source_is_checked() {
+    let user = Logins::new();
+    let fx = &user.fx;
+    let login = fx.write("secrets/login", &format!("{}\n", fx.secret("one")));
+    let status = |file: &Path, id: &str| {
+        user.source("foo", &format!("file = \"{}\"", file.display()));
+        let checks = checks(fx);
+        let check = checks.iter().find(|check| check["id"] == id);
+        let check = check.unwrap_or_else(|| panic!("no {id}: {checks:?}"));
+        (check["status"].clone(), check.to_string())
+    };
+    for (bits, state) in [
+        (0o600, "pass"),
+        (0o640, "fail"),
+        (0o620, "fail"),
+        (0o604, "fail"),
+        (0o602, "fail"),
+    ] {
+        fs::set_permissions(&login, Permissions::from_mode(bits)).expect("a mode");
+        let (found, text) = status(&login, "secret-files-private");
+        assert_eq!(found, state, "{bits:o}: {text}");
+        assert_eq!(text.contains("chmod go="), state == "fail", "{text}");
+    }
+    let (state, text) = status(Path::new("/etc/passwd"), "secret-files-private");
+    assert_eq!(state, "fail", "{text}");
+    assert!(text.contains("another file"), "{text}");
+    let missing = fx.path("secrets/missing");
+    let (state, text) = status(&missing, "token-present");
+    assert_eq!(state, "fail", "{text}");
+    assert!(text.contains("secrets/missing"), "{text}");
+}
+
+/// VERIFIES tokens:agent-login-has-a-source
+#[test]
+fn next_login_of_an_agent_is_named() {
+    let user = Logins::new();
+    let fx = &user.fx;
+    let source = |token: Option<&str>| {
+        let start = fx.ab(&["doctor", "agents", "--json"]);
+        let start = match token {
+            Some(token) => start.env("FOO_TOKEN", token),
+            None => start,
+        };
+        let report = start.go().json();
+        let checks = report["checks"].as_array().expect("the checks");
+        let own = checks
+            .iter()
+            .filter(|check| check["id"] == "login-source")
+            .map(Value::to_string)
+            .filter(|text| text.contains("foo"));
+        own.collect::<String>()
+    };
+    let has = |text: &str, words: &[&str]| {
+        assert!(words.iter().all(|word| text.contains(word)), "{text}");
+    };
+    // No source at all.
+    fx.config(BIN);
+    has(&source(None), &["logins.foo", "foo make-token"]);
+    has(&source(Some(&fx.secret("two"))), &["FOO_TOKEN"]);
+    // The check runs no command.
+    let mark = fx.path("called");
+    user.source("foo", &format!("command = \"touch {}\"", mark.display()));
+    has(&source(None), &["logins.foo", "command"]);
+    assert!(!mark.exists());
 }
 
 /// VERIFIES tokens:secret-file-is-hidden-in-the-jail

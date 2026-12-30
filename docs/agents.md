@@ -192,9 +192,44 @@ A named agent with a token has no token and no login file where another agent st
 
 If your wrapper needs the browser login beside a named agent with a token, give the wrapper a login folder of its own under `session.folders`.
 
-Do not set a token under `jail.env` or `projects."<folder>".env`. It stays in the environment of each other session, and each process there can read it.
+Do not set a token under `jail.env` or `projects."<folder>".env`. It stays in the environment of each other session, and each process there can read it. [The key `logins.<agent>`](#a-token-from-a-file-or-a-command) is the better place.
 
 The agent itself holds the token. A command that the agent starts can possibly read it from the pipe, if the agent leaves the pipe open.
+
+### A token from a file or a command
+
+To keep the token out of your shell, name its source under `logins` in `~/.config/agents-bunker/config.toml`. The name of the key is the name of the agent file. The source is a file or a command:
+
+```toml
+[logins]
+claude = { file = "~/secrets/claude-token" }
+```
+
+```toml
+[logins]
+claude = { command = "pass show claude-token" }
+```
+
+At each start of that agent, the program reads the source on the host. The first line is the token, and the agent gets it through the pipe. A token under `env` wins over the one of your shell, and the one of your shell wins over `logins`. If one of the first two counts, the program does not read the source. The key counts for no other agent file, also not for one that extends `claude`. The agent file must name `login.token_env`.
+
+In each session, also where the program does not read the source, the key counts as a token. [The login file of the agent](#a-token-from-your-shell) is then hidden. If the token of one agent hides the login of the agent that you start, a message names both agents and the two ways out.
+
+For a `file`:
+
+- Only you can own, read, and write the file. If another user owns it, or its mode lets others read or write it, the start stops with exit code 78. `chmod go= <file>` corrects the mode. If the file is a link, the owner and the mode of its target count.
+- If the file is missing, or a variable in its path is not set or empty, the start stops with exit code 70.
+- Each session hides the file by [the rules for a secret file](./jail.md#a-secret-file).
+
+For a `command`:
+
+- The command runs with `sh` in the folder `/`. A relative path in it does not work, so write each full path.
+- The command gets the variables of your shell, because a password manager needs some of them.
+- The command must print its secret only to the standard output. If it fails, the program shows its error output, and says that it withholds the standard output.
+- The program accepts at most 64 KiB of output. For a `file` and a `command`, the first line has at most 8 KiB. If a source is empty, too long, or fails, the start stops with exit code 70.
+- If stdin and stderr are a terminal, the command can ask you there, with no time limit. Ctrl+C ends the command and the start.
+- If one of the two is no terminal, the command cannot ask, and it has 30 seconds. An example is `cat notes | agents-bunker run -- claude -p`. Unlock your password manager first. The limit holds also after the end of the start.
+- A process that leaves the process group of the command escapes this limit.
+- If stdin and stderr are a terminal, a stop signal to the start alone leaves the command alive.
 
 ### A visible login
 

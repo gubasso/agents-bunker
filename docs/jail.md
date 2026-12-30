@@ -6,6 +6,7 @@
 
 - `bwrap` from bubblewrap 0.12.0 or later, on the `PATH`. The Nix package brings it. An older one can follow a planted link while it builds the jail. A distribution can carry the repair for CVE-2026-87766 under an older number. The program refuses that package too.
 - `git`, on the `PATH`.
+- `sh`, and `timeout` from coreutils, on the `PATH`. Only [a `command` under `logins`](./agents.md#a-token-from-a-file-or-a-command) needs them.
 - A kernel that lets a user create user namespaces. A user namespace gives a program a view of its own without root.
 - A kernel with seccomp filters. Such a filter refuses named system calls to a program.
 - Linux 6.12 or later with Landlock on. Landlock is the part of the kernel that keeps the signals of a session inside it. With an older kernel or with Landlock off, set [`jail.processes`](#signals) to `manage`. A session there can end each of your programs and reach the abstract sockets of the host.
@@ -120,7 +121,7 @@ Hide a folder, and never a link to one, in place of a file. A hidden folder is e
 - A second hard link of a hidden file at another visible path still shows the content. Add a `!` line for that path too, or keep no hard link to a secret.
 - The removal of a folder with a hidden file fails.
 - A move into another writable folder copies the folder with an empty file in place of the hidden one. The content stays at the old place, so nothing is lost.
-- If the hidden files, the protected paths, the other files in an open folder of a [secret file](#a-secret-file-of-a-service), and the variables of the session are together more than `bwrap` can take, the start stops with exit code 78. In a session with 165 variables, about 2750 hidden files fit, and one less for each more variable. The program protects about five places in each repository of an open folder, except in one inside another checkout. So about 550 repositories fit where the session has 162 variables and hides no file. Hidden files make this number smaller. There are four ways out. Hide a folder in place of its files, use a narrower line of `write`, set fewer variables, or delete or move what does not belong in the fullest folder. The message names the folder that directly holds the most of these files and folders. It does not count what the program protects by itself, such as the hooks of a repository. The lines can be in the configuration or in an own copy of the catalog file.
+- If the hidden files, the protected paths, the other files in an open folder of a [secret file](#a-secret-file), and the variables of the session are together more than `bwrap` can take, the start stops with exit code 78. In a session with 165 variables, about 2750 hidden files fit, and one less for each more variable. The program protects about five places in each repository of an open folder, except in one inside another checkout. So about 550 repositories fit where the session has 162 variables and hides no file. Hidden files make this number smaller. There are four ways out. Hide a folder in place of its files, use a narrower line of `write`, set fewer variables, or delete or move what does not belong in the fullest folder. The message names the folder that directly holds the most of these files and folders. It does not count what the program protects by itself, such as the hooks of a repository. The lines can be in the configuration or in an own copy of the catalog file.
 
 A later line shows the files of one folder again. This example hides each `.key` file, except those in a folder `testdata`:
 
@@ -197,9 +198,9 @@ Keep the two login files of git, `~/.git-credentials` and `~/.config/git/credent
 
 Move the file out of the visible folder, or take it out of the list. To hide the file alone is not enough, because a program of the host can replace it.
 
-### A secret file of a service
+### A secret file
 
-The jail hides each file with a secret of a service in the configuration, also in a folder that a list opens. These are the `file` of a `token` and of a `signing_key`, the `key`, and the configuration of rclone of a storage service. That last one is `$XDG_CONFIG_HOME/rclone/rclone.conf`, and `rclone_config` names a file at another place. The session sees the other files of the folder. The jail hides the file at its own place and at the place to which its link leads at the start. A file that a program of the host replaces or creates at one of these places stays hidden.
+The jail hides each file with a secret that the configuration names, also in a folder that a list opens. These are the `file` under [`logins`](./agents.md#a-token-from-a-file-or-a-command), the `file` of a `token` and of a `signing_key`, the `key`, and the configuration of rclone of a storage service. That last one is `$XDG_CONFIG_HOME/rclone/rclone.conf`, and `rclone_config` names a file at another place. The session sees the other files of the folder. The jail hides the file at its own place and at the place to which its link leads at the start. A file that a program of the host replaces or creates at one of these places stays hidden.
 
 The start stops with exit code 78 in these cases:
 
@@ -213,7 +214,7 @@ Where the folder of the file does not exist at the start, a command can read the
 
 ### A link to a secret
 
-Name the real place of a secret. Open no folder that holds one. This holds for the secret file of a service and for each login file that an agent file hides.
+Name the real place of a secret. Open no folder that holds one. This holds for each secret file that the configuration names and for each login file that an agent file hides.
 
 If a link on the way to the file stands in a place that a session can write, each start stops with exit code 78, wherever it starts. First make sure that the link leads to the right place. Then write the real place, or move the link to a place that does not count for this stop. Such a place is outside each project, each folder that a line of `write` opens or counts for, `saves/`, and each folder of the sessions. The message names the link and the place to which it leads.
 

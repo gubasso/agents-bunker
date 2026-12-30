@@ -4,3 +4,4 @@
 pub mod bubblewrap;
 pub mod files;
 pub mod git;
+pub mod secret;

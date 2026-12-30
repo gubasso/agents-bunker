@@ -49,6 +49,7 @@ pub fn check(document: &Document, config: &Config, catalog: &Catalog) -> Result<
         }
     }
     found.projects(config, used.as_ref().ok());
+    found.logins(config, used.as_ref().ok());
 
     let mut problems = found.problems;
     problems.sort_by_key(|problem| problem.line);
@@ -234,6 +235,17 @@ impl Found<'_> {
             if let Some(name) = &large_files.tool {
                 let path = ["projects", folder, "large_files", "tool"];
                 self.kind(&path, name, used, ToolKind::LargeFiles, "large-files");
+            }
+        }
+    }
+
+    /// SATISFIES tokens:agent-login-has-a-source
+    fn logins(&mut self, config: &Config, used: Option<&InUse>) {
+        for name in config.logins.keys() {
+            let path = ["logins", name].map(str::to_owned);
+            let has_token = |used: &InUse| used.agent(name).token_env().is_some();
+            if self.entry(Kind::Agents, name, &path) && !used.is_none_or(has_token) {
+                self.add(&path, Fault::NoToken);
             }
         }
     }

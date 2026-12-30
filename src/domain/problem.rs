@@ -58,6 +58,8 @@ pub enum Fault {
     },
     /// No storage service has the name.
     NoStorage,
+    /// The agent file names no login variable.
+    NoToken,
     /// Another service has the port.
     SamePort { other: Key },
     /// Another file sets the variable to another value.
@@ -175,6 +177,7 @@ impl Problem {
                 format!("`{key}` names `{entry}`, which is not of the kind `{expected}`")
             }
             Fault::NoStorage => format!("`{key}` names no storage service"),
+            Fault::NoToken => format!("`{key}` names an agent file with no `login.token_env`"),
             Fault::SamePort { other } => format!("`{key}` is the port of `{other}` too"),
             Fault::TwoValues { variable, files } => format!(
                 "`{}` and `{}` set the variable `{}` to different values",
@@ -214,7 +217,7 @@ impl Problem {
             Fault::Unknown {
                 instead: Some(name),
             } => format!("write `{name}` in place of the last part of `{key}`"),
-            Fault::Unknown { instead: None } => format!("remove `{key}`"),
+            Fault::Unknown { instead: None } | Fault::NoToken => format!("remove `{key}`"),
             Fault::Missing => format!("add `{key}`"),
             Fault::NoEntry { .. } => {
                 "run `agents-bunker catalog list`, and write one of its names".to_owned()

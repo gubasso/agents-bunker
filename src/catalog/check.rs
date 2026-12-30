@@ -156,6 +156,12 @@ impl<'a> Agent<'a> {
         let name = |(_, file): (_, &'a AgentFile)| file.login.pipe_env.as_ref();
         self.files().find_map(name).map(VariableName::as_str)
     }
+
+    /// What the user does to get a login token.
+    pub fn token_step(&self) -> Option<&'a str> {
+        self.files()
+            .find_map(|(_, file)| file.login.token_step.as_deref())
+    }
 }
 
 fn read_all<T: CatalogFile>(

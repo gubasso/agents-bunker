@@ -81,3 +81,4 @@ files = [
 visible_reason = "Claude Code renews its login there, so all sessions share one login, apart from the one on the host. The settings are still those of the host."
 token_env = "CLAUDE_CODE_OAUTH_TOKEN"
 pipe_env = "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"
+token_step = "claude setup-token"

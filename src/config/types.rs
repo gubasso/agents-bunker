@@ -32,6 +32,10 @@ pub struct Config {
     #[serde(default)]
     #[schemars(extend("x-part" = "<name>"))]
     pub services: BTreeMap<String, Service>,
+    /// The source of the login token of an agent.
+    #[serde(default)]
+    #[schemars(extend("x-part" = "<agent>"))]
+    pub logins: BTreeMap<String, SecretSource>,
     #[serde(default)]
     #[schemars(extend("x-part" = "\"<folder>\""))]
     pub projects: BTreeMap<String, Project>,
@@ -283,7 +287,7 @@ pub enum SettingValue {
     Number(i64),
 }
 
-/// Where a secret comes from.
+// Where a secret comes from. The comment is not for a user, because each key has its own.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[schemars(
