@@ -102,7 +102,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::user_decides_where
 
 ### `setup:setup-refuses-in-the-jail` — Setup refuses inside the jail
 
-If `agents-bunker setup` or one of its subcommands runs inside the jail, then the program MUST exit with 77 and tell the agent to ask the user, except with `--check` or `--print` and for `setup tools`, which change nothing. The user documentation says that an agent outside the jail of the program can run `setup`, as it can run any other command there.
+If `agents-bunker setup` or one of its subcommands runs inside the jail, then the program MUST exit with 77 and tell the agent to ask the user, except with `--check` or `--print`, which change nothing. The user documentation says that an agent outside the jail of the program can run `setup`, as it can run any other command there.
 
 #### Scenario: An agent runs the setup
 

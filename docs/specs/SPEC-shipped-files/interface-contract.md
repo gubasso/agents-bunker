@@ -171,17 +171,17 @@ These entries serve `shipped-files:gitlab-commands-count-as-actions`. They match
 
 These files serve `shipped-files:starting-set-of-tools`.
 
-| Name        | Kind          | Detection                               |
-| ----------- | ------------- | --------------------------------------- |
-| `direnv`    | `tool`        | `.envrc`                                |
-| `nix`       | `tool`        | `flake.nix`, `shell.nix`, `default.nix` |
-| `uv`        | `tool`        | `uv.lock`                               |
-| `cargo`     | `tool`        | `Cargo.toml`                            |
-| `prek`      | `tool`        | `.pre-commit-config.yaml`, `prek.toml`  |
-| `just`      | `tool`        | `justfile`, `Justfile`, `.justfile`     |
-| `git-annex` | `large-files` | the branch `git-annex`                  |
-| `dvc`       | `large-files` | `.dvc/`                                 |
-| `rclone`    | `large-files` | none                                    |
+| Name        | Kind          |
+| ----------- | ------------- |
+| `direnv`    | `tool`        |
+| `nix`       | `tool`        |
+| `uv`        | `tool`        |
+| `cargo`     | `tool`        |
+| `prek`      | `tool`        |
+| `just`      | `tool`        |
+| `git-annex` | `large-files` |
+| `dvc`       | `large-files` |
+| `rclone`    | `large-files` |
 
 The file `git-annex` sets two git settings of the session. `annex.security.allowed-ip-addresses` is `127.0.0.2 127.0.0.3`, because git-annex refuses a local server without it. `annex.cachecreds` is `false`, so git-annex stores no login in the clone. The user documentation says that git-annex in the shell of the user refuses the local address until the user sets the first one there. It says that `git annex initremote` and `git annex enableremote` fail in a session, because `.git/config` is read-only, so the user runs them outside. It also says that git-annex makes the `.git` of a linked worktree a symbolic link, so a session in the worktree cannot write the git folder by itself, and a session in the main checkout cannot write the worktree. A line of `jail.write` that names the main checkout opens the first one, and a line that names the worktree opens the second one.
 

@@ -12,7 +12,7 @@ The public interface of `SPEC-setup.md`.
 | `agents-bunker setup`  | `--remove`       | none  | off     | `setup:removal-leaves-the-files-of-the-user` |
 | `agents-bunker status` | none             | none  | none    | `setup:status-names-each-listener`           |
 
-The other commands of `setup` are `setup tools`, `setup token`, and `setup skills`, each in the contract of its domain.
+The other commands of `setup` are `setup token` and `setup skills`, each in the contract of its domain.
 
 ## File formats
 

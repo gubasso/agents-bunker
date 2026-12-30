@@ -93,13 +93,15 @@ Verify: reviewer confirms that a run of the skill on a host with plain files and
 
 When a project uses a tool that the catalog does not have, the skill `agents-bunker-setup` MUST read the documentation of the tool, ask the user, and write a user file only after a yes.
 
+For the tools of the catalog, the skill reads `agents-bunker catalog list tools`, looks for their signs in the projects, and proposes the names under `tools`, or under `large_files` of the project for a tool of the kind `large-files`. It starts no git for this. Where no sign fits, it asks the user which tools the project uses. The signs are `.envrc` (`direnv`), `flake.nix`, `shell.nix`, or `default.nix` (`nix`), `uv.lock` (`uv`), `Cargo.toml` (`cargo`), `.pre-commit-config.yaml` or `prek.toml` (`prek`), `justfile`, `Justfile`, or `.justfile` (`just`), `.git/annex/` (`git-annex`), and `.dvc/` (`dvc`).
+
 #### Scenario: A tool with no entry
 
 - GIVEN a project uses a tool that no catalog file names
 - WHEN the user asks an agent to set it up
 - THEN the agent shows the paths and variables with the source of each, and writes `tools/<name>.toml` after a yes
 
-Verify: reviewer confirms that a run of the skill for an unknown tool names its sources and waits for the yes
+Verify: reviewer confirms that a run of the skill for an unknown tool names its sources and waits for the yes, and that a run proposes the tools of the catalog by their signs
 
 ### `skills:setup-skill-checks-the-agents` — The setup skill checks each agent
 
@@ -217,7 +219,7 @@ Verify: reviewer confirms that a run with a planted host name and path shows a t
 | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `skills:setup-skill-covers-the-whole-life`        | The skill holds each task, and each task ends with a command that proves its result                                                                                                                              |
 | `skills:setup-skill-fits-each-kind-of-user`       | A run of the skill on a host with plain files and one with generated files changes the right file on each                                                                                                        |
-| `skills:setup-skill-researches-an-unknown-tool`   | A run of the skill for an unknown tool names its sources and waits for the yes                                                                                                                                   |
+| `skills:setup-skill-researches-an-unknown-tool`   | A run of the skill for an unknown tool names its sources and waits for the yes, and a run proposes the tools of the catalog by their signs                                                                       |
 | `skills:setup-skill-checks-the-agents`            | A run of the skill finds a planted problem in the configuration of each shipped agent, and adds the sandbox of Claude Code only after a yes                                                                      |
 | `skills:setup-skill-proposes-the-personal-values` | The skill assumes no folder and no tool except `annex/creds` and `annex/ssh` of git-annex, reads no file in them, and says that a secret that the shell holds, and that the user did not list, reaches the agent |
 | `skills:setup-skill-names-the-host-conditions`    | The skill and the user documentation hold the three conditions, each with its steps, and the skill holds the step for the backup of the keys and the question on the terminal                                    |

@@ -98,7 +98,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=program::help_on_every_co
 
 When the user passes `--json` to a command that reads, the program MUST print one JSON object on stdout with the field `schema_version` set to 1.
 
-`catalog view` and `config migrate` print a TOML file and have no `--json`. Of the setup, only `setup --print`, `setup skills --print`, and `setup tools` have it.
+`catalog view` and `config migrate` print a TOML file and have no `--json`. Of the setup, only `setup --print` and `setup skills --print` have it.
 
 A field keeps its name and its type for as long as `schema_version` stays the same. A new field leaves that number as it is, so a reader ignores a field that it does not know.
 

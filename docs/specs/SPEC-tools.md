@@ -6,7 +6,6 @@
 - [Requirements](#requirements)
   - [`tools:listed-tool-opens-in-each-session` — A listed tool works in each session](#toolslisted-tool-opens-in-each-session--a-listed-tool-works-in-each-session)
   - [`tools:tool-file-activates-nothing` — A tool file activates nothing](#toolstool-file-activates-nothing--a-tool-file-activates-nothing)
-  - [`tools:tools-are-proposed-from-the-projects` — The program proposes tools from the files of the projects](#toolstools-are-proposed-from-the-projects--the-program-proposes-tools-from-the-files-of-the-projects)
   - [`tools:large-files-tool-is-per-project` — Each project has its own large file tool](#toolslarge-files-tool-is-per-project--each-project-has-its-own-large-file-tool)
   - [`tools:no-large-files-tool-by-default` — No large file tool is set up by default](#toolsno-large-files-tool-by-default--no-large-file-tool-is-set-up-by-default)
 
@@ -20,7 +19,7 @@ What the program knows about the development tools and the large file tools of t
 
 ### `tools:listed-tool-opens-in-each-session` — A listed tool works in each session
 
-Where the configuration lists a tool under `tools`, the jail MUST open the paths, show the client files, and set the variables of its tool file in each session.
+Where the configuration lists a tool under `tools`, the jail MUST open the paths, show the client files, and set the variables of its tool file in each session. The user documentation lists the names of the shipped tool files. It says that a line of `jail.show` or `jail.write` opens the login file of a tool, and that each session can then read that login.
 
 #### Scenario: The package cache of a tool
 
@@ -42,18 +41,6 @@ The program MUST leave the start of each project environment to the tool of the 
 
 Verify: `cargo nextest run --test acceptance -E 'test(=tools::tool_file_activates_nothing)'`
 
-### `tools:tools-are-proposed-from-the-projects` — The program proposes tools from the files of the projects
-
-When the user runs `agents-bunker setup tools`, the program MUST name each shipped or user tool whose detection file is in a project, and print the lines to add to the configuration.
-
-#### Scenario: Two projects
-
-- GIVEN `~/Projects/a` holds `uv.lock` and `~/Projects/b` holds `.dvc/`
-- WHEN the user runs `agents-bunker setup tools`
-- THEN the output proposes `uv` for `a` and `dvc` for `b`, and no configuration file changed
-
-Verify: `cargo nextest run --test acceptance -E 'test(=tools::tools_are_proposed_from_the_projects)'`
-
 ### `tools:large-files-tool-is-per-project` — Each project has its own large file tool
 
 Where the configuration of a project names a tool and a storage service under `large_files`, the jail MUST set up that tool for that service in the sessions of that project only.
@@ -72,10 +59,10 @@ Verify: `cargo nextest run --test acceptance -E 'test(=tools::large_files_tool_i
 
 Where the configuration of a project names no large file tool, the program MUST set up none.
 
-#### Scenario: A detected tool with no approval
+#### Scenario: A large file tool that the user did not name
 
 - GIVEN a project has a `git-annex` branch, and the configuration does not name the project
 - WHEN a session starts there
-- THEN it has no storage variable, and `agents-bunker setup tools` proposes `git-annex`
+- THEN it has no storage variable
 
 Verify: `cargo nextest run --test acceptance -E 'test(=tools::no_large_files_tool_by_default)'`

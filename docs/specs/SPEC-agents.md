@@ -144,7 +144,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=agents::token_variable_is
 
 ### `agents:needed-login-is-an-accepted-risk` — A login that must be visible is a stated risk
 
-Where an agent or a tool needs its login file in the jail, its catalog file MUST name the file and the reason, and `agents-bunker doctor agents` lists both as an accepted risk.
+Where an agent needs its login file in the jail, its agent file MUST name the file and the reason, and `agents-bunker doctor agents` lists both as an accepted risk.
 
 The jail shows the login file itself and never a copy, because a copy is out of date after the agent renews its login. For an agent with a folder of `agents:sessions-have-a-folder-of-their-own`, it is the login file in that folder, which the user makes with one login in a session. Where a session can write such a file, the user documentation says in plain words that a command can put another account there, for each agent, and that later conversations then go to that account. For the commands of Codex, `shipped-files:codex-commands-cannot-read-the-login` holds.
 

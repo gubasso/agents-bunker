@@ -26,7 +26,7 @@
 
 ## Purpose
 
-What the files that come with the program promise for each named agent, tool, and service. Every other spec holds for any product, and only this one gives a rule to a named one. A user can replace each of these files, by `catalog:user-file-replaces-the-shipped-one`. The names, the ports, the actions, and the detection of each file are in [the interface contract](./SPEC-shipped-files/interface-contract.md).
+What the files that come with the program promise for each named agent, tool, and service. Every other spec holds for any product, and only this one gives a rule to a named one. A user can replace each of these files, by `catalog:user-file-replaces-the-shipped-one`. The names, the ports, and the actions of each file are in [the interface contract](./SPEC-shipped-files/interface-contract.md).
 
 ## Requirements
 
