@@ -51,7 +51,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=storage::any_remote_of_rc
 
 The jail MUST hide the rclone configuration that a storage service uses, by `tokens:secret-file-is-hidden-in-the-jail`.
 
-This is the file of `rclone_config`. The program gives its path to rclone in each call, because rclone by itself looks in more than one place, and the file in use must be the hidden one. The user documentation says to set `rclone_config` where the file is in another place.
+This is the file of `rclone_config`. The program gives its path to rclone in each call, because rclone by itself looks in more than one place, and the jail hides only the file of this path. The user documentation says to set `rclone_config` where the file is in another place.
 
 #### Scenario: Read the encryption key
 

@@ -191,6 +191,8 @@ The list also holds one risk of each session: the host can later start or trust 
 
 Two more risks come from links. Where a path of the configuration or of a catalog file leads through a link into a project, a session in that project can lead the path to another folder. A line of `show` or `write` opens nothing behind a link below a projects folder, by `jail:links-stay-links`. A read that gives only a name or a yes or no, such as that of `agents-bunker doctor agents`, can follow a link of a session.
 
+The list also says that each protection of a place behind a link counts for the place at the start of the session. Where the host points the link to a new place, that place can have no protection until the next start.
+
 #### Scenario: A private process table
 
 - GIVEN a private process table hides other processes, and it breaks tools that find a session by its process id
