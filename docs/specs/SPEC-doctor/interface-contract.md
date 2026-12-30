@@ -53,7 +53,7 @@ A check id is stable. The side says where the check runs.
 | `agents`  | `skills-current`       | both | soft | `skills:skills-match-the-program`              |
 | `agents`  | `safeguard-entry`      | both | note | `safeguard:agent-file-holds-the-hook-entry`    |
 
-`layout-holds` fails where a writable path of the layout is missing or read-only, where a folder of `jail.projects` is missing, where a read-only path or a folder of `jail.projects` outside the write set is writable, or where a variable that `jail:host-sockets-are-closed` removes is set. It writes nothing.
+`layout-holds` fails where a writable path of the layout is missing, except a login file of the host that an agent file names under `login.files`, where one is read-only, where a folder of `jail.projects` is missing, where a read-only path or a folder of `jail.projects` outside the write set is writable, or where a variable that `jail:host-sockets-are-closed` removes is set. It writes nothing.
 
 While the configuration holds an error, only these checks run: `config-valid`, `system-supported`, `protocols-file`, `terminal-injection`, `desktop-closed`, and `skills-current`. Each one still runs only on its side and in its category, and `config-valid` runs with each category. `skills-current` then covers only the agents whose command is on the host.
 

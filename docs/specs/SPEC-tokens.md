@@ -178,9 +178,9 @@ A missing login file of git never stops the start. A `credentials` or `~/.git-cr
 
 #### Scenario: A link in a folder of another agent
 
-- GIVEN the agent file `foo`, which is not in use, has `FOO_HOME = "data"` and `FOO_LOGIN = "~/.foo-login"` under `session.folders`, and names `$FOO_LOGIN/login` under `login.files`, with a reason. `jail.show` opens `~/secrets/`, which holds `jira`. `clients/foo/data/s` and `~/.foo-login/s` are links to `~/secrets`
-- WHEN the user runs `agents-bunker run -- true` with a service that names `jira` through the first link, and then again with one that names it through the second link
-- THEN each exit code is 78, and stderr names the link of that start and its real place
+- GIVEN the agent file `foo`, which is not in use, has `FOO_HOME = "data"` under `session.folders`. `jail.show` opens `~/secrets/`, which holds `jira`. `clients/foo/data/s` is a link to `~/secrets`
+- WHEN the user runs `agents-bunker run -- true` with a service that names `jira` through that link
+- THEN the exit code is 78, and stderr names the link and its real place
 
 #### Scenario: A login in a hidden folder
 
