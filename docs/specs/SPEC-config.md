@@ -227,9 +227,9 @@ A table `projects."<folder>"` counts only where its name passes the test for lin
 
 #### Scenario: A linked worktree
 
-- GIVEN `~/Projects/foo` has the linked worktree `foo@fix`, and `projects."~/Projects/foo".env` sets `TEST_SERVER`
+- GIVEN `~/Projects/foo` has the linked worktree `foo@fix`, `projects."~/Projects/foo".env` sets `TEST_SERVER`, and `projects."~/Projects/foo".processes` is `manage`
 - WHEN a session starts in `foo@fix`, and the user runs `agents-bunker config list --json` there
-- THEN the session has `TEST_SERVER`, and `context.project` is the path of `foo`
+- THEN the session has `TEST_SERVER`, `context.project` is the path of `foo`, and `jail.processes` is `manage` with the level `project`
 
 #### Scenario: A linked worktree of a bare repository
 

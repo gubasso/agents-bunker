@@ -142,7 +142,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=program::output_holds_no_
 
 If the host is not Linux with a systemd user manager, then the program MUST stop each command on the host with exit code 69 and name what is missing, except `doctor`, each form of the help, and `--version`.
 
-In the jail, no command needs the user manager.
+In the jail, no command needs the user manager. The user documentation says that the default of `jail.processes` needs Linux 6.12 with Landlock on, and that a host with an older kernel or with Landlock off needs `manage`, by `jail:network-and-processes-are-shared`. It also says what this costs there: a session can end each program of the user and reach the abstract sockets of the host.
 
 #### Scenario: A host with no user manager
 

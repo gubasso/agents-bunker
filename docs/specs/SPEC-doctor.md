@@ -109,7 +109,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=doctor::only_enabled_part
 
 While it checks the host, the program MUST prove with a real start that the jail works, and that the kernel refuses terminal injection. Where the kernel refuses user namespaces, `jail-starts` names each kernel setting that refuses them, its value, and the value to set.
 
-Where the start fails, `jail-starts` prints the first line of the error of `bwrap`. Where the kernel has no setting against terminal injection, as before Linux 6.2, `terminal-injection` fails too, and the next step is a newer kernel.
+Where the start fails, `jail-starts` prints the first line of the error of `bwrap`, except where `see` cannot start: it then names the cause and `manage`, by `jail:network-and-processes-are-shared`. Where the kernel has no setting against terminal injection, as before Linux 6.2, `terminal-injection` fails too, and the next step is a newer kernel.
 
 #### Scenario: A kernel that allows terminal injection
 
