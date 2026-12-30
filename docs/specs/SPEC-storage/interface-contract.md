@@ -30,7 +30,7 @@ A remote of another type does not count, also where it leads to an encrypted one
 
 ## Machine output
 
-### `http://127.0.0.1:<port>/`
+### `http://127.0.0.2:<port>/`
 
 - Stream: HTTP with WebDAV
 - Format: the user name `agents-bunker` and the password `agents-bunker`, as basic authentication

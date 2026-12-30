@@ -40,11 +40,11 @@ Verify: `cargo nextest run --test acceptance -E 'test(=program::agent_holds_no_c
 
 The jail MUST refuse each request of a command that asks the kernel to put input into the terminal of the host, also where the kernel setting `dev.tty.legacy_tiocsti` is `1`.
 
-Where that setting is `0`, the command keeps the terminal in which the session started. When the size of its window changes, the command learns the new size, and the interrupt key of the user reaches it. A command that leaves the terminal in its normal mode can end on that key with no time to save, because the 5 seconds of `jail:stop-signal-reaches-the-command` do not cover this key. On a text console, the refusal holds from Linux 6.7. The user documentation states both limits, and what a session loses where the setting is `1`.
+Where that setting is `0`, the command keeps the terminal in which the session started. When the size of its window changes, the command learns the new size, and the interrupt key of the user reaches it. A command that leaves the terminal in its normal mode can end on that key with no time to save, because the 30 seconds of `jail:stop-signal-reaches-the-command` do not cover this key. On a text console, the refusal holds from Linux 6.7. The user documentation states both limits, and what a session loses where the setting is `1`.
 
-This rule does not cover a terminal that takes commands from the output of a program. The user documentation says that a session can start a program on the host through such a terminal. It names kitty, and as the way out `allow_remote_control` set to `no` or `socket-only`, and `allow_cloning` set to `ask` or `no`. With `allow-passthrough` of tmux set to `on` or `all`, the output of a session also reaches a kitty around it, and the way out is `off`. GNU screen with support for several users possibly takes such commands too, and the way out is its access list for the pseudo-user `:window:`. All of this comes from the public documentation and is not measured.
+This rule does not cover a terminal that takes commands from the output of a program. The user documentation says that a session can start a program on the host through such a terminal. It says that the control sequences in that output reach the terminal unchanged, and that a kitty with `allow_remote_control` set to `yes` carries out each command in them with no question. For kitty, it names as the way out `allow_remote_control` set to `no` or `socket-only`, and `allow_cloning` set to `ask` or `no`. With `allow-passthrough` of tmux set to `on` or `all`, the output of a session also reaches a kitty around it, and the way out is `off`. GNU screen with support for several users possibly takes such commands too, and the way out is its access list for the pseudo-user `:window:`. All of this comes from the public documentation and is not measured.
 
-Where the command keeps the terminal, ctrl-z works as with no jail, in both modes of `jail.processes`, also where a script starts the session. Where the command stops its whole process group, the shell of the user shows its prompt, and `fg` continues the command. The user documentation says that a session shares this terminal. So a command can make another job of the terminal the foreground job and end it with the interrupt key.
+Where the command keeps the terminal, ctrl-z works as with no jail, in both modes of `jail.processes`, also where a script starts the session, with one limit. Where the command stops its whole process group, the shell of the user shows its prompt, and `fg` continues the command. Where a command stops only itself, as `suspend` of a shell does, the shell of the user shows no prompt. In the normal mode of the terminal, ctrl-z always stops the whole group, and Claude Code and Codex stop theirs. The user documentation states this limit. The user documentation says that a session shares this terminal. So a command can make another job of the terminal the foreground job and end it with the interrupt key.
 
 #### Scenario: A command types for the user
 
@@ -137,6 +137,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=program::an_error_names_i
 ### `program:output-holds-no-secret` — No output holds a secret
 
 The program MUST print the source of a secret in place of its value in each output, log, and error.
+
+The one exception is the error output of a command under `logins.<agent>`, which passes unchanged, by `tokens:agent-login-has-a-source`. The user documentation says that such a command must print its secret only to the standard output.
 
 #### Scenario: An error about a token
 

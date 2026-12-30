@@ -36,13 +36,13 @@ The local server that stands between an agent and each service: where it listens
 
 ### `gateway:one-local-port-per-service` — Each enabled service has one local port
 
-While the gateway runs, the gateway MUST listen on one port of `127.0.0.1` for each enabled service, and on no other network address.
+While the gateway runs, the gateway MUST listen on one port of its local address for each enabled service, and on no other network address. The local address is `127.0.0.2`, or `127.0.0.3` where the service file names it under `local_host`, as the file `github` does. The user documentation says that a user whose own network needs a proxy adds `127.0.0.2` and `127.0.0.3` to `NO_PROXY`.
 
 #### Scenario: Another machine of the network
 
 - GIVEN GitHub is enabled on its port
 - WHEN another machine opens that port on the network address of the host
-- THEN the connection is refused, and `127.0.0.1` answers
+- THEN the connection is refused, and on the host, `127.0.0.3` answers and `127.0.0.1` does not
 
 Verify: `cargo nextest run --test acceptance -E 'test(=gateway::one_local_port_per_service)'`
 
@@ -118,7 +118,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::ambiguous_reques
 
 ### `gateway:unknown-host-is-refused` — A request for an unknown host is refused
 
-If the name in the `Host` of a request is not `127.0.0.1`, not `localhost`, and not a name under `hosts` in its service file, then the gateway MUST answer 403 and send nothing to the service. The gateway compares the name without its port and without regard to case.
+If the name in the `Host` of a request is not `127.0.0.2`, not `127.0.0.3`, and not a name under `hosts` in its service file, then the gateway MUST answer 403 and send nothing to the service. The gateway compares the name without its port and without regard to case.
 
 #### Scenario: A client that names another server
 

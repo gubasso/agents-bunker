@@ -10,9 +10,9 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Instant;
 
-use crate::support::fixture::{RAN, RUNS, Start, host_with_other_etc, kill, test_tool};
+use crate::support::fixture::{Outcome, RAN, RUNS, Start, host_with_other_etc, kill, test_tool};
 use crate::support::http::{Answer, Server};
-use crate::support::process::{LIMIT, Running, Session, process_file, signal};
+use crate::support::process::{LIMIT, Running, Session, descendants, process_file, signal};
 use crate::support::terminal::Terminal;
 use crate::support::{Fixture, until};
 
@@ -147,6 +147,17 @@ fn newer_version(text: &str) -> Option<&str> {
 fn failed_start_runs_nothing() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
+
+    // No variable can hold the character that ends an argument of `bwrap`.
+    let start = |value: &str| {
+        fx.config(&format!("[jail.env]\nA = \"{value}\"\n"));
+        fx.jail(&project, RUNS).go()
+    };
+    start("first").exits(0);
+    let outcome = start("first\\u0000--setenv\\u0000B\\u0000second").exits(70);
+    outcome.never_says(&[RAN, "first", "setenv", "second"]);
+    fx.config("");
+
     // An outer sandbox makes the kernel refuse each new user namespace.
     let no_namespaces = [
         "bwrap",
@@ -752,17 +763,34 @@ fn tracked_file_can_be_hidden_and_too_many_files_cannot() {
     let lines = "\"~/data/\", \"!*.key\", \"!.env\"";
     fx.config(&format!("[jail]\nshow = [{lines}]\n"));
     let outcome = fx.jail(&project, RUNS).go().exits(78);
-    // The message names no line and no number.
-    let outcome = outcome.never_says(&[RAN, "*.key", "5000"]);
+    names_a_number(&outcome, 5000);
+    // The message names no line.
+    let outcome = outcome.never_says(&[RAN, "*.key"]);
     // The narrower line can be in the configuration or in a catalog file.
     let outcome = outcome.never_says(&["jail.write"]);
-    outcome.stderr_says(&["too many", "folder", "narrower", "write"]);
+    outcome.stderr_says(&["folder", "narrower", "write", "variables"]);
 
     fx.config(&format!("[jail]\nshow = [{lines}, \"!~/data/\"]\n"));
     let outcome = fx.jail(&project, "git status").go().exits(0);
     let changed = |line: &str| line.contains("modified") && line.contains(".env");
     assert!(outcome.stdout.lines().any(changed), "{outcome:#?}");
     assert_eq!(fx.read(project.join(".env")), "content\n");
+
+    // The same session does not start with too many variables of the caller.
+    let start = (0..3100).fold(fx.jail(&project, RUNS), |start, number| {
+        start.env(&format!("MORE_{number}"), "x")
+    });
+    let outcome = start.go().exits(78).never_says(&[RAN]);
+    names_a_number(&outcome, 3100);
+    outcome.stderr_says(&["variables"]);
+}
+
+/// The program and the start add some of their own to what the test made.
+#[track_caller]
+fn names_a_number(outcome: &Outcome, least: u32) {
+    let mut numbers = outcome.stderr.split(|sign: char| !sign.is_ascii_digit());
+    let near = |number: &str| (least..least + 200).contains(&number.parse().unwrap_or(0));
+    assert!(numbers.any(near), "no number from {least}: {outcome:#?}");
 }
 
 /// VERIFIES jail:user-extends-the-layout
@@ -2650,6 +2678,34 @@ fn signals_reach_the_own_session() {
 
 /// VERIFIES jail:network-and-processes-are-shared
 #[test]
+fn missing_command_keeps_signals_inside() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    // Where a shell of the program is bash, it runs this before each command.
+    let signal = format!(
+        "$(kill -s 0 {} 2>/dev/null; echo \"<$?>\" >> {}/ran)",
+        std::process::id(),
+        project.display()
+    );
+    let results = |mode: &str| {
+        fx.config(&format!("[jail]\nprocesses = \"{mode}\"\n"));
+        let start = fx.ab(&["run", "--", "no-such-command"]).dir(&project);
+        let start = start.env("SHELLOPTS", "xtrace").env("PS4", &signal);
+        start.go().exits(127);
+        fs::read_to_string(project.join("ran")).unwrap_or_default()
+    };
+    // With no such shell, no code of the caller runs, and nothing is to test.
+    if results("manage").contains("<0>") {
+        fx.replace(project.join("ran"), "");
+        let ran = results("see");
+        assert!(!ran.contains("<0>"), "a signal reached the test: {ran}");
+    } else {
+        println!("no code of the caller ran");
+    }
+}
+
+/// VERIFIES jail:network-and-processes-are-shared
+#[test]
 fn stopped_command_gives_the_terminal_back() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -2763,6 +2819,59 @@ fn configuration_sets_variables() {
         .exits(78)
         .stderr_says(&["TOOL_MODE", "one", "two"])
         .never_says(&[RAN]);
+}
+
+/// VERIFIES jail:configuration-sets-variables
+/// VERIFIES jail:variables-of-the-caller-pass
+#[test]
+fn variables_stay_off_the_host() {
+    let fx = Fixture::new();
+    let foo = fx.repository("~/Projects/foo");
+    fx.git(&foo, &["worktree", "add", "-q", "-b", "fix", "../foo@fix"]);
+    let fix = fx.path("~/Projects/foo@fix");
+    let bar = fx.repository("~/Projects/bar");
+    // The loader refuses an empty library, so a `bwrap` that takes it fails.
+    let library = foo.join("lib");
+    let writes = "mkdir lib && : > lib/libcap.so.2";
+    fx.jail(&foo, writes).go().exits(0);
+    let bwrap = fx.start(&["bwrap", "--version"]);
+    let outcome = bwrap.env("LD_LIBRARY_PATH", &library).go();
+    assert_ne!(outcome.code, 0, "bwrap does not load the library");
+
+    let values = ["value-of-foo", library.to_str().unwrap(), "value-of-caller"];
+    fx.config(&format!(
+        "[projects.\"~/Projects/foo\".env]\nTEST_SERVER = \"{}\"\nLD_LIBRARY_PATH = \"{}\"\n",
+        values[0], values[1]
+    ));
+    let shows = "echo \"${TEST_SERVER-no} ${LD_LIBRARY_PATH-no} ${SESSION_NAME-no}\"";
+    let mut sessions = [&foo, &fix].map(|folder| {
+        let start = fx.ab(&["run", "--", "sh"]).dir(folder);
+        Session::start(start.env("SESSION_NAME", values[2]).command())
+    });
+    for session in &mut sessions {
+        assert_eq!(session.run(shows), (0, values.join(" ") + "\n"));
+    }
+    let mut other = fx.session(&bar);
+    assert_eq!(other.run(shows), (0, "no no no\n".to_owned()));
+
+    // It reads the start commands of the test, and of no other process.
+    let started = descendants();
+    let files = started.iter().map(|pid| format!("/proc/{pid}/cmdline"));
+    let files = files.collect::<Vec<_>>().join(" ");
+    let (_, commands) = other.run(&format!("cat {files} | tr '\\0' ' '"));
+    assert!(commands.contains("bwrap"), "{commands}");
+    for value in values {
+        assert!(!commands.contains(value), "{value} is in: {commands}");
+    }
+    let environments: Vec<_> = started
+        .iter()
+        .filter(|&&pid| process_file(pid, "comm").trim() == "bwrap")
+        .filter_map(|pid| fs::read(format!("/proc/{pid}/environ")).ok())
+        .collect();
+    assert!(environments.len() >= 3, "a jail has no bwrap");
+    for text in environments {
+        assert_eq!(String::from_utf8_lossy(&text), "", "a variable of bwrap");
+    }
 }
 
 /// VERIFIES jail:configuration-sets-variables

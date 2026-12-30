@@ -19,6 +19,7 @@ If the jail cannot start, the program exits with 70, names the cause, and runs n
 - A line of `jail.show` or `jail.write` starts with a variable that is set and names no existing folder.
 - The start folder is outside `jail.projects`, and no list opens it, or a `!` line hides it.
 - The kernel cannot keep the signals of a session inside it, and `jail.processes` is not `manage`.
+- The command has too many arguments, because they count for the limit of `bwrap` too. Where little else counts, this is about 9000 arguments. The message of `bwrap` names the cause.
 
 ## What a session sees
 
@@ -104,7 +105,7 @@ A hidden folder is empty in the session, except for what a later line opens. It 
 - A second hard link of a hidden file at another visible path still shows the content. Add a `!` line for that path too, or keep no hard link to a secret.
 - The removal of a folder with a hidden file fails.
 - A move into another writable folder copies the folder with an empty file in place of the hidden one. The content stays at the old place, so nothing is lost.
-- If the session hides or protects more files than `bwrap` can take, the start stops with exit code 78. About 2900 hidden files fit. The program protects two places in each repository of an open folder, except in one inside another checkout. So about 1400 repositories fit where the session hides no file. Hidden files make this number smaller. Hide a folder in place of its files, or use a narrower line of `write`, in the configuration or in an own copy of the catalog file.
+- If the hidden files, the protected paths, and the variables of the session are together more than `bwrap` can take, the start stops with exit code 78. In a session with 165 variables, about 2750 hidden files fit, and one less for each more variable. The program protects two places in each repository of an open folder, except in one inside another checkout. So about 1380 repositories fit where the session has 165 variables and hides no file. Hidden files make this number smaller. There are three ways out. Hide a folder in place of its files, use a narrower line of `write`, or set fewer variables. The lines can be in the configuration or in an own copy of the catalog file.
 
 A later line shows the files of one folder again. This example hides each `.key` file, except those in a folder `testdata`:
 
@@ -193,6 +194,8 @@ The real path of the project works too. That is the output of `realpath .` in it
 
 A variable of the configuration wins over the same variable of your shell.
 
+The variables of your shell still count for `agents-bunker` itself, and it finds its programs, such as `bwrap` and `git`, by your `PATH`. Name no folder there that a session can write. A session could put a program into it that then runs outside the jail.
+
 A secret that your shell holds reaches the agent. If a variable holds a secret, name it in `jail.remove_env`:
 
 ```toml
@@ -219,6 +222,8 @@ An old request of the kernel, `TIOCSTI`, lets a program type into its terminal. 
 To see the setting, run `sysctl dev.tty.legacy_tiocsti`.
 
 Ctrl-C can end a command at once, with no time to save. This holds for each command that leaves the terminal in its normal mode. An agent with a full-screen interface reads the key itself.
+
+Where the command keeps your terminal, Ctrl-Z works as with no jail. In the normal mode of the terminal, the key stops the whole group of the command, your shell shows its prompt, and `fg` continues the command. Claude Code and Codex stop their group too. Where a command stops only itself, as `suspend` of a shell does, your shell shows no prompt.
 
 When the terminal closes, or when `agents-bunker run` gets SIGTERM or SIGHUP, the command gets the signal and has 5 seconds to end.
 

@@ -16,7 +16,7 @@
 
 ## Purpose
 
-How the program ships its knowledge of services, tools, and agents as readable files, and how a user adds or replaces one. What a file of each kind says belongs to `SPEC-services.md`, `SPEC-tools.md`, and `SPEC-agents.md`. The commands and the common fields are in [the interface contract](./SPEC-catalog/interface-contract.md).
+How the program ships its knowledge of services, tools, and agents as readable files, and how a user adds, replaces, or extends one. What a file of each kind says belongs to `SPEC-services.md`, `SPEC-tools.md`, and `SPEC-agents.md`. The commands and the common fields are in [the interface contract](./SPEC-catalog/interface-contract.md).
 
 ## Requirements
 
@@ -47,6 +47,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=catalog::nothing_is_on_by
 ### `catalog:user-file-replaces-the-shipped-one` — A user file replaces the shipped file of the same name
 
 Where the folder `services/`, `tools/`, `agents/`, or `checks/` of the configuration folder holds a file with the name of a shipped file, the program MUST use the user file as a whole.
+
+An agent file that names itself in `extends` does not replace the shipped file. It adds to it, by `agents:agent-file-extends-another`.
 
 #### Scenario: The user changes a rule
 
@@ -84,7 +86,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=catalog::new_entry_needs_
 
 ### `catalog:list-shows-each-entry` — Catalog list shows each entry and its state
 
-When the user runs `agents-bunker catalog list`, the program MUST print each entry with its kind, its name, its origin, and whether the configuration uses it.
+When the user runs `agents-bunker catalog list`, the program MUST print each entry with its kind, its name, its origin, and whether the configuration uses it. Where a user file has the name of a shipped file, the name shows one time, as the entry of the user.
 
 #### Scenario: Shipped and user entries
 

@@ -49,6 +49,7 @@ A check id is stable. The side says where the check runs.
 | `storage` | `storage-answers`      | both | hard | `storage:storage-is-a-local-webdav-address`    |
 | `secrets` | `secret-names`         | host | soft | `doctor:secret-names-in-projects-warn`         |
 | `agents`  | `login-visible`        | both | note | `agents:needed-login-is-an-accepted-risk`      |
+| `agents`  | `login-source`         | host | note | `tokens:agent-login-has-a-source`              |
 | `agents`  | `skills-current`       | both | soft | `skills:skills-match-the-program`              |
 | `agents`  | `safeguard-entry`      | both | note | `safeguard:agent-file-holds-the-hook-entry`    |
 

@@ -5,6 +5,7 @@
 - [Purpose](#purpose)
 - [Requirements](#requirements)
   - [`tokens:secret-has-a-source` — A secret comes from a file or a command](#tokenssecret-has-a-source--a-secret-comes-from-a-file-or-a-command)
+  - [`tokens:agent-login-has-a-source` — A login token of an agent can come from a secret source](#tokensagent-login-has-a-source--a-login-token-of-an-agent-can-come-from-a-secret-source)
   - [`tokens:secret-file-is-hidden-in-the-jail` — A secret file is hidden in the jail](#tokenssecret-file-is-hidden-in-the-jail--a-secret-file-is-hidden-in-the-jail)
   - [`tokens:service-with-no-token-says-so` — A service with no token says so](#tokensservice-with-no-token-says-so--a-service-with-no-token-says-so)
   - [`tokens:plain-token-is-used-as-it-is` — A plain token is used as it is](#tokensplain-token-is-used-as-it-is--a-plain-token-is-used-as-it-is)
@@ -19,7 +20,7 @@
 
 ## Purpose
 
-Where the credential of a service comes from, how the program renews it, and how it stores it on the host. How the gateway adds it to a request belongs to `SPEC-gateway.md`. The configuration keys, the files, and the command are in [the interface contract](./SPEC-tokens/interface-contract.md).
+Where the credential of a service and the login token of an agent come from, how the program renews a credential, and how it stores it on the host. How the gateway adds it to a request belongs to `SPEC-gateway.md`. The configuration keys, the files, and the command are in [the interface contract](./SPEC-tokens/interface-contract.md).
 
 ## Requirements
 
@@ -27,7 +28,7 @@ Where the credential of a service comes from, how the program renews it, and how
 
 The program MUST read each secret from the source that the configuration names, a `file` or a `command`.
 
-A command that asks for input, or that runs longer than 30 seconds, counts as failed.
+A command that asks for input, or that runs longer than 30 seconds, counts as failed. For a service, the gateway starts the command with no shell as its caller, so the command does not get a variable that only a shell sets. The user documentation says so.
 
 The gateway cannot see a new output of a command. After the command fails, or after the service answers 401, it runs the command again for the next request.
 
@@ -51,6 +52,46 @@ The gateway cannot see a new output of a command. After the command fails, or af
 
 Verify: `cargo nextest run --test acceptance -E 'test(=tokens::secret_has_a_source)'`
 
+### `tokens:agent-login-has-a-source` — A login token of an agent can come from a secret source
+
+Where `logins.<agent>` names a secret source, `agents-bunker run` MUST read it outside the jail at each start of that agent, and hand over only the token, in the way of `agents:token-variable-is-handed-over`.
+
+The key counts only for the agent file with that name, and never for one of another name that extends it. Where the caller sets the login variable, its value counts, and the program neither reads the source nor checks its owner and mode. The file stays hidden by `tokens:secret-file-is-hidden-in-the-jail`. A start inside the jail reads no source.
+
+Where another user owns the `file`, or where its mode lets the group or another user read or write it, the start stops with exit code 78. stderr says that the agent does not start, and names the file and the correction. For the mode, it is `chmod go= <file>`. For another owner, such as root, stderr names the owner and says to make the user the owner in the tool that writes the file, or to name another file. Where the file is a link, only the owner and the mode of its target count.
+
+Where the file is missing or cannot be read, the command fails, or the first line is empty, the start stops with exit code 70. stderr says that the agent does not start, and names the key, the `file` or the `command`, and the cause, such as the exit code of the command, the signal that ended it, or an empty output. For a missing file, it also names the text of `login.token_step`, and `agents-bunker setup` prints an open step with both.
+
+The command gets the variables of the caller, because a password manager needs some of them, such as the address of its agent. The user documentation says so. Where stdin and stderr of the start are a terminal, the command gets both. So it can ask there with no time limit, Ctrl+C ends it and the start, and its error output shows at once and not a second time. In each other case, the limits of `tokens:secret-has-a-source` hold, and the message on a failed command shows its error output unchanged, which the program keeps only in memory. The standard output can hold the token, so the program shows no part of it and writes it to no file and no log. Where a failed command wrote to it, the message says that there was output, and that it is withheld because it can hold the token. It names no part and no length of it, and says to run the command in a terminal of the host to see it.
+
+The check `login-source` of `agents-bunker doctor agents` covers each agent file with a login variable whose command is on the host. It names what the next start uses: the variable of the caller, the key, the login in the folder of the sessions, or none of these. For none, it names the key to set and that text. Where a login file of the agent file belongs in a folder of the sessions, it first names a login in a session as the default way. It runs no command, and says so for a key with a `command`.
+
+#### Scenario: One login for one agent file
+
+- GIVEN the agent file `foo` names a login variable, `bar` extends `foo` with a command of its own, and `logins.foo` names a command that prints `one` and a second line
+- WHEN the user starts `foo` with the variable unset, empty, and set to `two`, and then starts `bar`
+- THEN `foo` gets `one`, `one`, and `two` through the pipe, `bar` gets no token, and no environment in the jail holds a token
+
+#### Scenario: A login file that others can read
+
+- GIVEN `logins.foo` names a link to a private file of the user
+- WHEN the user starts `foo`, starts it again after `chmod g+r` on the target, and again with a link to a file of root
+- THEN the first session gets the token. The other two exit codes are 78, and no agent starts. stderr names the file each time, first with `chmod go=`, and then with root as the owner and both ways out
+
+#### Scenario: A login source that gives nothing
+
+- GIVEN `logins.foo` names a missing file, then a command that prints `one`, writes `locked` to stderr, and ends with 3, and then a command that prints nothing and ends with 0
+- WHEN a script with no terminal starts `foo` each time, and runs `agents-bunker setup --check` and `agents-bunker doctor` with the missing file
+- THEN each start ends with 70, and no agent starts. stderr names `logins.foo` each time, with the file, with the command, 3, and `locked`, or with the command and the empty output. For the second one, stderr also says that an output is withheld. No output holds `one`. `setup --check` names the file and the text of `login.token_step`, and `token-present` fails
+
+#### Scenario: A password manager that asks
+
+- GIVEN `logins.foo` names a command that writes `PIN?` to stderr, reads one line from stdin, and prints `one` for the line `1234` and fails for each other one
+- WHEN the user starts `foo` in a terminal and types `1234` after 35 seconds, and then a script starts it with no terminal
+- THEN the terminal shows `PIN?` one time, and `foo` gets `one`. The second exit code is 70, and stderr holds `PIN?`
+
+Verify: `cargo nextest run --test acceptance -E 'test(=tokens::agent_login_has_a_source)'`
+
 ### `tokens:secret-file-is-hidden-in-the-jail` — A secret file is hidden in the jail
 
 The jail MUST hide each of these files, also inside a folder that another list opens: the file of a secret source, a `key`, the rclone configuration of a storage service, `~/.git-credentials`, `$XDG_CONFIG_HOME/git/credentials`, and each login file that an agent file hides.
@@ -61,7 +102,7 @@ Where the folder of a secret file does not exist yet, inside a folder that the u
 
 Where the file, or the place behind its link, stands directly in a folder of the host that the session can write, or in a git repository that it can write, the start stops with exit code 78. A session in such a repository could otherwise record the absent file as deleted. The stop also holds when the file does not exist yet, except for a login file of git.
 
-The message names the file, and the folder or the repository, and says to move the file out of the repository where it stands in one, and out of the folder in each other case. For the login of an agent, it names one other way out, which is an agent file that shows the login with its reason. It does not advise to log in first. Where a line that opens paths names the file itself with no wildcard, the start stops with exit code 78 too, and the message says to take that line out of its list. A line with a wildcard that matches the file does not by itself stop the start, and the file stays hidden.
+The message names the file, and the folder or the repository, and says to move the file out of the repository where it stands in one, and out of the folder in each other case. For a login file that an agent file hides, where the path of none of its login files is in a folder of `session.folders`, it names one other way out, which is an agent file that shows the login with its reason. It does not advise to log in first. Where a line that opens paths names the file itself with no wildcard, the start stops with exit code 78 too, and the message says to take that line out of its list. A line with a wildcard that matches the file does not by itself stop the start, and the file stays hidden.
 
 In a read-only folder, an entry that the host adds or replaces during the session does not have to appear in its new state.
 
@@ -217,7 +258,7 @@ When the user runs `agents-bunker doctor tokens`, the program MUST print the sou
 
 It warns when `key_created` is more than 365 days ago.
 
-The check `secret-files-private` fails where the mode of a file that a service names as the `file` of a secret source or as its `key`, or of the configuration of rclone that a storage service uses, lets the group or another user read it. The output names the file and the command that corrects it, `chmod go= <file>`. Where the file is a link, the mode of its target counts. A session starts all the same. The check `token-present` fails where the `file` of a secret source or a `key` is missing or cannot be read.
+The check `secret-files-private` fails where the mode of a file that a service names as the `file` of a secret source or as its `key`, or of the configuration of rclone that a storage service uses, lets the group or another user read it. The output names the file and the command that corrects it, `chmod go= <file>`. Where the file is a link, the mode of its target counts. A session starts all the same. For the `file` of `logins.<agent>`, the check fails in each case where `tokens:agent-login-has-a-source` stops the start, and names the same correction. The check `token-present` fails where the `file` of a secret source or a `key` is missing or cannot be read.
 
 #### Scenario: A key that is a year old
 

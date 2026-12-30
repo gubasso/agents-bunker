@@ -161,8 +161,9 @@ pub enum Refusal {
         link: PathBuf,
         place: PathBuf,
     },
-    /// The lists hide more files than `bwrap` can take.
-    TooMany,
+    /// This number of closed files and folders and this number of variables are
+    /// together more than `bwrap` can take.
+    TooMany(usize, usize),
     /// The next session trusts a path where nothing stands, and a command can
     /// create it.
     Creatable(&'static str, PathBuf),
@@ -189,12 +190,15 @@ pub struct Layout {
     pub create: Vec<(PathBuf, Node)>,
     /// The arguments of `bwrap`, up to the command.
     pub arguments: Vec<Argument>,
+    /// How many files and folders the session hides or protects.
+    closed: usize,
 }
 
 /// The folder that proves the jail, beside its variable.
 pub const MARK: &str = "/run/agents-bunker";
 
-/// Gives the whole layout of a session that starts in the real folder `start`.
+/// Gives the whole layout of a session that starts in the real folder `start`, and
+/// that gets this number of `variables`.
 ///
 /// SATISFIES jail:unlisted-path-is-absent
 /// SATISFIES jail:network-and-processes-are-shared
@@ -202,6 +206,7 @@ pub fn layout(
     entries: &[Entry],
     start: &Path,
     new_terminal_session: bool,
+    variables: usize,
     host: &Host<'_>,
 ) -> Result<Layout, Refusal> {
     let (ways, mut views) = views(entries, host);
@@ -215,14 +220,15 @@ pub fn layout(
     layout.mount(views, host);
     layout.add(["--dir", MARK, "--chdir"]);
     layout.add([start, Path::new("--")]);
-    if layout.arguments.len() > MOST_ARGUMENTS {
-        return Err(Refusal::TooMany);
+    // Each variable takes three: `--setenv`, its name, and its value.
+    if layout.arguments.len() + 3 * variables > MOST_ARGUMENTS {
+        return Err(Refusal::TooMany(layout.closed, variables));
     }
     Ok(layout)
 }
 
-/// The arguments of `bwrap` for a layout. It takes 9000, and the rest is for the
-/// command and for the files that each start opens.
+/// The arguments of `bwrap` for a layout and the variables. It takes 9000, and the
+/// rest is for the command and for the files that each start opens.
 const MOST_ARGUMENTS: usize = 8900;
 
 /// Decides the view of each place.
@@ -748,6 +754,7 @@ impl Layout {
             }
             let free = views.free.get(&place).into_iter().flatten();
             let can_move = matches!(view, View::ReadOnly | View::Masked | View::Hidden);
+            self.closed += usize::from(can_move && shows_host);
             let mut free = free.filter(|_| can_move);
             let top = place
                 .ancestors()
@@ -861,7 +868,17 @@ mod tests {
         }
 
         fn layout(&self, entries: &[Entry], start: &str) -> Result<Layout, Refusal> {
-            layout(entries, Path::new(start), false, &|path| self.node(path))
+            self.layout_with(entries, start, 0)
+        }
+
+        fn layout_with(
+            &self,
+            entries: &[Entry],
+            start: &str,
+            variables: usize,
+        ) -> Result<Layout, Refusal> {
+            let node = |path: &Path| self.node(path);
+            layout(entries, Path::new(start), false, variables, &node)
         }
     }
 
@@ -932,7 +949,9 @@ mod tests {
         let list = entries(&[("/dev", Role::Devices), ("/proc", Role::Processes)]);
         let host = FakeHost::new(&["/dev/", "/proc/"]);
         for new_session in [false, true] {
-            let layout = layout(&list, Path::new("/p"), new_session, &|path| host.node(path));
+            let layout = layout(&list, Path::new("/p"), new_session, 0, &|path| {
+                host.node(path)
+            });
             let texts = layout.expect("a layout").arguments;
             let texts = texts.into_iter().map(|argument| match argument {
                 Argument::Text(text) => text.into_string().expect("a text"),
@@ -1198,14 +1217,20 @@ mod tests {
     /// VERIFIES jail:user-extends-the-layout
     #[test]
     fn more_hidden_files_than_fit_stop_the_start() {
-        for (count, starts) in [(2900, true), (3000, false)] {
+        for (count, variables, starts) in [
+            (2900, 0, true),
+            (3000, 0, false),
+            (2900, 165, false),
+            (2750, 165, true),
+            (1, 3000, false),
+        ] {
             let names: Vec<String> = (0..count).map(|it| format!("/h/{it}")).collect();
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
             let hidden = names.iter().map(|name| (*name, MASKED));
             let list: Vec<_> = std::iter::once(("/h", ReadOnly)).chain(hidden).collect();
-            let result = FakeHost::new(&names).layout(&entries(&list), "/");
-            assert_eq!(result.is_ok(), starts, "{count}");
-            assert!(starts || result == Err(Refusal::TooMany));
+            let result = FakeHost::new(&names).layout_with(&entries(&list), "/", variables);
+            assert_eq!(result.is_ok(), starts, "{count} {variables}");
+            assert!(starts || result == Err(Refusal::TooMany(count, variables)));
         }
     }
 

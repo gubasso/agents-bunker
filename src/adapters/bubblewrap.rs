@@ -1,12 +1,12 @@
 //! The program `bwrap`, which builds the jail.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{CString, OsString};
 use std::fs::File;
-use std::io::{self, PipeWriter, Seek as _, Write as _};
+use std::io::{self, PipeWriter, Write as _};
 use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{FileExt as _, PermissionsExt as _};
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
@@ -142,6 +142,7 @@ pub struct HostBubblewrap;
 impl Bubblewrap for HostBubblewrap {
     fn version(&self) -> Option<String> {
         let mut command = std::process::Command::new(program()?);
+        command.env_clear();
         let output = command.arg("--version").stdin(Stdio::null()).output();
         Some(String::from_utf8_lossy(&output.ok()?.stdout).into_owned())
     }
@@ -260,12 +261,27 @@ fn command(
     start: &Start<'_>,
     status: Option<&PipeWriter>,
 ) -> Result<(std::process::Command, Vec<OwnedFd>), Failure> {
+    let mut variables = start.variables.clone();
+    let mut open_files = Vec::new();
+    if let Some(token) = start.token {
+        let pipe = pipe_with(token)?;
+        let number = pipe.as_raw_fd().to_string();
+        variables.insert(OsString::from(&token.variable), number.into());
+        open_files.push(pipe);
+    }
+    // `bwrap` itself gets no variable, because one can name a file of a session
+    // that the loader of the host then runs outside the jail. A NUL in a text stops
+    // the start, because `bwrap` would take the rest as options.
+    let text = |it: &OsString| CString::new(it.as_bytes()).map(CString::into_bytes_with_nul);
+    let set = |(name, value)| Ok([b"--setenv\0".to_vec(), text(name)?, text(value)?].concat());
+    let sets: io::Result<Vec<_>> = variables.iter().map(set).collect();
+    let file = file_with(&sets?.concat())?;
     for (path, kind) in &start.layout.create {
         create(path, kind)?;
     }
     let missing = || io::Error::from(io::ErrorKind::NotFound);
     let mut command = std::process::Command::new(program().ok_or_else(missing)?);
-    command.env_clear().envs(start.variables);
+    command.env_clear();
     if let Some(status) = status {
         fcntl_setfd(status, FdFlags::empty()).map_err(io::Error::from)?;
         let number = status.as_raw_fd().to_string();
@@ -278,12 +294,9 @@ fn command(
     writer.write_all(&key_store::filter())?;
     fcntl_setfd(&filter, FdFlags::empty()).map_err(io::Error::from)?;
     command.args(["--seccomp", &filter.as_raw_fd().to_string()]);
-    let mut open_files = vec![OwnedFd::from(filter)];
-    if let Some(token) = start.token {
-        let pipe = pipe_with(token)?;
-        command.env(&token.variable, pipe.as_raw_fd().to_string());
-        open_files.push(pipe);
-    }
+    open_files.push(filter.into());
+    command.args(["--args", &file.as_raw_fd().to_string()]);
+    open_files.push(file);
     for argument in &start.layout.arguments {
         match argument {
             Argument::Text(text) => {
@@ -299,15 +312,21 @@ fn command(
                 command.arg(start.empty);
             }
             Argument::Data(text) => {
-                let mut file = File::from(memfd_create("client-file", MemfdFlags::empty())?);
-                file.write_all(text.as_bytes())?;
-                file.rewind()?;
+                let file = file_with(text.as_bytes())?;
                 command.arg(file.as_raw_fd().to_string());
-                open_files.push(file.into());
+                open_files.push(file);
             }
         }
     }
     Ok((command, open_files))
+}
+
+/// An open file in memory with this content. `bwrap` reads and closes it.
+fn file_with(content: &[u8]) -> io::Result<OwnedFd> {
+    let file = File::from(memfd_create("client-file", MemfdFlags::empty())?);
+    // This write leaves the place of the next read at the start.
+    file.write_all_at(content, 0)?;
+    Ok(file.into())
 }
 
 /// A pipe that holds the token and its end. The command inherits it from `bwrap`.
@@ -616,6 +635,30 @@ mod tests {
             script.args(["-c", LOOK, "sh", name]).current_dir(root);
             let status = script.env_clear().env("PATH", &path).status();
             assert_eq!(status.expect("a status").code(), Some(expected), "{name}");
+        }
+    }
+
+    /// VERIFIES jail:configuration-sets-variables
+    /// VERIFIES jail:failed-start-runs-nothing
+    #[test]
+    fn a_nul_in_a_variable_adds_no_option_and_creates_nothing() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let new = folder.path().join("new");
+        let mut layout = Layout::default();
+        layout.create.push((new.clone(), Node::Folder));
+        for (name, value) in [("A", "a\0--bind"), ("A\0--bind", "a")] {
+            let start = Start {
+                layout: &layout,
+                variables: &[(name.into(), value.into())].into(),
+                command: &[],
+                token: None,
+                empty: &new,
+                forwards_size: false,
+                opens_signals: false,
+            };
+            let result = command(&start, None);
+            assert!(matches!(result, Err(Failure::System(why)) if why.to_string().contains("nul")));
+            assert!(!new.exists());
         }
     }
 

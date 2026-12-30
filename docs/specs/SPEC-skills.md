@@ -105,13 +105,23 @@ Verify: reviewer confirms that a run of the skill for an unknown tool names its 
 
 The skill `agents-bunker-setup` MUST check the configuration of each configured agent, name each problem to the user, and correct it only after a yes.
 
+For Claude Code, the skill also offers its sandbox as one step, with the settings of [the contract of the shipped files](./SPEC-shipped-files/interface-contract.md#the-sandbox-of-claude-code). It names the price in one sentence: a server that one command starts cannot be reached by the next command, so both go into one command. It also says that `glab`, and possibly other Go programs such as `jira` and `rclone`, do not work in the commands of Claude Code with this step. It first looks for entries that the user already has for these settings and under `sandbox.excludedCommands`, and names them. It offers the step only where `bwrap` and `socat` are there in a session, and names the missing one. It says that a second `--settings` removes the protection with no message, and asks if an alias or a tool of the user passes one. If so, after the yes, the settings go into those of that tool, with the real path of the login folder, and the skill says that they then count also where the tool starts Claude Code on the host. The default answer is no, and only after a yes, the skill writes the settings into the agent file `claude` of the user. Where the user already has this file, the skill shows the change of it and asks.
+
+For Codex, before the login, the skill tells the user to run `codex --version`, and to update Codex where the version is below 0.180.0.
+
 #### Scenario: An agent with its own sandbox
 
 - GIVEN the configuration of an agent starts a sandbox that cannot run in the jail
 - WHEN the user asks for a check
 - THEN the skill names the setting and the reason, and proposes the change
 
-Verify: reviewer confirms that a run of the skill finds a planted problem in the configuration of each shipped agent
+#### Scenario: The sandbox of Claude Code with no answer
+
+- GIVEN the settings of Claude Code hold an entry under `sandbox.excludedCommands`
+- WHEN the skill offers the sandbox, and the user gives an empty answer
+- THEN the skill named that entry and the price, the settings are as before, and no new agent file exists
+
+Verify: reviewer confirms that a run of the skill finds a planted problem in the configuration of each shipped agent, and adds the sandbox of Claude Code only after a yes
 
 ### `skills:setup-skill-proposes-the-personal-values` — The setup skill proposes the settings for private values
 
@@ -208,7 +218,7 @@ Verify: reviewer confirms that a run with a planted host name and path shows a t
 | `skills:setup-skill-covers-the-whole-life`        | The skill holds each task, and each task ends with a command that proves its result                                                                                                                              |
 | `skills:setup-skill-fits-each-kind-of-user`       | A run of the skill on a host with plain files and one with generated files changes the right file on each                                                                                                        |
 | `skills:setup-skill-researches-an-unknown-tool`   | A run of the skill for an unknown tool names its sources and waits for the yes                                                                                                                                   |
-| `skills:setup-skill-checks-the-agents`            | A run of the skill finds a planted problem in the configuration of each shipped agent                                                                                                                            |
+| `skills:setup-skill-checks-the-agents`            | A run of the skill finds a planted problem in the configuration of each shipped agent, and adds the sandbox of Claude Code only after a yes                                                                      |
 | `skills:setup-skill-proposes-the-personal-values` | The skill assumes no folder and no tool except `annex/creds` and `annex/ssh` of git-annex, reads no file in them, and says that a secret that the shell holds, and that the user did not list, reaches the agent |
 | `skills:setup-skill-names-the-host-conditions`    | The skill and the user documentation hold the three conditions, each with its steps, and the skill holds the step for the backup of the keys and the question on the terminal                                    |
 | `skills:setup-skill-offers-a-git-practice`        | A run of the skill adds the practice to each of the three agents after a yes, proves the hook in each one, keeps the rules of the user, and removes exactly what it added                                        |

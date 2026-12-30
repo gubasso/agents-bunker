@@ -102,7 +102,15 @@ pub fn start(
     let node = |path: &Path| context.files.node(&folders.real(path));
     let mut new = Vec::new();
     let entries = paths.all(&folder, &mut new)?;
-    let layout = layout(&entries, &folder, forwards_size, &node);
+    let values = loaded.values(&project);
+    let mut variables = variables_of(&loaded, &values, variables);
+    variables.extend(agents.variables(&values));
+    variables.extend(folders.variables.clone());
+    let token = agents.take_token(&mut variables);
+    // The mark comes last, so no file changes it.
+    // SATISFIES jail:two-marks-prove-the-jail
+    variables.insert(JAIL.into(), "1".into());
+    let layout = layout(&entries, &folder, forwards_size, variables.len(), &node);
     let mut layout = match (layout, paths.lists.wrong.take()) {
         (Err(why @ Refusal::ChangeableLink { .. }), _) | (Err(why), None) => {
             return Err(paths.refused(why));
@@ -125,15 +133,7 @@ pub fn start(
     let empty = state.join("empty");
     let of_program = [(data, Node::Folder), (empty.clone(), Node::File)];
     layout.create.extend(of_program);
-    let values = loaded.values(&project);
     paths.notes.iter().for_each(|note| output::note(note));
-    let mut variables = variables_of(&loaded, &values, variables);
-    variables.extend(agents.variables(&values));
-    variables.extend(folders.variables.clone());
-    let token = agents.take_token(&mut variables);
-    // The mark comes last, so no file changes it.
-    // SATISFIES jail:two-marks-prove-the-jail
-    variables.insert(JAIL.into(), "1".into());
     let command = &agents.command(&own, command)?;
     let start = Start {
         layout: &layout,
@@ -933,9 +933,13 @@ impl<'a> Paths<'a> {
                 next: "create the folder".to_owned(),
             },
             // SATISFIES jail:user-extends-the-layout
-            Refusal::TooMany => AppError::Refused {
-                message: "the session hides or protects too many files".to_owned(),
-                next: "hide a folder in place of its files, or use a narrower line of `write`"
+            Refusal::TooMany(closed, variables) => AppError::Refused {
+                message: format!(
+                    "the session hides or protects too many files and folders ({closed}) \
+                     beside its variables ({variables})"
+                ),
+                next: "hide a folder in place of its files, use a narrower line of `write`, \
+                       or set fewer variables"
                     .to_owned(),
             },
             Refusal::BrokenLink { path, link, place } => AppError::Jail {
@@ -2822,7 +2826,7 @@ mod tests {
         let mut paths = paths.expect("the paths");
         let node = |path: &Path| context.files.node(path);
         let entries = paths.all(start, &mut Vec::new()).expect("the paths");
-        (layout(&entries, start, false, &node), paths.notes)
+        (layout(&entries, start, false, 0, &node), paths.notes)
     }
 
     /// The option of the closest bind mount around a path.
