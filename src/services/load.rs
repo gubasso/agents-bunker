@@ -36,7 +36,7 @@ impl Loaded {
     pub fn agents_on_the_host(&self, context: &Context<'_>) -> Vec<String> {
         let agents = self.catalog.iter().filter(|(kind, name, _)| {
             let command = self.catalog.command_of(name);
-            *kind == Kind::Agents && command.is_some_and(|name| context.finds_program(name))
+            *kind == Kind::Agents && command.is_some_and(|name| context.finds_program(&name))
         });
         agents.map(|(_, name, _)| name.to_owned()).collect()
     }
@@ -575,11 +575,6 @@ mod tests {
             ),
             (
                 "agents",
-                agent("session.folders = { A = \"home\", B = \"home/sub\" }"),
-                "agents/a.toml:4 the value of `session.folders.B` is wrong: it must be the name of one folder",
-            ),
-            (
-                "agents",
                 agent("env.\"A=B\" = \"1\""),
                 "agents/a.toml:4 the last part of `env.\"A=B\"` must be a variable name with no `=`",
             ),
@@ -614,6 +609,40 @@ mod tests {
             };
             let files = user(&config).with(&format!("{FOLDER}/{kind}/a.toml"), text);
             assert_eq!(mistakes(&files), [expected]);
+        }
+    }
+
+    /// VERIFIES agents:sessions-have-a-folder-of-their-own
+    /// VERIFIES catalog:broken-entry-is-named
+    #[test]
+    fn a_folder_of_the_sessions_has_a_plain_name() {
+        for (value, is_wrong) in [
+            ("data", false),
+            ("a.b", false),
+            ("home/sub", true),
+            ("~/a", true),
+            ("/a", true),
+            ("$A", true),
+            ("$", true),
+            ("..", true),
+            ("../b/data", true),
+            (".", true),
+            ("", true),
+        ] {
+            let text = format!(
+                "version = 1\ndescription = \"An agent\"\ncommand = \"a\"\nsession.folders.A = {value:?}\n"
+            );
+            // Nobody uses the file.
+            let found = mistakes(&user("").with(&format!("{FOLDER}/agents/a.toml"), text));
+            assert_eq!(found.len(), usize::from(is_wrong), "{value}: {found:?}");
+            for part in [
+                "agents/a.toml:4 the value of `session.folders.A` is wrong",
+                "extends the shipped one",
+                "set the variable",
+                "a line of `write`",
+            ] {
+                assert!(found.iter().all(|it| it.contains(part)), "{found:?}");
+            }
         }
     }
 

@@ -224,6 +224,13 @@ impl Values {
         }
     }
 
+    /// The values that the configuration gives to a variable, the one in use first.
+    pub fn of_variable(&self, name: &str) -> impl Iterator<Item = &str> {
+        let entries = self.variables.iter();
+        let entries = entries.filter(move |it| it.key.0.last().is_some_and(|key| key == name));
+        entries.flat_map(|it| it.places.iter().filter_map(|place| place.value.as_str()))
+    }
+
     /// The value of `jail.processes` in use.
     pub fn processes(&self) -> Processes {
         let mut settings = self.settings.iter();

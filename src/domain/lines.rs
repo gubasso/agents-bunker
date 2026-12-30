@@ -29,6 +29,8 @@ pub struct Line {
     pub fixed: String,
     /// The other parts and their matcher, or nothing for a line that names one place.
     pub rest: Option<(String, Gitignore)>,
+    /// The number of its file. A file comes after each one that it extends.
+    pub file: usize,
 }
 
 impl Line {
@@ -89,6 +91,7 @@ impl Line {
                 fixed => fixed,
             },
             rest: (!rest.is_empty()).then_some((rest, matcher)),
+            file: 0,
         })
     }
 
@@ -154,7 +157,7 @@ pub struct Rule {
 
 impl Rule {
     /// The one place that the line names.
-    fn named(&self) -> Option<&PathBuf> {
+    pub fn named(&self) -> Option<&PathBuf> {
         self.place.as_ref().filter(|_| self.line.rest.is_none())
     }
 
@@ -167,6 +170,15 @@ impl Rule {
         let is_match =
             |(_, matcher): &(String, Gitignore)| matcher.matched(below, is_folder).is_ignore();
         (is_folder || !self.line.is_folder) && self.line.rest.as_ref().is_some_and(is_match)
+    }
+
+    /// Tells whether this line closes a path, or a folder above it, for a file with this
+    /// number, which extends the one of the line.
+    /// SATISFIES jail:user-extends-the-layout
+    pub fn closes_for(&self, file: usize, path: &Path) -> bool {
+        let is_at = |it: &Path| self.named().is_some_and(|at| at == it) || self.matches(it, true);
+        let is_before = self.list == List::Show && !self.line.opens && self.line.file < file;
+        is_before && path.ancestors().any(is_at)
     }
 
     /// Tells whether the line can match an entry of a folder.
@@ -196,6 +208,7 @@ impl Rule {
 pub type Listing<'a> = dyn Fn(&Path) -> io::Result<Vec<(PathBuf, bool)>> + 'a;
 
 /// The two lists of one file, with what each line decides.
+#[derive(Clone)]
 pub struct Rules {
     /// The file is the configuration.
     pub of_user: bool,
@@ -209,7 +222,7 @@ pub struct Rules {
     /// Each place that a line of `show` keeps read-only.
     pins: Vec<PathBuf>,
     /// Each folder that the search cannot see whole, so it is closed as a whole.
-    pub unseen: Vec<(PathBuf, io::Error)>,
+    pub unseen: Vec<(PathBuf, String)>,
 }
 
 fn depth(path: &Path) -> usize {
@@ -217,17 +230,19 @@ fn depth(path: &Path) -> usize {
 }
 
 impl Rules {
-    /// Finds what the lines match, and lets them decide. `is_start` tells whether a
-    /// search can start in a folder.
+    /// Finds what the lines match, and gives the rules of each file, where its lines and
+    /// those of the files before it decide. `is_start` tells whether a search can start in
+    /// a folder.
     /// SATISFIES jail:user-extends-the-layout
     pub fn new(
         of_user: bool,
         projects: Vec<PathBuf>,
         mut lines: Vec<Rule>,
+        files: usize,
         list: &Listing<'_>,
         is_start: &dyn Fn(&Path) -> bool,
-    ) -> Self {
-        lines.sort_by_key(|rule| rule.list == List::Show);
+    ) -> Vec<Self> {
+        lines.sort_by_key(|rule| (rule.list == List::Show, rule.line.file));
         let mut rules = Self {
             of_user,
             scope: projects.iter().filter(|_| of_user).cloned().collect(),
@@ -242,12 +257,18 @@ impl Rules {
         found.extend(numbered.filter_map(|(number, rule)| Some((number, rule.named()?.clone()))));
         // A folder comes before each path in it.
         found.sort();
-        for (number, path) in &found {
-            rules.apply(*number, path, &found);
-        }
-        let found: BTreeSet<PathBuf> = rules.found().cloned().collect();
-        rules.unseen.retain(|(folder, _)| found.contains(folder));
-        rules
+        let of_file = |own| {
+            let mut rules = rules.clone();
+            for (number, path) in &found {
+                if rules.lines[*number].line.file <= own {
+                    rules.apply(*number, path, &found);
+                }
+            }
+            let found: BTreeSet<PathBuf> = rules.found().cloned().collect();
+            rules.unseen.retain(|(folder, _)| found.contains(folder));
+            rules
+        };
+        (0..files).map(of_file).collect()
     }
 
     /// Tells whether a line has no effect at a path. A line that opens for writing and
@@ -292,7 +313,7 @@ impl Rules {
                 Err(why) => {
                     let closing = lines.iter().filter(|(_, rule)| !rule.line.opens);
                     found.extend(closing.map(|(number, _)| (*number, folder.clone())));
-                    self.unseen.push((folder, why));
+                    self.unseen.push((folder, why.to_string()));
                     continue;
                 }
             };
@@ -384,16 +405,41 @@ impl Rules {
         (rule.line.opens == opens && !self.is_apart(rule, path)).then_some(depth)
     }
 
-    /// The depth of the closest place around a path that a line with no wildcard opens.
-    fn named_above(&self, path: &Path, lists: &[List]) -> Option<usize> {
-        let opening = self
-            .lines
-            .iter()
-            .filter(|rule| rule.line.opens && lists.contains(&rule.list));
-        let above = opening
+    /// Tells whether a line closes a path. A line of the configuration, or of a file that
+    /// extends the one of this line, opens a place that it names inside the closed folder.
+    /// SATISFIES jail:user-extends-the-layout
+    fn closes(&self, path: &Path, list: List, user: Option<&Self>) -> bool {
+        let closest = self.closest(path, list);
+        let Some((line, most)) = closest.filter(|(line, _)| !self.lines[*line].line.opens) else {
+            return false;
+        };
+        let file = self.lines[line].line.file;
+        let own = self.lines.iter().filter(|rule| rule.line.file > file);
+        let user = user.filter(|_| !self.of_user);
+        let mut opening = own.chain(user.into_iter().flat_map(|user| &user.lines));
+        !opening.any(|rule| {
+            let is_inside = |it: &PathBuf| path.starts_with(it) && depth(it) > most;
+            let opens = rule.line.opens && (list == List::Show || rule.list == List::Write);
+            opens && rule.named().is_some_and(is_inside)
+        })
+    }
+
+    /// Tells whether a path stays read-only, because it is in a folder that this file closes.
+    /// Only the file itself opens it there for writing, or a line of the configuration or
+    /// of a file that extends this one, which names a place in that folder.
+    /// SATISFIES jail:user-extends-the-layout
+    fn keeps(&self, path: &Path, user: Option<&Self>) -> bool {
+        let shown = &self.decided[List::Show as usize];
+        let is_closing = |line: &usize| !self.lines[*line].line.opens;
+        let closes = |it: &&Path| shown.get(*it).is_some_and(is_closing);
+        let lines = user.into_iter().chain([self]).flat_map(|it| &it.lines);
+        let writing = lines.filter(|it| it.list == List::Write && it.line.opens);
+        let mut named = writing
             .filter_map(Rule::named)
-            .filter(|place| path.starts_with(place));
-        above.map(|place| depth(place)).max()
+            .filter(|it| path.starts_with(it));
+        let is_open = self.of_user || self.depth_of(path, List::Write, true).is_some();
+        let folder = path.ancestors().find(closes).filter(|_| !is_open);
+        folder.is_some_and(|at| !named.any(|it| it.starts_with(at) && it != at))
     }
 
     /// Each place that a line with no wildcard opens.
@@ -441,26 +487,21 @@ impl Decision {
     /// SATISFIES jail:user-extends-the-layout
     pub fn new(files: &[Rules], path: &Path) -> Self {
         let user = files.iter().find(|file| file.of_user);
-        let opened = |lists: &[List]| user.and_then(|user| user.named_above(path, lists));
-        let (shown, written) = (opened(&[List::Show, List::Write]), opened(&[List::Write]));
         let (mut hidden, mut is_closed, mut is_shown) = (None::<Vec<PathBuf>>, false, false);
         let (mut writable, mut pinned) = (None, None);
         for file in files {
-            let closes = |list, opened: Option<usize>| {
-                let depth = file.depth_of(path, list, false);
-                depth.is_some_and(|depth| file.of_user || opened.is_none_or(|it| it <= depth))
-            };
-            if closes(List::Show, shown) {
+            if file.closes(path, List::Show, user) {
                 let mut free = file.free(path, user);
                 free.retain(|it| hidden.as_ref().is_none_or(|known| known.contains(it)));
                 hidden = Some(free);
             }
-            is_closed |= closes(List::Write, written);
+            is_closed |= file.closes(path, List::Write, user);
             is_shown |= file.depth_of(path, List::Show, true).is_some();
             writable = writable.max(file.depth_of(path, List::Write, true));
             let pins = file.pins.iter().filter(|place| path.starts_with(place));
             pinned = pinned.max(pins.map(|place| depth(place)).max());
         }
+        writable = writable.filter(|_| !files.iter().any(|it| it.keeps(path, user)));
         let is_read_only = is_closed || pinned.is_some() && pinned >= writable;
         let role = match (hidden, is_read_only, writable) {
             (Some(free), ..) => Some(Role::Masked {
@@ -503,7 +544,7 @@ mod tests {
 
     /// The role of a path, on a host with this path and no link.
     fn role(files: &[File<'_>], path: &str) -> Option<Role> {
-        let rules = files.iter().map(|&(of_user, show, write)| {
+        let rules = files.iter().flat_map(|&(of_user, show, write)| {
             let of = |list, texts: &[&str]| {
                 let read =
                     |text: &&str| Line::read(text).unwrap_or_else(|why| panic!("{text}: {why}"));
@@ -520,6 +561,7 @@ mod tests {
                 of_user,
                 scope,
                 lines,
+                1,
                 &|folder| Ok(entries_of(path, folder)),
                 &|_| true,
             )
@@ -755,8 +797,8 @@ mod tests {
             if let Ok(line) = Line::read(&line) {
                 let lines = vec![rule_of(List::Show, line)];
                 let list = |folder: &Path| Ok(entries_of(&path, folder));
-                let rules = Rules::new(true, vec!["/".into()], lines, &list, &|_| true);
-                Decision::new(&[rules], Path::new(&path));
+                let rules = Rules::new(true, vec!["/".into()], lines, 1, &list, &|_| true);
+                Decision::new(&rules, Path::new(&path));
             }
         }
     }

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use super::folders::host_logins;
 use super::lists::{place, projects_of};
 use super::load::load;
 use super::session::{add_agent, open_places, shown};
@@ -31,12 +32,17 @@ pub fn missing_paths(context: &Context<'_>) -> Result<BTreeMap<PathBuf, Missing>
     let open = open_places(context, &loaded)?;
     let projects = projects_of(context, &loaded.config.jail)?;
     let host = |path: &Path| context.files.node(path);
+    let logins = host_logins(context, &loaded);
     let mut missing = BTreeMap::new();
     for line in loaded.written().filter(|line| line.rest.is_none()) {
         let Some(path) = place(context, &line.fixed)? else {
             continue;
         };
         let (real, node, link) = open.real(&path, &host);
+        // SATISFIES agents:needed-login-is-an-accepted-risk
+        if node == Node::Missing && logins.contains(&real) {
+            continue;
+        }
         // No line opens a place behind a link below a projects folder.
         let behind = link_below(&path, &projects, &host);
         if behind.is_some() || node == Node::Missing {

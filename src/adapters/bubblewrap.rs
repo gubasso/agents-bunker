@@ -37,7 +37,7 @@ use crate::domain::key_store;
 use crate::domain::layout::{Argument, Layout, Node};
 
 /// The time that a command has to end after a stop signal.
-const GRACE: Duration = Duration::from_secs(5);
+const GRACE: Duration = Duration::from_secs(30);
 
 /// A script that looks for the program `$1` in the places where `bwrap` looks. It
 /// ends with 0 for one that can run, with 126 for one that is not executable, and

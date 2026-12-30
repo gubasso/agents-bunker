@@ -165,11 +165,14 @@ impl Catalog {
     }
 
     /// The command of an agent file, or the one of a file that it extends.
-    pub fn command_of<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+    pub fn command_of<'a>(&'a self, name: &'a str) -> Option<String> {
         let document = |name| self.get(Kind::Agents, name)?.document.as_ref().ok();
         let next = |name: &&'a str| document(name)?.text_of("extends");
         let mut names = std::iter::successors(Some(name), next).take(self.0.len());
-        names.find_map(|name| document(name)?.text_of("command"))
+        let of = |it: &Document| it.text_of("command").map(str::to_owned);
+        names.find_map(|name| {
+            of(document(name)?).or_else(|| of(&Self::shipped(Kind::Agents, name)?))
+        })
     }
 
     /// The text of a shipped file for a copy, with its checksum.

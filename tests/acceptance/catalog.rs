@@ -1,6 +1,7 @@
 //! The tests of `SPEC-catalog.md`.
 
 use std::fmt::Write as _;
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -316,19 +317,31 @@ fn list_shows_each_entry() {
         "tools/mine",
         "description = \"My own tool\"\nkind = \"tool\"\n",
     );
+    // A file of the user with the name of a shipped file shows one time.
+    let claude = fx.catalog(
+        "agents/claude",
+        "description = \"My own agent\"\nextends = \"claude\"\n",
+    );
     fx.config("tools = [\"mine\", \"uv\"]\n");
 
     let entries = entries(&fx);
+    let named = entries
+        .iter()
+        .filter(|entry| full_name(entry) == "agents/claude");
+    assert_eq!(named.count(), 1, "{entries:?}");
 
     let of_user: Vec<&Value> = entries
         .iter()
         .filter(|entry| entry["origin"] != "shipped")
         .collect();
-    let expected = json!({
-        "kind": "tools", "name": "mine", "origin": "user",
-        "path": mine.to_str().unwrap(), "in_use": true,
-    });
-    assert_eq!(of_user, [&expected]);
+    let expected = |kind: &str, name: &str, path: &Path, used: bool| json!({ "kind": kind, "name": name, "origin": "user", "path": path.to_str().unwrap(), "in_use": used });
+    let agent = expected("agents", "claude", &claude, false);
+    let tool = expected("tools", "mine", &mine, true);
+    assert_eq!(of_user.len(), 2, "{of_user:?}");
+    assert!(
+        of_user.contains(&&agent) && of_user.contains(&&tool),
+        "{of_user:?}"
+    );
     let used: Vec<String> = entries
         .iter()
         .filter(|entry| entry["in_use"] == true && entry["kind"] != "checks")

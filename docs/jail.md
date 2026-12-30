@@ -61,6 +61,7 @@ The lines have the syntax of `.gitignore`, but they mean the reverse. A line ope
 - A `!` line of `jail.show` hides a path, also in a folder that `jail.write` opens.
 - A `!` line of `jail.write` keeps a path read-only, also in the project of the session.
 - In each list, the last line that matches wins, so the order of the lines counts.
+- If a program of the host replaces a single file that a line of `show` names, each open session can keep the old state of the file until it ends.
 
 `jail.protected` keeps a folder read-only inside a writable one, and creates it if it is missing. It wins over each line and over the repository of the session. A session that starts in such a folder can only read there. A hidden place in it stays hidden. To write there, take the folder out of `jail.protected`, or name a narrower one.
 
@@ -105,8 +106,9 @@ The search for the matches of such a line enters no `.git`, `node_modules`, `tar
 
 The program reads the configuration and each catalog file by itself. If one of them closes a path, the path is closed.
 
-- A line of the configuration can open a place in a folder that a catalog file closes. It must name the place with no wildcard, such as one hook script.
-- If a line of `show` names a place with no wildcard, the place stays read-only inside a writable folder. Only a line of `write` in the same file that matches the place opens it. So a line of `jail.write` changes nothing for a place that a catalog file shows in this way. An own copy of the catalog file opens it.
+- A line of the configuration can open a place in a folder that a catalog file closes. It must name the place with no wildcard, such as one hook script. The same holds for [an own agent file](./agents.md#write-an-agent-file) that extends the catalog file. A line of `write` in each other catalog file opens nothing there that the closing file only shows.
+- If a line of `show` names a place with no wildcard, the place stays read-only inside a writable folder. Only a line of `write` in the same file that matches the place opens it. So a line of `jail.write` changes nothing for a place that a catalog file shows in this way. An own copy of the catalog file opens it, and so does an own agent file that extends it.
+- An own agent file can open a folder for writing around a place that the extended file shows. If that place does not exist yet, a session can create it and write there.
 - What the program itself hides or protects wins over each line. A line with a wildcard, such as `~/secrets/*`, never opens a file with a secret that the program hides. A line that names the file itself stops the start.
 
 ### Hide a folder in place of a file
@@ -277,7 +279,7 @@ Ctrl-C can end a command at once, with no time to save. This holds for each comm
 
 Where the command keeps your terminal, Ctrl-Z works as with no jail. In the normal mode of the terminal, the key stops the whole group of the command, your shell shows its prompt, and `fg` continues the command. Claude Code and Codex stop their group too. Where a command stops only itself, as `suspend` of a shell does, your shell shows no prompt.
 
-When the terminal closes, or when `agents-bunker run` gets SIGTERM or SIGHUP, the command gets the signal and has 5 seconds to end.
+When the terminal closes, or when `agents-bunker run` gets SIGTERM or SIGHUP, the command gets the signal and has 30 seconds to end. A session whose command ignores the signal can go on for these 30 seconds.
 
 ### A shared terminal
 

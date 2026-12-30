@@ -362,7 +362,7 @@ fn stop_signal_reaches_the_command() {
         assert_eq!(fx.read(project.join("state")), "saved\n", "after {name}");
     }
 
-    // A command that ignores the signal ends 5 seconds later.
+    // A command that ignores the signal ends 30 seconds later.
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
     let stubborn = "trap '' TERM; echo up > up; while :; do sleep 0.1; done";
@@ -370,10 +370,10 @@ fn stop_signal_reaches_the_command() {
     wait_for_file(&project.join("up"), &mut run);
     let sent = Instant::now();
     signal("TERM", run.0.id());
-    run.wait(LIMIT);
+    run.wait(LIMIT * 2);
     let time = sent.elapsed();
     assert!(
-        (4..=9).contains(&time.as_secs()),
+        (29..=36).contains(&time.as_secs()),
         "the command ended after {time:?}"
     );
 
@@ -929,6 +929,47 @@ fn missing_path_is_handled_by_its_kind() {
     fx.mkdir(&disk);
     runs();
     assert!(disk.join("tasks").is_dir(), "no folder on the host");
+    missing_login_file_of_an_agent();
+}
+
+/// A line names the login file of an agent file that nobody uses.
+fn missing_login_file_of_an_agent() {
+    const FILE: &str = "~/.keys/auth";
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.mkdir("~/.keys");
+    for (name, login) in [
+        ("idle", format!("login.files = [\"{FILE}\"]\n")),
+        ("other", String::new()),
+    ] {
+        let text = format!("description = \"An agent\"\ncommand = \"{name}\"\n{login}");
+        fx.catalog(&format!("agents/{name}"), &text);
+    }
+    fx.config(&format!("[jail]\nwrite = [\"{FILE}\"]\n"));
+    let other = ["run", "--profile", "other", "--", "sh", "-c", RUNS];
+    for args in [&["run", "--", "sh", "-c", RUNS][..], &other] {
+        let outcome = fx.ab(args).dir(&project).go();
+        outcome.exits(0).says(&[RAN]);
+        assert!(!fx.exists(FILE), "{args:?}: a new login file");
+    }
+
+    // The setup creates each other missing file of the list.
+    fx.config(&format!("[jail]\nwrite = [\"{FILE}\", \"~/.keys/log\"]\n"));
+    fx.setup();
+    assert!(fx.exists("~/.keys/log") && !fx.exists(FILE), "the setup");
+
+    // A link to nothing is not missing, for the agent that shows the login.
+    fx.config(&format!("[jail]\nwrite = [\"{FILE}\"]\n"));
+    fx.catalog(
+        "agents/other",
+        &format!(
+            "description = \"An agent\"\ncommand = \"other\"\n\
+             login = {{ files = [\"{FILE}\"], visible_reason = \"The agent renews it\" }}\n"
+        ),
+    );
+    fx.link(fx.path("~/nothing"), FILE);
+    let outcome = fx.ab(&other).dir(&project).go().exits(70);
+    outcome.never_says(&[RAN]).stderr_says(&["/.keys/auth"]);
 }
 
 /// VERIFIES jail:missing-path-is-handled-by-its-kind
@@ -1808,10 +1849,8 @@ fn line_that_opens_nothing_behind_a_link_is_named() {
 fn start_beside_a_link(more: &str) -> Outcome {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/b");
-    for name in ["login", "state/a"] {
-        let secret = format!("{}\n", fx.secret(name));
-        fx.write(format!("~/private/{name}"), &secret);
-    }
+    let secret = format!("{}\n", fx.secret("login"));
+    fx.write("~/private/login", &secret);
     fx.link(fx.path("~/private"), "~/Projects/a/deploy");
     let agent = "description = \"An agent\"\ncommand = \"sh\"\n";
     fx.catalog("agents/sh", &format!("{agent}{more}"));
@@ -1823,7 +1862,7 @@ fn start_beside_a_link(more: &str) -> Outcome {
     let before = host();
     let script = format!(
         "{RUNS}; cd ~/Projects/a/deploy; mkdir -p data
-         for name in login state/a client.toml data/a; do cat $name; echo new > $name; done; true"
+         for name in login client.toml data/a; do cat $name; echo new > $name; done; true"
     );
     // The output holds no secret, or this fails.
     let outcome = fx.jail(&project, &script).go();
@@ -1851,20 +1890,52 @@ fn login_and_client_file_behind_a_link_open_nothing() {
     );
     let outcome = outcome.exits(0).says(&[RAN]);
     names_the_place_behind_the_link(&outcome, "login");
-
-    // A folder of the sessions has no place there.
-    start_beside_a_link("session.folders = { \"~/Projects/a/deploy/data\" = \"data\" }\n")
-        .exits(78)
-        .never_says(&[RAN])
-        .stderr_says(&["/Projects/a/deploy"]);
 }
 
 /// VERIFIES jail:links-stay-links
 #[test]
-fn folder_of_the_host_behind_a_link_opens_nothing() {
-    let folder = "session.folders = { FOO_LOGIN = \"~/Projects/a/deploy/state\" }\n";
-    let outcome = start_beside_a_link(folder).exits(0).says(&[RAN]);
-    names_the_place_behind_the_link(&outcome, "state");
+fn folder_of_the_sessions_has_no_place_in_a_project() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/b");
+    fx.mkdir("~/private");
+    fx.link(fx.path("~/private"), "~/Projects/a/deploy");
+    fx.link(fx.mkdir("~/Projects/c/foo"), "~/.foo");
+    let host = fx.home_state();
+    let run = ["run", "--", "sh", "-c", RUNS];
+    let profile = ["run", "--profile", "keyed", "--", "sh", "-c", RUNS];
+    // The key, the link on its way, and its real place.
+    for (key, link, place) in [
+        (
+            "~/Projects/a/deploy/data",
+            "/Projects/a/deploy",
+            "/private/data",
+        ),
+        ("~/.foo", "/.foo", "/Projects/c/foo"),
+        ("~/Projects/c/bar", "", "/Projects/c/bar"),
+    ] {
+        fx.catalog(
+            "agents/keyed",
+            &format!("description = \"An agent\"\ncommand = \"keyed\"\nsession.folders = {{ \"{key}\" = \"data\" }}\n"),
+        );
+        // The agent starts, or it is listed.
+        for (config, args) in [("", &profile[..]), ("agents = [\"keyed\"]\n", &run)] {
+            fx.config(config);
+            let outcome = fx.ab(args).dir(&project).go().exits(78).never_says(&[RAN]);
+            outcome.stderr_says(&["keyed", &key[1..], link, place, "outside"]);
+        }
+        // An agent file that is not in use stops nothing.
+        fx.config("");
+        fx.ab(&run).dir(&project).go().exits(0).says(&[RAN]);
+    }
+    let mut after = fx.home_state();
+    after.retain(|path, _| {
+        ["~/Projects/a", "~/Projects/c", "~/private", "~/.foo"]
+            .iter()
+            .any(|root| path.starts_with(fx.path(root)))
+    });
+    for (path, state) in after {
+        assert_eq!(host.get(&path), Some(&state), "{}", path.display());
+    }
 }
 
 /// VERIFIES jail:links-stay-links
@@ -2978,10 +3049,11 @@ fn jail_ends_with_its_parent() {
         until(LIMIT, "the command ends", || (!sleeps(&fx)).then_some(()));
     }
 
-    // After a stop signal, the command can still save its state.
+    // After a stop signal, the command keeps its 30 seconds to save its state.
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
-    fx.script(project.join("saves"), &format!("#!/bin/sh\n{SAVES}\n"));
+    let saves = SAVES.replace("sleep 1;", "sleep 8;");
+    fx.script(project.join("saves"), &format!("#!/bin/sh\n{saves}\n"));
     let run = "\"$AB\" run -- ./saves & echo $! > pid; wait";
     let mut shell = spawn(fx.start(&["sh", "-c", run]).dir(&project).command());
     wait_for_file(&project.join("up"), &mut shell);

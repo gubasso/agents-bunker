@@ -88,43 +88,42 @@ pub fn is_project(path: &Path, projects: &[PathBuf], host: &dyn Fn(&Path) -> Nod
 
 impl Places {
     /// Adds the lists of a file and of each one that it extends, which count as one file.
-    /// `hidden` are the folders of the host that they hide in each session, `projects`
-    /// those of `jail.projects`, `host` tells what the jail shows at a path, and `list_of`
-    /// gives the entries of a folder.
+    /// `hidden` are the folders of the host that they hide in each session, each with the
+    /// number of its file, `projects` those of `jail.projects`, `host` tells what the jail
+    /// shows at a path, and `list_of` gives the entries of a folder.
     pub fn add(
         &mut self,
         context: &Context<'_>,
         lists: &[Lists<'_>],
-        hidden: Vec<PathBuf>,
+        hidden: Vec<(usize, PathBuf)>,
         projects: &[PathBuf],
         host: &dyn Fn(&Path) -> Node,
         list_of: &Listing<'_>,
     ) -> Result<(), AppError> {
         let of_user = lists.iter().any(|(file, ..)| file.is_none());
-        let hidden = hidden.into_iter().map(|place| {
+        let hidden = hidden.into_iter().map(|(file, place)| {
             let line = Line {
                 is_folder: true,
+                file,
                 ..Line::default()
             };
             let (list, place) = (List::Show, Some(place));
             Rule { list, line, place }
         });
         let mut rules: Vec<Rule> = hidden.collect();
-        let texts = lists.iter().flat_map(|(file, show, write)| {
-            let show = show
-                .iter()
-                .map(move |text| (file, List::Show, text.as_str()));
-            show.chain(
-                write
-                    .iter()
-                    .map(move |text| (file, List::Write, text.as_str())),
-            )
+        let numbered = lists.iter().enumerate();
+        let texts = numbered.flat_map(|(number, (file, show, write))| {
+            let show = show.iter().map(|text| (List::Show, text));
+            let write = write.iter().map(|text| (List::Write, text));
+            let both = show.chain(write);
+            both.map(move |(list, text)| (number, file, list, text.as_str()))
         });
-        for (file, list, text) in texts {
+        for (number, file, list, text) in texts {
             // The form of the text is right already.
-            let Ok(line) = Line::read(text) else {
+            let Ok(mut line) = Line::read(text) else {
                 continue;
             };
+            line.file = number;
             if line.fixed.is_empty() {
                 let place = None;
                 rules.push(Rule { list, line, place });
@@ -174,6 +173,17 @@ impl Places {
             if line.is_folder && behind_links(&place, host) == Node::File {
                 continue;
             }
+            // SATISFIES jail:user-extends-the-layout
+            let is_shown_below = |it: &Rule| {
+                let shows = it.list == List::Show && it.line.opens && it.line.file < number;
+                let below = it.named().filter(|it| **it != place);
+                shows && below.is_some_and(|it| it.starts_with(&place))
+            };
+            let is_closed = || rules.iter().any(|it| it.closes_for(number, &place));
+            let is_write = list == List::Write && line.opens;
+            if is_write && rules.iter().any(is_shown_below) && is_closed() {
+                continue;
+            }
             let rule = Rule {
                 list,
                 line,
@@ -199,13 +209,11 @@ impl Places {
         let projects = projects.iter().map(|folder| real(folder, true, host).0);
         // A line with a wildcard follows no link.
         let is_start = |start: &Path| real(start, true, host) == (start.to_owned(), Node::Folder);
-        self.files.push(Rules::new(
-            of_user,
-            projects.collect(),
-            rules,
-            list_of,
-            &is_start,
-        ));
+        // What each file closes counts, also where a file that extends it opens more.
+        // SATISFIES agents:agent-file-extends-another
+        let (projects, files) = (projects.collect(), lists.len());
+        let rules = Rules::new(of_user, projects, rules, files, list_of, &is_start);
+        self.files.extend(rules);
         Ok(())
     }
 

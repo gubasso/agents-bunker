@@ -68,7 +68,16 @@ content = '{ "hasCompletedOnboarding": true, "projects": { "{main_checkout}": { 
 path = "$CLAUDE_CONFIG_DIR/.claude.json"
 content = '{ "hasCompletedOnboarding": true, "projects": { "{main_checkout}": { "hasTrustDialogAccepted": true } } }'
 
+# The public documentation does not name this variable.
+[session.folders]
+CLAUDE_SECURESTORAGE_CONFIG_DIR = "login"
+
 [login]
-files = ["~/.claude/.credentials.json", "$CLAUDE_CONFIG_DIR/.credentials.json"]
+files = [
+  "~/.claude/.credentials.json",
+  "$CLAUDE_CONFIG_DIR/.credentials.json",
+  "$CLAUDE_SECURESTORAGE_CONFIG_DIR/.credentials.json",
+]
+visible_reason = "Claude Code renews its login there, so all sessions share one login, apart from the one on the host. The settings are still those of the host."
 token_env = "CLAUDE_CODE_OAUTH_TOKEN"
 pipe_env = "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"

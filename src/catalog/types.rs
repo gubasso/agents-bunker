@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::config::types::{Format, Port};
-use crate::domain::text::{Address, InnerPath, ListLine, PathText, VariableName};
+use crate::domain::text::{Address, FolderName, InnerPath, ListLine, PathText, VariableName};
 
 /// `agents/<name>.toml`.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -46,7 +46,7 @@ pub struct AgentFile {
 #[serde(deny_unknown_fields, default)]
 pub struct AgentSession {
     /// A variable or a path, and the name of the folder for it.
-    pub folders: BTreeMap<String, InnerPath>,
+    pub folders: BTreeMap<String, FolderName>,
 }
 
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]

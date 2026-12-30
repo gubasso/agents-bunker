@@ -2,7 +2,6 @@
 //! the type of one file cannot show.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -11,7 +10,7 @@ use super::entries::{Catalog, Kind};
 use super::types::{AgentFile, CredentialList, NEVER, ServiceFile, ToolFile};
 use crate::domain::document::Document;
 use crate::domain::problem::{Fault, Problem, Quoted};
-use crate::domain::text::{PathText, VariableName, is_path};
+use crate::domain::text::{FolderName, PathText, VariableName, is_path};
 
 /// A catalog file that a program can check.
 pub trait CatalogFile: DeserializeOwned + JsonSchema {
@@ -92,11 +91,12 @@ impl InUse {
         }
     }
 
-    /// The agent of a file in use.
+    /// The agent of a file. A shipped file that one of the user with its name extends has a
+    /// `/` after its name, and both are the same agent.
     pub fn agent<'a>(&'a self, name: &'a str) -> Agent<'a> {
-        let file = |name: &'a str| Some((name, self.agents.get(name)?));
+        let file = |name: &'a str| Some((name.trim_end_matches('/'), self.every_agent.get(name)?));
         let next = |(_, of): &(&'a str, &'a AgentFile)| file(of.extends.as_deref()?);
-        Agent(std::iter::successors(file(name), next).collect())
+        Agent(std::iter::successors(file(name.trim_end_matches('/')), next).collect())
     }
 }
 
@@ -106,9 +106,23 @@ impl InUse {
 pub struct Agent<'a>(Vec<(&'a str, &'a AgentFile)>);
 
 impl<'a> Agent<'a> {
+    /// The name of the first file.
+    pub fn name(&self) -> &'a str {
+        self.0.first().map_or("", |(name, _)| name)
+    }
+
     /// Each file with its name.
     pub fn files(&self) -> impl DoubleEndedIterator<Item = (&'a str, &'a AgentFile)> {
         self.0.iter().copied()
+    }
+
+    /// Each key of `session.folders`, with the file that gives it and its value.
+    pub fn folders(&self) -> BTreeMap<&'a str, (&'a str, &'a FolderName)> {
+        let of = |(file, of): (&'a str, &'a AgentFile)| {
+            let folders = of.session.folders.iter();
+            folders.map(move |(key, name)| (key.as_str(), (file, name)))
+        };
+        self.files().rev().flat_map(of).collect()
     }
 
     /// The arguments, those of the file at the end of the chain first.
@@ -188,16 +202,23 @@ fn read_agents(
         if !seen.insert(name.clone()) {
             continue;
         }
-        let Some((document, file)) = read_entry::<AgentFile>(catalog, &name, problems) else {
+        let Some((document, mut file)) = read_entry::<AgentFile>(catalog, &name, problems) else {
             continue;
         };
-        match &file.extends {
-            Some(other) if catalog.get(Kind::Agents, other).is_none() => {
+        // SATISFIES catalog:user-file-replaces-the-shipped-one
+        let extends_itself = file.extends.as_ref() == Some(&name);
+        let shipped = Catalog::shipped(Kind::Agents, &name).filter(|_| extends_itself);
+        if let Some(shipped) = shipped.and_then(|it| read(&it).ok()) {
+            // No file can have this key.
+            let key = format!("{name}/");
+            file.extends = Some(key.clone());
+            agents.insert(key, shipped);
+        } else if let Some(other) = &file.extends {
+            if catalog.get(Kind::Agents, other).is_none() {
                 let entry = Quoted::entry(Kind::Agents.name(), other);
                 problems.push(document.problem(&["extends"], Fault::NoEntry { entry }));
             }
-            Some(other) => open.push(other.clone()),
-            None => {}
+            open.push(other.clone());
         }
         documents.insert(name.clone(), document);
         agents.insert(name, file);
@@ -264,16 +285,8 @@ impl CatalogFile for AgentFile {
 
     fn mistakes(&self) -> Vec<(Vec<String>, Fault)> {
         let mut found = wrong_variables(&["env"], self.env.keys());
-        let folders = &self.session.folders;
-        let names = folders.keys().filter(|key| !is_path(key));
+        let names = self.session.folders.keys().filter(|key| !is_path(key));
         found.extend(wrong_variables(&["session", "folders"], names));
-        for (key, name) in folders {
-            if Path::new(name.as_str()).file_name() != Some(name.as_str().as_ref()) {
-                let (expected, value) = ("the name of one folder".to_owned(), None);
-                let fault = Fault::Wrong { expected, value };
-                found.push((at(&["session", "folders", key]), fault));
-            }
-        }
         found
     }
 }

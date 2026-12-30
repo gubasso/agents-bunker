@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use super::folders::login_file;
+use super::folders::{covers, login_file};
 use super::lists::{Places, is_project, place, projects_of};
 use super::load::load;
 use super::project::{Project, tables_with_no_effect};
@@ -252,7 +252,7 @@ pub fn agents(context: &Context<'_>) -> Report {
 fn login_visible(context: &Context<'_>, used: &InUse, agents: &[String]) -> Option<Check> {
     let visible = agents.iter().filter_map(|name| {
         let agent = used.agent(name);
-        let files = agent.login_files();
+        let files = agent.login_files().filter(|it| covers(context, &agent, it));
         // A variable that is not set names no file.
         let files = files.filter_map(|it| login_file(context, &agent, it.as_str()));
         let files: Vec<String> = files.map(|file| shown(&file)).collect();
@@ -522,7 +522,7 @@ mod tests {
             session.folders = { ONE_HOME = \"own\" }\n\
             [login]\nfiles = [\"~/.one/login\", \"$ONE_HOME/login\", \"$NOT_SET/login\"]\n";
         let reason = "visible_reason = \"needed\"\n";
-        let shown = "a session can read these login files: agents/one shows /h/.one/login, /h/.local/share/agents-bunker/clients/one/own/login (needed)";
+        let shown = "a session can read these login files: agents/one shows /h/.local/share/agents-bunker/clients/one/own/login (needed)";
         let hidden = "no session can read a login file";
         for (config, agent, on_host, expected) in [
             (

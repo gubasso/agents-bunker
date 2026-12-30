@@ -363,6 +363,295 @@ fn agent_file_extends_another() {
     assert_eq!(fx.read("~/.second/file"), "two\n");
 }
 
+/// A file with the name of a shipped one that only extends it gives the same start,
+/// also where the configuration lists the agent.
+fn file_that_only_extends_its_name_changes_nothing() {
+    for (name, texts) in [
+        (
+            "claude",
+            &["/clients/claude/login\n", "hasCompleted", "\ntoken\n"][..],
+        ),
+        (
+            "codex",
+            &["--config=default_permissions=", "/clients/codex/data"],
+        ),
+    ] {
+        let fx = Fixture::new();
+        let project = fx.repository("~/Projects/foo");
+        // Prints the arguments, the folder of the sessions, the client file, and a
+        // word where the pipe gives the token.
+        fx.script(
+            format!("bin/{name}"),
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" \"$CODEX_HOME$CLAUDE_SECURESTORAGE_CONFIG_DIR\"\ncat ~/.claude.json 2>/dev/null\n\
+             [ \"$(cat /dev/fd/\"$CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR\" 2>/dev/null)\" = \"$(cat token)\" ] && printf '\\ntoken\\n'; true\n",
+        );
+        let token = fx.secret("token");
+        fx.write(project.join("token"), &token);
+        let starts = || {
+            ["", &format!("agents = [\"{name}\"]\n")].map(|listed| {
+                fx.config(&format!("{listed}{BIN}"));
+                fx.setup();
+                let start = fx.ab(&["run", "--", name, "last"]).dir(&project);
+                let outcome = start.env("CLAUDE_CODE_OAUTH_TOKEN", &token).go().exits(0);
+                (outcome.stdout, outcome.stderr)
+            })
+        };
+        let shipped = starts();
+        for text in texts {
+            assert!(
+                shipped[0].0.contains(text),
+                "{name}: no {text}: {shipped:?}"
+            );
+        }
+        fx.catalog(
+            &format!("agents/{name}"),
+            &format!("description = \"My own\"\nextends = \"{name}\"\n"),
+        );
+        assert_eq!(starts(), shipped, "{name}");
+    }
+}
+
+/// VERIFIES agents:agent-file-extends-another
+#[test]
+fn agent_file_extends_the_shipped_one_of_its_name() {
+    file_that_only_extends_its_name_changes_nothing();
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    Agent::install(&fx, "codex");
+    fx.config(BIN);
+    fx.setup();
+    fx.mkdir("~/notes");
+    // This way to the client file leads to the same place.
+    fx.link(fx.path("~"), "~/way");
+    // Each agent prints its arguments and its client file, and writes to two folders.
+    let shows = "#!/bin/sh\necho \"$*\"; cat ~/.claude.json\nfor folder in ~/.claude/projects ~/notes; do echo kept > \"$folder/${0##*/}\"; done\n";
+    for name in ["claude", "other", "my-wrapper"] {
+        fx.script(format!("bin/{name}"), shows);
+    }
+    let file = |path: &str, name: &str| {
+        format!("session_files = [{{ path = \"{path}\", content = \"{name}\\n\" }}]\n")
+    };
+    fx.catalog(
+        "agents/claude",
+        &format!(
+            "description = \"My own\"\nextends = \"claude\"\nargs = [\"--mine\"]\nwrite = [\"~/notes/\"]\n{}",
+            file("~/way/.claude.json", "of the user")
+        ),
+    );
+    fx.catalog(
+        "agents/other",
+        "description = \"Another\"\nextends = \"claude\"\ncommand = \"other\"\n",
+    );
+    fx.catalog(
+        "agents/my-wrapper",
+        &format!(
+            "description = \"A wrapper\"\nextends = \"codex\"\ncommand = \"my-wrapper\"\n{}",
+            file("~/.claude.json", "of the wrapper")
+        ),
+    );
+    let start = |name: &str| prompt(&fx, &project, name, "last").exits(0).stdout;
+    for name in ["claude", "other"] {
+        assert_eq!(start(name), "--mine last\nof the user\n", "{name}");
+        // The folders of both files are open.
+        for folder in ["~/.claude/projects", "~/notes"] {
+            assert!(
+                fx.path(format!("{folder}/{name}")).exists(),
+                "{name}: {folder}"
+            );
+        }
+    }
+    // The entry of the started agent counts, and not the one of a listed agent.
+    fx.config(&format!("agents = [\"claude\"]\n{BIN}"));
+    assert!(start("my-wrapper").ends_with("last\nof the wrapper\n"));
+}
+
+/// VERIFIES agents:agent-file-extends-another
+#[test]
+fn entry_for_the_same_client_file_replaces_the_other_one() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.link(fx.mkdir("~/.config/base"), "~/way");
+    let agent = |name: &str, more: &str, path: &str, text: &str| {
+        let text = format!(
+            "description = \"An agent\"\n{more}session_files = [{{ path = \"{path}\", content = \"{text}\\n\" }}]\n"
+        );
+        fx.catalog(&format!("agents/{name}"), &text);
+    };
+    // The order of the two texts does not count.
+    for (base, more) in [("one", "two"), ("two", "one")] {
+        agent(
+            "base",
+            "command = \"sh\"\n",
+            "$XDG_CONFIG_HOME/base/client",
+            base,
+        );
+        // The path is the same with the variable filled in and with the link resolved.
+        for path in ["~/.config/base/client", "~/way/client"] {
+            agent("more", "extends = \"base\"\n", path, more);
+            let args = ["run", "--profile", "more", "--", "sh", "-c"];
+            let read = fx.ab(&[&args[..], &["cat ~/.config/base/client"]].concat());
+            let outcome = read.dir(&project).go().exits(0);
+            assert_eq!(outcome.stdout, format!("{more}\n"), "{path}");
+        }
+    }
+}
+
+/// VERIFIES agents:agent-file-extends-another
+/// VERIFIES jail:user-extends-the-layout
+#[test]
+fn closed_folder_of_the_other_file_opens_only_by_name() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    for file in [
+        "open",
+        "a.key",
+        "closed/note",
+        "closed/shown",
+        "closed/inner/note",
+        "closed/inner/shut/note",
+        "closed/more/data/note",
+        "part/shown",
+    ] {
+        fx.write(format!("~/.tool/{file}"), "a note\n");
+    }
+    fx.write("~/.work/shown", "a note\n");
+    fx.mkdir("~/.state/kept");
+    fx.catalog(
+        "agents/base",
+        "description = \"A base\"\ncommand = \"base\"\nshow = [\"~/.tool/\", \"!~/.tool/closed/\", \"!~/.tool/closed/inner/shut/\", \"~/.tool/closed/shown\", \"~/.tool/closed/more/missing\", \"~/.tool/part/shown\", \"~/.work/shown\"]\nwrite = [\"~/.state/\"]\n",
+    );
+    fx.catalog(
+        "agents/middle",
+        "extends = \"base\"\ncommand = \"middle\"\n",
+    );
+    fx.config(BIN);
+    let script = "cd ~/.tool; for file in open a.key closed/shown closed/note closed/inner/note closed/inner/shut/note closed/more/data/note part/shown; do grep -qs . $file && echo $file; done
+         for file in ~/.tool/closed/inner/new ~/.tool/closed/inner/shut/new ~/.tool/closed/more/new ~/.tool/closed/more/missing ~/.tool/closed/more/data/new ~/.state/new ~/.state/kept/new ~/.work/new; do echo a > $file; done 2>/dev/null; for file in ~/.tool/closed/shown ~/.work/shown; do echo a >> $file; done 2>/dev/null; true";
+    let args = ["run", "--profile", "own", "--", "sh", "-c", script];
+    let (all, state) = (
+        ["open", "a.key", "closed/shown", "part/shown"],
+        [".state/new", ".state/kept/new"],
+    );
+    for (lines, reads, writes) in [
+        // A line for the closed folder, or for one above it.
+        ("show = [\"~/.tool/closed/\"]", &all[..], &state[..]),
+        ("show = [\"~/.tool/\"]", &all, &state),
+        ("write = [\"~/.tool/closed/\"]", &all, &state),
+        ("write = [\"~/.tool/\"]", &all, &state),
+        // A line for a place inside it opens nothing that is closed below that place.
+        (
+            "write = [\"~/.tool/closed/inner/\"]",
+            &[
+                "open",
+                "a.key",
+                "closed/shown",
+                "closed/inner/note",
+                "part/shown",
+            ],
+            &[".tool/closed/inner/new", ".state/new", ".state/kept/new"],
+        ),
+        ("write = [\"~/.tool/closed/inn*/\"]", &all, &state),
+        // The other file names a missing place below the first one under `show`.
+        ("write = [\"~/.tool/closed/more/\"]", &all, &state),
+        (
+            "write = [\"~/.tool/closed/more/data/\"]",
+            &[
+                "open",
+                "a.key",
+                "closed/shown",
+                "closed/more/data/note",
+                "part/shown",
+            ],
+            &[
+                ".tool/closed/more/data/new",
+                ".state/new",
+                ".state/kept/new",
+            ],
+        ),
+        // For each other line, both lists count as one file. The other file shows this
+        // one, and with no own line for it, it is read-only.
+        (
+            "write = [\"~/.tool/closed/shown\"]",
+            &all,
+            &[".state/new", ".state/kept/new", ".tool/closed/shown"],
+        ),
+        // A line with a wildcard opens nothing there, also not what the other shows.
+        ("write = [\"~/.tool/closed/*\"]", &all, &state),
+        ("write = [\"~/.tool/clo*/shown\"]", &all, &state),
+        ("write = [\"~/.tool/closed/sho*\"]", &all, &state),
+        // An own hidden folder counts as closed, also for what the other file shows.
+        (
+            "hidden_folders = [\"~/.tool/part\"]",
+            &["open", "a.key", "closed/shown"],
+            &state,
+        ),
+        // In a folder that no file closes, only the shown place stays read-only.
+        (
+            "write = [\"~/.work/\"]",
+            &all,
+            &[".state/new", ".state/kept/new", ".work/new"],
+        ),
+        (
+            "show = [\"!*.key\"]",
+            &["open", "closed/shown", "part/shown"],
+            &state,
+        ),
+        ("show = [\"~/.state/kept/\"]", &all, &[".state/new"]),
+    ] {
+        fx.catalog(
+            "agents/own",
+            &format!("extends = \"middle\"\ncommand = \"own\"\n{lines}\n"),
+        );
+        let outcome = fx.ab(&args).dir(&project).go().exits(0);
+        let found: Vec<&str> = outcome.stdout.lines().collect();
+        assert_eq!(found, reads, "{lines}");
+        let mut new = Vec::new();
+        for file in [
+            ".tool/closed/inner/new",
+            ".tool/closed/inner/shut/new",
+            ".tool/closed/more/new",
+            ".tool/closed/more/missing",
+            ".tool/closed/more/data/new",
+            ".state/new",
+            ".state/kept/new",
+            ".work/new",
+        ] {
+            if std::fs::remove_file(fx.home.join(file)).is_ok() {
+                new.push(file);
+            }
+        }
+        for file in [".tool/closed/shown", ".work/shown"] {
+            if fx.read(fx.home.join(file)) != "a note\n" {
+                new.push(file);
+                fx.write(fx.home.join(file), "a note\n");
+            }
+        }
+        assert_eq!(new, writes, "{lines}: on the host");
+    }
+}
+
+/// VERIFIES agents:agent-file-extends-another
+#[test]
+fn circle_of_agent_files_stops_the_start() {
+    for files in [&[("alone", "alone")][..], &[("one", "two"), ("two", "one")]] {
+        let fx = Fixture::new();
+        let project = fx.repository("~/Projects/foo");
+        for (name, other) in files {
+            let text =
+                format!("description = \"An agent\"\ncommand = \"sh\"\nextends = \"{other}\"\n");
+            fx.catalog(&format!("agents/{name}"), &text);
+        }
+        let args = ["run", "--profile", files[0].0, "--", "sh", "-c", RUNS];
+        let outcome = fx.ab(&args).dir(&project).go().exits(78).never_says(&[RAN]);
+        let names: Vec<String> = files
+            .iter()
+            .map(|(name, _)| format!("agents/{name}"))
+            .collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        outcome.stderr_says(&names);
+    }
+}
+
 /// VERIFIES agents:agent-file-extends-another
 #[test]
 fn required_field_can_come_from_the_other_file() {
@@ -650,26 +939,21 @@ fn login_is_hidden_where_possible() {
     for file in agents.iter().flat_map(Agent::login_files) {
         fx.write(&file, &format!("{}\n", fx.secret("login")));
     }
-    assert_eq!(agents[0].login("visible_reason"), None);
-    assert_ne!(agents[0].login_files(), [""; 0]);
 
     for agent in &agents {
-        let hidden = agent.login("visible_reason").is_none();
-        // The jail can show the folder of the sessions at another path.
+        // The jail shows only the logins of the sessions, possibly at another path.
+        let own = agent.logins_of_the_sessions();
+        assert_ne!(own, [], "{}", agent.command);
         for file in agent.login_files_in_the_jail() {
             let script =
                 format!("!if grep -qs 'plante[d]' {file}; then echo open; else echo closed; fi");
             let outcome = prompt(&fx, &project, &agent.command, &script).exits(0);
-            let state = if hidden { "closed" } else { "open" };
+            let open = own.iter().any(|(_, inside)| *inside == file);
+            let state = if open { "open" } else { "closed" };
             let last = outcome.stdout.lines().last();
             assert_eq!(last, Some(state), "{file}: {outcome:#?}");
         }
     }
-    // No file at all holds the login of Claude Code, or of another agent.
-    let search = "!grep -rls 'plante[d]' ~ /tmp /run || echo none";
-    let outcome = prompt(&fx, &project, &agents[0].command, search).exits(0);
-    assert!(outcome.stdout.starts_with("answer "), "{outcome:#?}");
-    assert!(outcome.stdout.ends_with("\nnone\n"), "{outcome:#?}");
 
     // A command could move a login that stands in a folder of the host
     // that it can write.
@@ -710,32 +994,449 @@ fn login_is_hidden_where_possible() {
         }
     }
 
-    // The login file is new during the session, or the host replaces it.
-    for (name, agent) in AGENTS.iter().zip(&agents) {
-        if agent.login("visible_reason").is_some() {
-            continue;
+    // Claude Code gets its token from the caller, so no file at all holds a login.
+    let claude = &agents[0];
+    let variable = claude.login("token_env").expect("a variable of the token");
+    fx.set_env(&variable, fx.secret("login"));
+    let search = "grep -rls 'plante[d]' ~ /tmp /run || echo none";
+    fx.config(BIN);
+    let outcome = prompt(&fx, &project, &claude.command, &format!("!{search}")).exits(0);
+    assert!(outcome.stdout.starts_with("answer "), "{outcome:#?}");
+    assert!(outcome.stdout.ends_with("\nnone\n"), "{outcome:#?}");
+    // The login file is new during the session, or the host replaces it. The session
+    // writes nothing into the folder of that login.
+    let (_, inside) = &claude.logins_of_the_sessions()[0];
+    let inside = inside.trim_end_matches("/.credentials.json");
+    for (config, args) in sessions("claude") {
+        fx.config(&config);
+        for file in claude.login_files() {
+            std::fs::remove_file(fx.path(&file)).expect("the login is gone");
         }
-        for (config, args) in sessions(name) {
-            fx.config(&config);
-            for file in agent.login_files() {
-                std::fs::remove_file(fx.path(&file)).expect("the login is gone");
+        for event in ["created", "replaced"] {
+            let mut session = keep(&fx, &project, &args);
+            assert!(session.can(&format!("test -d {inside}")), "{args:?}");
+            assert!(!session.can(&format!("echo a > {inside}/new")), "{args:?}");
+            for file in claude.login_files() {
+                fx.replace(&file, &format!("{}\n", fx.secret("login")));
             }
-            for event in ["created", "replaced"] {
-                let mut session = keep(&fx, &project, &args);
-                for file in agent.login_files() {
-                    fx.replace(&file, &format!("{}\n", fx.secret("login")));
-                }
-                fx.follow(&project, &mut session);
-                for file in agent.login_files() {
-                    let read = format!("grep -q . {file}");
-                    assert!(
-                        !session.can(&read),
-                        "{args:?}: the jail shows {file}, {event}"
-                    );
-                }
-            }
+            fx.follow(&project, &mut session);
+            let found = session.run(search);
+            assert_eq!(found, (0, "none\n".to_owned()), "{args:?}: {event}");
         }
     }
+}
+
+/// VERIFIES agents:login-is-hidden-where-possible
+/// VERIFIES agents:listed-agents-open-in-each-session
+/// VERIFIES tokens:secret-file-is-hidden-in-the-jail
+#[test]
+fn reason_covers_only_the_login_of_the_sessions() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.catalog(
+        "agents/tool",
+        "description = \"A tool\"\ncommand = \"tool\"\nsession.folders = { TOOL_HOME = \"own\" }\n\
+         login = { files = [\"$TOOL_HOME/auth\", \"~/.foo/login\"], visible_reason = \"The tool renews it\" }\n",
+    );
+    fx.write("~/.foo/login", &format!("{}\n", fx.secret("login")));
+    fx.write("~/.foo/open", "open\n");
+    // The login of the sessions is missing, and then it is there.
+    for exists in [false, true] {
+        if exists {
+            fx.write(format!("{CLIENTS}/tool/own/auth"), "a login\n");
+        }
+        for (config, args) in sessions("tool") {
+            fx.config(&config.replace(BIN, &bin_and(&["~/.foo/"])));
+            let mut session = keep(&fx, &project, &args);
+            assert!(session.can("grep -q open ~/.foo/open"), "{args:?}");
+            assert!(!session.can("grep -q . ~/.foo/login"), "{args:?}");
+            let own = session.can("grep -q login \"$TOOL_HOME/auth\"");
+            assert_eq!(own, exists, "{args:?}");
+        }
+    }
+    // A line opens the login of the host. The way out names no reason, because
+    // the reason covers only the login of the sessions.
+    let args = ["run", "--profile", "tool", "--", "sh", "-c", RUNS];
+    for (config, texts) in [
+        (
+            "[jail]\nshow = [\"~/.foo/login\"]\n",
+            ["/.foo/login", "jail.show"],
+        ),
+        ("[jail]\nwrite = [\"~/.foo/\"]\n", ["/.foo/login", "move"]),
+    ] {
+        fx.config(config);
+        let outcome = fx.ab(&args).dir(&project).go().exits(78);
+        outcome
+            .stderr_says(&texts)
+            .never_says(&[RAN, "visible_reason"]);
+    }
+}
+
+/// VERIFIES agents:login-is-hidden-where-possible
+/// VERIFIES agents:needed-login-is-an-accepted-risk
+/// VERIFIES agents:sessions-have-a-folder-of-their-own
+#[test]
+fn token_closes_the_folder_of_logins() {
+    const REASON: &str = "The tool renews its login in this place";
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.script(
+        "bin/tool",
+        "#!/bin/sh\necho \"$1 ${TOOL_LOGIN-unset}\"; test -d \"$TOOL_LOGIN\" && echo there\n\
+         (echo a > \"$TOOL_LOGIN/state\") 2>/dev/null && echo writable; true\n",
+    );
+    let agent = |args: &str, key: &str| {
+        let text = format!(
+            "description = \"A tool\"\ncommand = \"tool\"\n{args}\
+             session.folders = {{ {key}TOOL_HOME = \"data\" }}\n\
+             login = {{ files = [\"$TOOL_LOGIN/auth\"], visible_reason = \"{REASON}\", token_env = \"TOOL_TOKEN\", pipe_env = \"TOOL_PIPE\" }}\n"
+        );
+        fx.catalog("agents/tool", &text);
+    };
+    let args = "args = [\"--place={$TOOL_LOGIN}\"]\n";
+    let key = "TOOL_LOGIN = \"login\", ";
+    agent(args, key);
+    fx.config(BIN);
+    let folder = format!("{CLIENTS}/tool/login");
+    let place = fx.path(&folder).display().to_string();
+    let start = |token: Option<&str>| {
+        let start = fx.ab(&["run", "--", "tool"]).dir(&project);
+        token
+            .into_iter()
+            .fold(start, |start, token| start.env("TOOL_TOKEN", token))
+    };
+    let closed = format!("--place={place} {place}\nthere\n");
+    let open = format!("{closed}writable\n");
+    // An empty variable counts as not set.
+    for token in [None, Some("")] {
+        let outcome = start(token).go().exits(0);
+        let outcome = outcome.stderr_says(&[REASON, &folder[1..]]);
+        assert_eq!(outcome.stdout, open, "{token:?}");
+    }
+    let token = fx.secret("token");
+    let outcome = start(Some(&token)).go().exits(0).never_says(&[REASON]);
+    assert_eq!(outcome.stdout, closed);
+
+    // The folder is empty, so a login stays hidden, also one that comes later, and
+    // so does each other file.
+    let session = ["run", "--profile", "tool", "--", "keep"];
+    fx.script("bin/keep", "#!/bin/sh\nexec sh\n");
+    let login = format!("{folder}/auth");
+    let other = fx.write(format!("{folder}/other"), "other\n");
+    let lines = "write = [\"$TOOL_LOGIN/\", \"$TOOL_LOGIN/other\"]\n";
+    // The value can also stand under `env` of the agent file, or of a tool in use.
+    let env = format!("env = {{ TOOL_TOKEN = \"{token}\" }}\n");
+    fx.catalog(
+        "tools/demo",
+        &format!("description = \"A demo\"\nkind = \"tool\"\n{env}"),
+    );
+    for (exists, from, lines) in [
+        (false, "the caller", ""),
+        (true, "the caller", ""),
+        (true, "the caller", lines),
+        (true, "the agent", &env),
+        (true, "the tool", ""),
+    ] {
+        agent(&format!("{args}{lines}"), key);
+        let tools = if from == "the tool" {
+            "tools = [\"demo\"]\n"
+        } else {
+            ""
+        };
+        fx.config(&format!("{tools}{BIN}"));
+        assert_eq!(fx.exists(&login), exists);
+        let start = fx.ab(&session).dir(&project);
+        let start = if from == "the caller" {
+            start.env("TOOL_TOKEN", &token)
+        } else {
+            start
+        };
+        let mut session = Session::start(start.command());
+        let secret = format!("{}\n", fx.secret("login"));
+        fx.replace(&login, &secret);
+        fx.follow(&project, &mut session);
+        assert!(session.can("test -d \"$TOOL_LOGIN\""), "{exists}, {from}");
+        assert!(
+            session.can("test -z \"$(ls -A \"$TOOL_LOGIN\")\""),
+            "{exists}, {from}"
+        );
+        assert!(
+            !session.can("echo a > \"$TOOL_LOGIN/new\""),
+            "{exists}, {from}"
+        );
+        // The other folder of the same file holds no login, so it stays writable.
+        assert!(
+            session.can("echo a > \"$TOOL_HOME/state\""),
+            "{exists}, {from}"
+        );
+        let state = fx.path(format!("{CLIENTS}/tool/data/state"));
+        assert_eq!(fx.read(&state), "a\n", "{exists}, {from}");
+        std::fs::remove_file(state).expect("the file on the host");
+        assert!(
+            fx.read(&login) == secret,
+            "{exists}, {from}: the login changed"
+        );
+        assert_eq!(fx.read(&other), "other\n", "{exists}, {from}");
+    }
+    agent(args, key);
+    fx.config(BIN);
+    let plain = fx.ab(&session).dir(&project);
+    assert!(Session::start(plain.command()).can("grep -q other \"$TOOL_LOGIN/other\""));
+    assert!(
+        !fx.exists(format!("{folder}/new")),
+        "a new file on the host"
+    );
+    std::fs::remove_file(fx.path(&login)).expect("the login goes");
+
+    // The caller names a folder that no line opens. The token changes nothing.
+    let own = fx.mkdir("~/own");
+    for folder in [&own, &fx.mkdir("~/.codex")] {
+        let [with, without] = [Some(token.as_str()), None].map(|token| {
+            let outcome = start(token).env("TOOL_LOGIN", folder).go().exits(78);
+            outcome.stderr_says(&["TOOL_LOGIN"]).stderr
+        });
+        assert_eq!(with, without, "{}", folder.display());
+    }
+    // Where a line opens it, it stays writable, and a login in it stops the start.
+    fx.config(&format!("{BIN}write = [\"$TOOL_LOGIN/\"]\n"));
+    let start_there = || start(Some(&token)).env("TOOL_LOGIN", &own).go();
+    agent("", "");
+    let outcome = start_there().exits(0).never_says(&[REASON, "read-only"]);
+    assert!(outcome.stdout.ends_with("\nwritable\n"), "{outcome:#?}");
+    std::fs::remove_file(own.join("state")).expect("the file on the host");
+    for (args, key) in [("", ""), (args, key)] {
+        agent(args, key);
+        let login = fx.write(own.join("auth"), &format!("{}\n", fx.secret("login")));
+        let outcome = start_there().exits(78);
+        outcome.stderr_says(&["/own", "auth"]);
+        std::fs::remove_file(login).expect("the login goes");
+    }
+
+    // The configuration takes the token of the caller away, so nothing hides the
+    // login. A value of its own still counts.
+    let removed = format!("{BIN}remove_env = [\"TOOL_TOKEN\"]\n");
+    fx.config(&format!("{removed}env = {{ TOOL_TOKEN = \"{token}\" }}\n"));
+    let outcome = start(Some(&token)).go().exits(0).never_says(&[REASON]);
+    assert_eq!(outcome.stdout, closed);
+    fx.config(&removed);
+    let outcome = start(Some(&token)).go().exits(0).stderr_says(&[REASON]);
+    assert_eq!(outcome.stdout, open);
+}
+
+/// VERIFIES agents:token-variable-is-handed-over
+/// VERIFIES agents:login-is-hidden-where-possible
+#[test]
+fn token_of_an_agent_hides_each_login_that_it_shows() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.write("~/.foo/open", "open\n");
+    // The second agent shows the same login and has no token.
+    for (name, token) in [
+        (
+            "first",
+            ", token_env = \"FIRST_TOKEN\", pipe_env = \"FIRST_PIPE\"",
+        ),
+        ("second", ""),
+    ] {
+        fx.catalog(
+            &format!("agents/{name}"),
+            &format!(
+                "description = \"An agent\"\ncommand = \"{name}\"\n\
+                 login = {{ files = [\"~/.foo/login\"], visible_reason = \"The agent renews it\"{token} }}\n"
+            ),
+        );
+    }
+    let token = fx.secret("token");
+    let env = format!("env = {{ FIRST_TOKEN = \"{token}\" }}\n");
+    for (listed, profile, of_caller) in [
+        (&["first"][..], None, true),
+        (&["first", "second"], None, true),
+        (&["first", "second"], None, false),
+        (&["second"], Some("first"), true),
+        (&["second"], Some("first"), false),
+        (&["first"], Some("second"), true),
+    ] {
+        let case = format!("{listed:?}, {profile:?}, {of_caller}");
+        let lines = if of_caller { "" } else { &env };
+        fx.config(&format!(
+            "agents = {listed:?}\n{}{lines}",
+            bin_and(&["~/.foo/"])
+        ));
+        fx.script("bin/keep", "#!/bin/sh\nexec sh\n");
+        let profile: Vec<&str> = profile
+            .iter()
+            .flat_map(|name| ["--profile", name])
+            .collect();
+        for exists in [true, false] {
+            let _ = std::fs::remove_file(fx.path("~/.foo/login"));
+            let login = format!("{}\n", fx.secret("login"));
+            if exists {
+                fx.write("~/.foo/login", &login);
+            }
+            let start = fx.ab(&[&["run"][..], &profile, &["--", "keep"]].concat());
+            let start = start.dir(&project);
+            let start = if of_caller {
+                start.env("FIRST_TOKEN", &token)
+            } else {
+                start
+            };
+            let mut session = Session::start(start.command());
+            fx.replace("~/.foo/login", &login);
+            fx.follow(&project, &mut session);
+            assert!(session.can("grep -q . ~/.foo/open"), "{case}");
+            assert!(!session.can("grep -qs . ~/.foo/login"), "{case}, {exists}");
+        }
+    }
+}
+
+/// VERIFIES agents:sessions-have-a-folder-of-their-own
+/// VERIFIES catalog:broken-entry-is-named
+#[test]
+fn folder_of_the_sessions_has_a_plain_name() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    // No value leads to a folder of the host or to the one of another agent.
+    fx.write(format!("{CLIENTS}/other/login/auth"), "a login\n");
+    for value in [
+        "/made/up",
+        "~/made-up",
+        "$HOME/made-up",
+        "..",
+        "../other/login",
+        "data/../../other/login",
+    ] {
+        fx.catalog(
+            "agents/foo",
+            &format!("description = \"An agent\"\ncommand = \"foo\"\nsession.folders = {{ FOO_HOME = \"{value}\" }}\n"),
+        );
+        // The error also stops a plain command, which does not use the file.
+        let profile = ["run", "--profile", "foo", "--", "sh", "-c", RUNS];
+        for args in [&profile[..], &["run", "--", "sh", "-c", RUNS]] {
+            let outcome = fx.ab(args).dir(&project).go();
+            assert_eq!(outcome.code, 78, "{value}: {outcome:#?}");
+            let outcome = outcome.never_says(&[RAN]).names_line(4);
+            // The other way is an own agent file that extends the shipped one, the
+            // variable of the caller, and a line that opens the folder.
+            outcome.stderr_says(&["agents/foo.toml", "extends", "variable", "write"]);
+        }
+    }
+}
+
+/// VERIFIES agents:listed-agents-open-in-each-session
+/// VERIFIES agents:token-variable-is-handed-over
+/// VERIFIES agents:sessions-have-a-folder-of-their-own
+#[test]
+fn one_agent_file_gives_the_folder_of_a_shared_key() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    for (name, variable) in [("one", "ONE_TOKEN"), ("two", "TWO_TOKEN")] {
+        fx.catalog(
+            &format!("agents/{name}"),
+            &format!(
+                "description = \"An account\"\ncommand = \"{name}\"\nsession.folders = {{ ACCOUNT = \"login\" }}\n\
+                 login = {{ files = [\"$ACCOUNT/auth\"], visible_reason = \"The agent renews it\", token_env = \"{variable}\", pipe_env = \"PIPE\" }}\n"
+            ),
+        );
+        fx.write(
+            format!("{CLIENTS}/{name}/login/auth"),
+            &format!("account-{name}\n"),
+        );
+    }
+    // A file that extends the first one has its token, and a folder of its own.
+    fx.catalog(
+        "agents/own",
+        "description = \"An account\"\nextends = \"one\"\ncommand = \"own\"\nsession.folders = { ACCOUNT = \"login\" }\n",
+    );
+    fx.write(format!("{CLIENTS}/own/login/auth"), "account-own\n");
+    // This one shares the folder of the first one, and has a token of its own.
+    fx.catalog(
+        "agents/shared",
+        "description = \"An account\"\nextends = \"one\"\ncommand = \"shared\"\nlogin = { token_env = \"SHARED_TOKEN\" }\n",
+    );
+    // A session shows at most one account, also where a line opens the folder above.
+    let shows = |listed: &[&str], profile: Option<&str>, token: Option<&str>, more: &str| {
+        fx.config(&format!(
+            "agents = {listed:?}\n{}{more}",
+            bin_and(&["~/.local/share/"])
+        ));
+        let script = "echo \"${ACCOUNT-unset}\"; cat \"$ACCOUNT/auth\" 2>/dev/null; grep -rhs 'account[-]' ~/.local/share";
+        let script =
+            format!("{script}; (echo a > \"$ACCOUNT/state\") 2>/dev/null && echo writable; true");
+        let profile: Vec<&str> = profile
+            .iter()
+            .flat_map(|name| ["--profile", name])
+            .collect();
+        let args = [&["run"][..], &profile, &["--", "sh", "-c", &script]].concat();
+        let start = fx.ab(&args).dir(&project);
+        let start = token
+            .into_iter()
+            .fold(start, |start, name| start.env(name, fx.secret("token")));
+        start.go().exits(0).stdout
+    };
+    for (listed, profile, token, name, logins) in [
+        // The one that starts counts, and then the first one of the list.
+        (&["one", "two"][..], None, None, "one", 2),
+        (&["two", "one"], None, None, "two", 2),
+        (&["two", "one"], Some("one"), None, "one", 2),
+        (&["own"], None, None, "own", 2),
+        // A token hides the login, and no other account takes its place.
+        (&["one", "two"], None, Some("ONE_TOKEN"), "one", 0),
+        (&["one"], None, Some("ONE_TOKEN"), "one", 0),
+        (&[], Some("one"), Some("ONE_TOKEN"), "one", 0),
+        (&["two"], Some("one"), Some("ONE_TOKEN"), "one", 0),
+        (&["own"], None, Some("ONE_TOKEN"), "own", 0),
+        (&["one"], Some("shared"), Some("ONE_TOKEN"), "one", 0),
+        (&["one"], Some("shared"), Some("SHARED_TOKEN"), "one", 0),
+        // The token of a listed one that does not count hides no other account.
+        (&["one"], Some("two"), Some("ONE_TOKEN"), "two", 2),
+    ] {
+        let folder = fx.path(format!("{CLIENTS}/{name}/login"));
+        // A folder with no login for the session is read-only too.
+        let login = format!("account-{name}\n").repeat(logins);
+        let writable = if logins == 0 { "" } else { "writable\n" };
+        let expected = format!("{}\n{login}{writable}", folder.display());
+        let found = shows(listed, profile, token, "");
+        assert_eq!(found, expected, "{listed:?}, {profile:?}, {token:?}");
+    }
+    // A value of the configuration wins over the folder, and also over one of the
+    // caller that no line opens.
+    let more = "env = { ACCOUNT = \"/made/up\" }\n";
+    let own = fx.mkdir("~/own").display().to_string();
+    let hidden = fx.mkdir("~/.codex").display().to_string();
+    let home = fx.home.display().to_string();
+    for of_caller in [
+        None,
+        Some(own.as_str()),
+        Some(&hidden),
+        Some(&home),
+        Some(""),
+        Some("relative"),
+    ] {
+        if let Some(value) = of_caller {
+            fx.set_env("ACCOUNT", value);
+        }
+        for (listed, profile) in [(&["one"][..], None), (&[], Some("one"))] {
+            let found = shows(listed, profile, None, more);
+            assert!(
+                found.starts_with("/made/up\n"),
+                "{listed:?}, {of_caller:?}: {found}"
+            );
+        }
+    }
+
+    // A file that only extends the listed one gives the same folder.
+    let claude = Agent::install(&fx, "claude");
+    let (host, inside) = &claude.logins_of_the_sessions()[0];
+    fx.write(host, "account-three\n");
+    fx.catalog(
+        "agents/wrapper",
+        "description = \"A wrapper\"\nextends = \"claude\"\ncommand = \"wrapper\"\n",
+    );
+    fx.config(&format!("agents = [\"claude\"]\n{BIN}"));
+    let read = format!("cat {inside}");
+    let args = ["run", "--profile", "wrapper", "--", "sh", "-c", &read];
+    let outcome = fx.ab(&args).dir(&project).go().exits(0);
+    assert_eq!(outcome.stdout, "account-three\n");
 }
 
 /// VERIFIES agents:login-is-hidden-where-possible
@@ -1094,14 +1795,19 @@ fn needed_login_is_an_accepted_risk() {
         );
     }
     let opencode_reason = opencode.login("visible_reason").expect("a reason");
-    fx.config("agents = [\"codex\", \"opencode\"]\n");
+    let claude = Agent::install(&fx, "claude");
+    let claude_reason = claude.login("visible_reason").expect("a reason");
+    fx.config("agents = [\"claude\", \"codex\", \"opencode\"]\n");
     fx.setup();
 
     let text = fx.ab(&["doctor", "agents"]).go().exits(0).stdout;
     let report = fx.ab(&["doctor", "agents", "--json"]).go().exits(0).json();
 
     let mut expected = vec!["login-visible".to_owned(), reason, opencode_reason];
-    for file in codex.login_files().iter().chain(&files) {
+    expected.push(claude_reason);
+    let own = claude.logins_of_the_sessions();
+    let own = own.iter().map(|(host, _)| host);
+    for file in codex.login_files().iter().chain(&files).chain(own) {
         expected.push(file.trim_start_matches('~').to_owned());
     }
     for part in &expected {
@@ -1124,6 +1830,7 @@ fn login_that_an_agent_renews_is_the_one_of_the_host() {
     fx.catalog(
         "agents/tool",
         "description = \"An agent\"\ncommand = \"tool\"\nwrite = [\"~/.tool/\"]\n\
+         session.folders = { TOOL_CACHE = \"cache\" }\n\
          login = { files = [\"~/.tool/auth\"], visible_reason = \"The tool renews it\" }\n",
     );
     fx.config(BIN);
@@ -1143,6 +1850,131 @@ fn login_that_an_agent_renews_is_the_one_of_the_host() {
         assert_eq!(read, (0, format!("{old}\n")));
         assert!(session.can(way), "{way}");
         assert_eq!(fx.read("~/.tool/auth"), format!("{new}\n"));
+    }
+}
+
+/// VERIFIES agents:needed-login-is-an-accepted-risk
+/// VERIFIES jail:missing-path-is-handled-by-its-kind
+#[test]
+fn reason_alone_opens_no_login_for_writing() {
+    const FILE: &str = "~/.tool/auth";
+    let line = |list: &str, path: &str| format!("{list} = [\"{path}\"]\n");
+    for (in_file, in_configuration, writes) in [
+        (String::new(), String::new(), false),
+        (line("show", FILE), String::new(), false),
+        (line("write", FILE), String::new(), true),
+        (String::new(), line("write", FILE), true),
+        (String::new(), line("write", "~/.tool/"), true),
+        // The line of `show` for the login itself wins, except over one of `write`
+        // for the login in the same file.
+        (line("show", FILE), line("write", FILE), false),
+        (
+            line("show", FILE) + &line("write", "~/.tool/"),
+            String::new(),
+            false,
+        ),
+        (
+            line("show", FILE) + &line("write", FILE),
+            String::new(),
+            true,
+        ),
+    ] {
+        let case = format!("{in_file:?}, {in_configuration:?}");
+        let fx = Fixture::new();
+        let project = fx.repository("~/Projects/foo");
+        fx.mkdir("~/.tool");
+        fx.catalog(
+            "agents/tool",
+            &format!(
+                "description = \"An agent\"\ncommand = \"tool\"\n{in_file}\
+                 login = {{ files = [\"{FILE}\"], visible_reason = \"The tool renews it\" }}\n"
+            ),
+        );
+        let args = ["run", "--profile", "tool", "--", "keep"].map(str::to_owned);
+        // The program creates no login file on the host, also where a line names it.
+        fx.config(&format!("{BIN}{in_configuration}"));
+        assert!(keep(&fx, &project, &args).can("true"), "{case}");
+        assert!(!fx.exists(FILE), "{case}");
+
+        fx.write(FILE, "first\n");
+        let mut session = keep(&fx, &project, &args);
+        assert_eq!(
+            session.run(&format!("cat {FILE}")),
+            (0, "first\n".to_owned()),
+            "{case}"
+        );
+        assert_eq!(
+            session.can(&format!("echo second > {FILE}")),
+            writes,
+            "{case}"
+        );
+        if !writes {
+            session.run("echo second > ~/.tool/new; mv -f ~/.tool/new ~/.tool/auth");
+        }
+        let expected = if writes { "second\n" } else { "first\n" };
+        assert_eq!(fx.read(FILE), expected, "{case}");
+    }
+}
+
+/// VERIFIES agents:login-is-hidden-where-possible
+#[test]
+fn reason_opens_no_login_in_a_hidden_folder() {
+    // The agent file itself names the folder, or one that nobody uses.
+    for name in ["tool", "other"] {
+        let fx = Fixture::new();
+        let project = fx.repository("~/Projects/foo");
+        fx.write("~/.foo/login", &format!("{}\n", fx.secret("login")));
+        for agent in ["tool", "other"] {
+            let hidden = if agent == name {
+                "hidden_folders = [\"~/.foo\"]\n"
+            } else {
+                ""
+            };
+            let login =
+                "login = { files = [\"~/.foo/login\"], visible_reason = \"The tool renews it\" }\n";
+            let login = if agent == "tool" { login } else { "" };
+            fx.catalog(
+                &format!("agents/{agent}"),
+                &format!("description = \"An agent\"\ncommand = \"{agent}\"\n{hidden}{login}"),
+            );
+        }
+        for (config, args) in sessions("tool") {
+            fx.config(&config.replace(BIN, &bin_and(&["~/.foo/"])));
+            let mut session = keep(&fx, &project, &args);
+            assert!(session.can("true"), "{name}, {args:?}");
+            assert!(!session.can("grep -qs . ~/.foo/login"), "{name}, {args:?}");
+        }
+    }
+}
+
+/// VERIFIES agents:needed-login-is-an-accepted-risk
+/// VERIFIES agents:sessions-have-a-folder-of-their-own
+#[test]
+fn sessions_share_one_login() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.catalog(
+        "agents/foo",
+        "description = \"An agent\"\ncommand = \"foo\"\nsession.folders = { FOO_HOME = \"data\" }\n\
+         login = { files = [\"$FOO_HOME/auth\"], visible_reason = \"The agent renews it\" }\n",
+    );
+    // A line opens the folder above for each session.
+    fx.write("~/.local/share/other", "beside\n");
+    fx.config(&bin_and(&["~/.local/share/"]));
+    let args = ["run", "--profile", "foo", "--", "keep"].map(str::to_owned);
+    let mut plain = fx.session(&project);
+    let mut first = keep(&fx, &project, &args);
+    let mut second = keep(&fx, &project, &args);
+    let way = "echo new-login > \"$FOO_HOME/new\" && mv \"$FOO_HOME/new\" \"$FOO_HOME/auth\"";
+    assert!(first.can(way));
+    assert_eq!(fx.read(format!("{CLIENTS}/foo/data/auth")), "new-login\n");
+    let read = second.run("cat \"$FOO_HOME/auth\"");
+    assert_eq!(read, (0, "new-login\n".to_owned()));
+    // A session with no agent file finds it neither now nor after a new start.
+    for plain in [&mut plain, &mut fx.session(&project)] {
+        assert!(plain.can("cat ~/.local/share/other"));
+        let search = "grep -rls new-login ~ /tmp /run || echo none";
+        assert_eq!(plain.run(search), (0, "none\n".to_owned()));
     }
 }
 
@@ -1392,6 +2224,40 @@ fn server_of_codex(home: &str, named: bool) {
     }
 }
 
+/// An own file extends the shipped one and opens the folder above the server.
+fn own_line_opens_no_server_of_codex(name: &str, home: &str, named: bool) {
+    const REACHES: &str = "import socket; socket.socket(socket.AF_UNIX).connect(\"app-server-control.sock\"); print(\"reached\")";
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let home = fx.mkdir(home);
+    let folder = fx.mkdir(home.join("app-server-control"));
+    // The path of a socket has a short limit, so a link leads to its folder.
+    let link = fx.link(&folder, "server");
+    let _server = UnixListener::bind(link.join("app-server-control.sock")).expect("a socket");
+    // Only a line of `write` opens the folder of the caller.
+    let mut lines = "show = [\"$CODEX_HOME/\"]\n".to_owned();
+    if named {
+        fx.set_env("CODEX_HOME", &home);
+        lines.push_str("write = [\"$CODEX_HOME/\"]\n");
+    }
+    fx.catalog(
+        &format!("agents/{name}"),
+        &format!("description = \"An agent\"\nextends = \"codex\"\ncommand = \"{name}\"\n{lines}"),
+    );
+    let reach = format!("cd \"$CODEX_HOME/app-server-control\" && python3 -c '{REACHES}'");
+    let host = fx.start(&["sh", "-c", &reach]).env("CODEX_HOME", &home);
+    assert_eq!(host.go().exits(0).stdout, "reached\n", "on the host");
+    for (config, args) in sessions(name) {
+        fx.config(&config);
+        let mut session = keep(&fx, &project, &args);
+        assert!(session.can("test -d \"$CODEX_HOME\""), "{args:?}");
+        assert!(
+            !session.can(&reach),
+            "{args:?}: a session reached the server"
+        );
+    }
+}
+
 /// A supervisor of Claude Code listens below `/tmp`. An outer sandbox gives the
 /// program a `/tmp` of its own, so the test changes nothing in the one of the host.
 fn supervisor_of_claude() {
@@ -1449,6 +2315,10 @@ fn agent_uses_no_server_outside() {
 fn codex_uses_no_server_outside() {
     server_of_codex("~/.codex", false);
     server_of_codex("~/kept/codex", true);
+    let sessions = format!("{CLIENTS}/codex/data");
+    own_line_opens_no_server_of_codex("own", &sessions, false);
+    own_line_opens_no_server_of_codex("own", "~/kept", true);
+    own_line_opens_no_server_of_codex("codex", &sessions, false);
 }
 
 /// The configuration that opens a folder for reading or for writing.
@@ -1994,9 +2864,187 @@ fn changes_nothing(fx: &Fixture, session: &mut Session, roots: &[&str], paths: &
     );
 }
 
+/// The caller names the state folder. An own file extends the shipped one, and its
+/// lines name that folder and one more place in it, which is possibly a link.
+fn own_file_opens_a_place_in_the_state_folder(linked: bool) {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let folder = "~/.claude-work";
+    for folder in ["~/.claude", folder] {
+        state_of_claude(&fx, folder);
+    }
+    fx.set_env("CLAUDE_CONFIG_DIR", fx.path(folder));
+    let place = format!("{folder}/sessions");
+    let login = format!("{folder}/.credentials.json");
+    if linked {
+        fx.link(fx.mkdir("~/kept/sessions"), &place);
+        fx.write(&login, &format!("{}\n", fx.secret("login")));
+    } else {
+        fx.mkdir(&place);
+    }
+    let files = [
+        "settings.json",
+        "hooks/check",
+        "statusline-command.sh",
+        "statusline.sh",
+    ];
+    for file in files {
+        fx.write(format!("{folder}/{file}"), "kept\n");
+    }
+    let own = |lines: &str| {
+        let text = format!(
+            "description = \"An agent\"\nextends = \"claude\"\ncommand = \"mine\"\n{lines}\n"
+        );
+        fx.catalog("agents/mine", &text);
+    };
+    own("write = [\"$CLAUDE_CONFIG_DIR/\", \"$CLAUDE_CONFIG_DIR/sessions/\"]");
+    fx.config(BIN);
+    let script = format!(
+        "cd {folder}; for file in {}; do cat $file; (echo a >> $file) 2>/dev/null && echo changed; done
+         for name in projects sessions; do echo a > $name/a; done 2>/dev/null; grep -qs . {login} && echo login; true",
+        files.join(" ")
+    );
+    let token = fx.secret("token");
+    for (name, token) in [("claude", None), ("mine", None), ("mine", Some(&token))] {
+        let case = format!("{name}, {linked}, {}", token.is_some());
+        let start = fx.ab(&["run", "--profile", name, "--", "sh", "-c", &script]);
+        let start = token.into_iter().fold(start.dir(&project), |start, token| {
+            start.env("CLAUDE_CODE_OAUTH_TOKEN", token)
+        });
+        let outcome = start.go().exits(0);
+        assert_eq!(outcome.stdout, "kept\n".repeat(4), "{case}");
+        let new = ["projects", "sessions"].map(|place| {
+            let file = fx.path(format!("{folder}/{place}/a"));
+            std::fs::remove_file(file).is_ok()
+        });
+        assert_eq!(new, [true, name == "mine"], "{case}: on the host");
+    }
+
+    // A line with a wildcard opens nothing in the folder that the shipped file closes.
+    own("write = [\"~/.claude/*\"]");
+    let files = ["settings.json", "hooks/check", "CLAUDE.md"].map(|name| {
+        let file = format!("~/.claude/{name}");
+        fx.write(&file, "kept\n");
+        file
+    });
+    let script = format!(
+        "for file in {}; do cat $file; echo a >> $file; done 2>/dev/null; true",
+        files.join(" ")
+    );
+    let args = ["run", "--profile", "mine", "--", "sh", "-c", &script];
+    let outcome = fx.ab(&args).dir(&project).go().exits(0);
+    assert_eq!(outcome.stdout, "kept\n".repeat(3));
+    let host = files.each_ref().map(|file| fx.read(file));
+    assert_eq!(host, ["kept\n"; 3], "a file of the host changed");
+
+    // The same holds for a line of the configuration, and of another file in use.
+    // Of these, only the configuration opens a hook that it names with no wildcard.
+    let hook = "~/.claude/hooks/check";
+    let other = |from: &str, lines: &str| {
+        let (list, key) = match from {
+            "agent" => ("agents", "command = \"other\""),
+            "tool" => ("tools", "kind = \"tool\""),
+            _ => return fx.config(&format!("{BIN}{lines}")),
+        };
+        let text = format!("description = \"Another file\"\n{key}\n{lines}");
+        fx.catalog(&format!("{list}/other"), &text);
+        fx.config(&format!("{list} = [\"other\"]\n{BIN}"))
+    };
+    // An agent file can add its own arguments before the script.
+    let last = "#!/bin/sh\nfor script; do :; done\neval \"$script\"\n";
+    fx.script("bin/last", last);
+    let run = |name: &str, script: &str| {
+        let args = ["run", "--profile", name, "--", "last", script];
+        fx.ab(&args).dir(&project).go().exits(0).stdout
+    };
+    for (line, from, changed) in [
+        ("~/.claude/hooks/*", "configuration", "kept\n"),
+        ("~/.claude/hooks/*", "agent", "kept\n"),
+        ("~/.claude/hooks/*", "tool", "kept\n"),
+        (hook, "agent", "kept\n"),
+        (hook, "tool", "kept\n"),
+        (hook, "configuration", "kept\na\n"),
+    ] {
+        other(from, &format!("write = [\"{line}\"]\n"));
+        assert_eq!(run("claude", &script), "kept\n".repeat(3), "{from}: {line}");
+        assert_eq!(fx.read(hook), changed, "{from}: {line}");
+    }
+    // A line of `show` in another file opens nothing that the shipped file closes.
+    // Where both close the folder, what both open for writing stays writable.
+    fx.write("~/.claude/note", "a note\n");
+    let both =
+        "show = [\"!~/.claude/\", \"~/.claude/projects/\"]\nwrite = [\"~/.claude/projects/\"]\n";
+    for from in ["agent", "tool"] {
+        other(from, "show = [\"~/.claude/note\"]\n");
+        let seen = run("claude", "grep -qs . ~/.claude/note && echo seen; true");
+        assert_eq!(seen, "", "{from}: a closed file");
+        other(from, both);
+        run("claude", "echo a > ~/.claude/projects/new; true");
+        let new = std::fs::remove_file(fx.path("~/.claude/projects/new"));
+        assert!(new.is_ok(), "{from}: no new file on the host");
+    }
+    // Two files in use extend the shipped one. A hook opens only where both open it.
+    let line = format!("write = [\"{hook}\"]\n");
+    for (started, listed, changed) in [
+        (&*line, "", "kept\n"),
+        ("", &*line, "kept\n"),
+        (&*line, &*line, "kept\na\n"),
+    ] {
+        fx.write(hook, "kept\n");
+        own(started);
+        other("agent", &format!("extends = \"claude\"\n{listed}"));
+        assert_eq!(run("mine", &script), "kept\n".repeat(3));
+        assert_eq!(fx.read(hook), changed, "started: {started}listed: {listed}");
+    }
+    // The shipped file itself can be listed too. The own file still opens what it
+    // names, but only in its own session.
+    fx.config(&format!("agents = [\"claude\"]\n{BIN}"));
+    own(&format!(
+        "write = [\"{hook}\", \"$CLAUDE_CONFIG_DIR/sessions/\"]"
+    ));
+    for (name, changed) in [("mine", "kept\na\n"), ("codex", "kept\n")] {
+        fx.write(hook, "kept\n");
+        assert_eq!(run(name, &script), "kept\n".repeat(3), "{name}");
+        assert_eq!(fx.read(hook), changed, "{name}: the shipped file is listed");
+    }
+    run("mine", &format!("echo a > {place}/new; true"));
+    assert!(fx.exists(format!("{place}/new")), "no new file on the host");
+    // An own file with the name of the shipped one closes the folder as well.
+    fx.write(hook, "kept\n");
+    let same = fx.catalog(
+        "agents/claude",
+        "description = \"My own\"\nextends = \"claude\"\n",
+    );
+    fx.config(&format!("{BIN}write = [\"~/.claude/\"]\n"));
+    let seen = run(
+        "claude",
+        &format!("{script}; cat ~/.claude/note 2>/dev/null; true"),
+    );
+    let host = files.each_ref().map(|file| fx.read(file));
+    assert_eq!(host, ["kept\n"; 3], "an own file with the same name");
+    assert_eq!(seen, "kept\n".repeat(3), "an own file with the same name");
+    std::fs::remove_file(same).expect("the own file goes");
+    fx.config(BIN);
+
+    // With a line of `show` for the whole folder, the session still has a client
+    // file of its own, because the one of the user can hold a key.
+    own("show = [\"$CLAUDE_CONFIG_DIR/\"]");
+    let client = format!("{folder}/.claude.json");
+    let text = format!("{{ \"key\": \"{}\" }}\n", fx.secret("key"));
+    fx.write(&client, &text);
+    let script = format!("test -s {client} && echo its own; grep -rls 'planted-ke[y]-' ~; true");
+    let args = ["run", "--profile", "mine", "--", "sh", "-c", &script];
+    let outcome = fx.ab(&args).dir(&project).go().exits(0);
+    assert_eq!(outcome.stdout, "its own\n");
+    assert!(fx.read(&client) == text, "the file of the host changed");
+}
+
 /// VERIFIES agents:session-changes-no-code-of-its-agent
 #[test]
 fn session_changes_no_code_of_its_agent() {
+    for linked in [false, true] {
+        own_file_opens_a_place_in_the_state_folder(linked);
+    }
     // The user can also name the folder by a variable.
     for (folder, named) in [("~/.claude", false), ("~/kept/claude", true)] {
         let fx = Fixture::new();
@@ -2097,6 +3145,58 @@ fn session_reads_the_scripts_of_its_agent() {
             }
             let root = folder.to_str().expect("a path of text");
             changes_nothing(&fx, &mut session, &[root], &scripts);
+        }
+    }
+}
+
+/// VERIFIES agents:sessions-have-a-folder-of-their-own
+/// VERIFIES agents:session-changes-no-code-of-its-agent
+/// VERIFIES agents:login-is-hidden-where-possible
+#[test]
+fn variable_of_another_agent_file_leaves_the_folder_of_the_caller_closed() {
+    // The settings have a proof of their own, with no login beside them.
+    for has_login in [true, false] {
+        let fx = Fixture::new();
+        let project = fx.repository("~/Projects/foo");
+        let folder = "~/work/claude";
+        for folder in ["~/.claude", folder] {
+            state_of_claude(&fx, folder);
+        }
+        let login = format!("{folder}/.credentials.json");
+        if has_login {
+            fx.write(&login, &format!("{}\n", fx.secret("login")));
+        }
+        let settings = format!("{folder}/settings.json");
+        fx.write(&settings, "{ \"kept\": true }\n");
+        fx.catalog(
+            "agents/work",
+            "description = \"An agent\"\ncommand = \"work\"\nsession.folders = { CLAUDE_CONFIG_DIR = \"data\" }\n",
+        );
+        fx.set_env("CLAUDE_CONFIG_DIR", fx.path(folder));
+        let value = fx.mkdir("~/other").display().to_string();
+        for (agents, args) in [
+            (
+                "[\"claude\"]",
+                &["run", "--profile", "work", "--", "keep"][..],
+            ),
+            ("[\"claude\", \"work\"]", &["run", "--", "keep"]),
+        ] {
+            let case = format!("{has_login}, {agents}");
+            fx.config(&format!(
+                "agents = {agents}\n{}env = {{ CLAUDE_CONFIG_DIR = \"{value}\" }}\n",
+                opens("write", "~/work/")
+            ));
+            let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+            let mut session = keep(&fx, &project, &args);
+            assert!(session.can("echo a > ~/work/open"), "{case}");
+            assert!(!session.can(&format!("grep -qs . {login}")), "{case}");
+            assert!(session.can(&format!("grep -q kept {settings}")), "{case}");
+            assert!(!session.can(&format!("echo >> {settings}")), "{case}");
+            // A failure prints the content of the folder, so it holds no login here.
+            if !has_login {
+                let paths = std::slice::from_ref(&settings);
+                changes_nothing(&fx, &mut session, &[folder], paths);
+            }
         }
     }
 }
@@ -2227,7 +3327,7 @@ fn sessions_have_a_folder_of_their_own() {
         let text = format!(
             "description = \"A tool\"\ncommand = \"tool\"\n{more}show = [\"!$TOOL_HOME/run/\"]\n\
              session.folders = {{ TOOL_HOME = \"home\" }}\n\
-             login = {{ files = [\"$TOOL_HOME/auth\"], visible_reason = \"{REASON}\" }}\n"
+             login = {{ files = [\"$TOOL_HOME/auth\"], visible_reason = \"{REASON}\", token_env = \"TOOL_TOKEN\", pipe_env = \"TOOL_PIPE\" }}\n"
         );
         fx.catalog("agents/tool", &text);
     };
@@ -2316,7 +3416,7 @@ fn sessions_have_a_folder_of_their_own() {
         let outcome = outcome.exits(78).never_says(&[RAN]);
         outcome.stderr_says(&["TOOL_HOME"])
     };
-    stops(with(foo_name)).stderr_says(&[line, "unset"]);
+    stops(with(foo_name)).stderr_says(&[line, "agents/tool.toml", "unset"]);
     fx.config(&format!("agents = [\"tool\"]\n{BIN}"));
     let listed = fx.jail(&project, RUNS).env("TOOL_HOME", foo_name).go();
     stops(listed).stderr_says(&[line]);
@@ -2340,6 +3440,24 @@ fn sessions_have_a_folder_of_their_own() {
             stops(with(value));
         }
     }
+    // The agent on the host shares the login of the folder that the line opens.
+    in_file();
+    for folder in ["~/foo", "~/bar"] {
+        fx.write(
+            format!("{folder}/auth"),
+            &format!("{}\n", fx.secret("login")),
+        );
+    }
+    let renew = format!("echo new > ~/foo/auth && ! grep -qs . ~/bar/auth && {RUNS}");
+    let start = run(&project, "tool", &renew).env("TOOL_HOME", foo_name);
+    start.go().exits(0).says(&[RAN]);
+    assert_eq!(fx.read(foo.join("auth")), "new\n");
+    // With a token and no login there, the folder stays writable.
+    std::fs::remove_file(foo.join("auth")).expect("the login goes");
+    let start = run(&project, "tool", "echo a > ~/foo/state").env("TOOL_HOME", foo_name);
+    start.env("TOOL_TOKEN", fx.secret("token")).go().exits(0);
+    assert_eq!(fx.read(foo.join("state")), "a\n");
+
     // A hidden path wins over the list too.
     fx.write(foo.join("private"), "planted\n");
     fx.config(&format!("{}{line}\n", bin_and(&["!~/foo/private"])));
@@ -2394,6 +3512,25 @@ fn folder_of_the_sessions_wins_over_an_opened_folder() {
 
 /// VERIFIES agents:sessions-have-a-folder-of-their-own
 #[test]
+fn folder_of_the_sessions_stands_behind_a_link_to_another_disk() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    agent_with_a_folder(&fx, "~/.bar");
+    fx.write("disk/bar/login", &format!("{}\n", fx.secret("login")));
+    fx.link(fx.path("disk/bar"), "~/.bar");
+    let args = ["run", "--profile", "tool", "--", "sh", "-c"];
+    let start = |script: &str| {
+        let start = fx.ab(&[&args[..], &[script]].concat());
+        start.dir(&project).go().exits(0).stdout
+    };
+    assert_eq!(start("ls -A ~/.bar; echo own > ~/.bar/a"), "");
+    assert_eq!(start("ls -A ~/.bar; cat ~/.bar/a"), "a\nown\n");
+    assert!(!fx.exists("disk/bar/a"), "a new file on the disk");
+    assert!(fx.exists("disk/bar/login"), "the login on the disk is gone");
+}
+
+/// VERIFIES agents:sessions-have-a-folder-of-their-own
+#[test]
 fn login_of_the_host_stays_hidden_below_an_opened_folder() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -2420,6 +3557,97 @@ fn login_of_the_host_stays_hidden_below_an_opened_folder() {
         assert!(session.can("echo a > ~/.tool/data/state"), "{config}");
         assert_eq!(fx.read(format!("{CLIENTS}/tool/data/state")), "a\n");
         assert!(!fx.exists("~/.tool/data/state"), "{config}: on the host");
+    }
+}
+
+/// VERIFIES agents:sessions-have-a-folder-of-their-own
+/// VERIFIES tokens:secret-file-is-hidden-in-the-jail
+#[test]
+fn line_for_a_folder_of_the_caller_belongs_into_the_agent_file() {
+    // The user has an agent file, or only a shipped file has the name.
+    for (name, variable, login, head) in [
+        ("tool", "TOOL_HOME", "auth", ""),
+        ("codex", "CODEX_HOME", "auth.json", "extends = \"codex\"\n"),
+    ] {
+        let fx = Fixture::new();
+        let project = fx.repository("~/Projects/foo");
+        fx.script(format!("bin/{name}"), &format!("#!/bin/sh\n{RUNS}\n"));
+        let folder = fx.mkdir("~/state");
+        fx.write(folder.join(login), &format!("{}\n", fx.secret("login")));
+        let agent = |line: &str| {
+            let text = if head.is_empty() {
+                format!(
+                    "command = \"{name}\"\n{line}\nsession.folders = {{ {variable} = \"data\" }}\n\
+                     login = {{ files = [\"${variable}/{login}\"], visible_reason = \"The tool renews it\" }}\n"
+                )
+            } else {
+                format!("{head}{line}\n")
+            };
+            let text = format!("description = \"An agent\"\n{text}");
+            fx.catalog(&format!("agents/{name}"), &text);
+        };
+        if head.is_empty() {
+            agent("");
+        }
+        let start = || {
+            let start = fx.ab(&["run", "--", name]).dir(&project);
+            start.env(variable, &folder).go()
+        };
+        let plain = |script: &str| fx.jail(&project, script).env(variable, &folder).go();
+        let line = format!("write = [\"${variable}/\"]");
+        let file = format!("agents/{name}.toml");
+        let texts = [variable, &line, &file, head.trim_end()];
+
+        // No line opens the folder.
+        fx.config(BIN);
+        start().exits(78).never_says(&[RAN]).stderr_says(&texts);
+        // A line of the configuration opens it for each other command too, with
+        // the login in it.
+        fx.config(&format!("{BIN}{line}\n"));
+        let outcome = plain(RUNS).exits(78).never_says(&[RAN]);
+        outcome
+            .stderr_says(&texts)
+            .stderr_says(&["jail.write", login]);
+        // The same way out comes for an own file of that name with no such line yet,
+        // and for a line with the path of the folder.
+        agent("");
+        fx.config(&format!("{BIN}write = [\"~/state/\"]\n"));
+        let outcome = plain(RUNS).exits(78).never_says(&[RAN]);
+        let outcome = outcome.stderr_says(&["write = [", &file, "jail.write", login]);
+        let count = |text: &str| outcome.stderr.matches(text).count();
+        let named = count(&file) + count(&format!("`agents/{name}`"));
+        assert_eq!(count("agents/"), named, "another name: {outcome:#?}");
+        // The way out of both messages.
+        fx.config(BIN);
+        agent(&line);
+        start().exits(0).says(&[RAN]);
+        let read = format!("{RUNS}; ! grep -q . ~/state/{login} 2>/dev/null");
+        plain(&read).exits(0).says(&[RAN]);
+
+        // The agent on the host and the session then share that login, and no
+        // session sees the one in another folder of the caller.
+        let others = fx.mkdir("~/others");
+        fx.write(others.join(login), &format!("{}\n", fx.secret("login")));
+        for folders in [[&folder, &others], [&others, &folder]] {
+            let [used, other] = folders.map(|folder| folder.join(login));
+            fx.replace(&other, &format!("{}\n", fx.secret("login")));
+            fx.set_env(variable, folders[0]);
+            let args = ["run", "--profile", name, "--", "keep"].map(str::to_owned);
+            let mut session = keep(&fx, &project, &args);
+            assert!(
+                session.can(&format!("grep -q . {}", used.display())),
+                "{name}"
+            );
+            assert!(
+                !session.can(&format!("grep -qs . {}", other.display())),
+                "{name}"
+            );
+            assert!(
+                session.can(&format!("echo renewed > {}", used.display())),
+                "{name}"
+            );
+            assert_eq!(fx.read(&used), "renewed\n");
+        }
     }
 }
 
@@ -2557,10 +3785,18 @@ fn folder_of_the_sessions_lies_over_no_neighbor() {
     assert_eq!(fx.read(bar.join("new")), "new\n");
 }
 
+/// The words of the file `claude` in the contract of the shipped files.
+const CLAUDE_REASON: &str = "Claude Code renews its login there, so all sessions share one login, apart from the one on the host. The settings are still those of the host.";
+
 /// VERIFIES agents:sessions-have-a-folder-of-their-own
 #[test]
 fn shipped_agents_use_the_folder_of_their_sessions() {
     for (name, variable, host) in [
+        (
+            "claude",
+            Some("CLAUDE_SECURESTORAGE_CONFIG_DIR"),
+            "~/.claude",
+        ),
         ("codex", Some("CODEX_HOME"), "~/.codex"),
         ("pi", Some("PI_CODING_AGENT_DIR"), "~/.pi"),
         ("opencode", None, "~/.local/share/opencode"),
@@ -2575,12 +3811,18 @@ fn shipped_agents_use_the_folder_of_their_sessions() {
         fx.config(BIN);
         fx.setup();
         let reason = agent.login("visible_reason").expect("a reason");
+        if name == "claude" {
+            assert_eq!(reason, CLAUDE_REASON);
+            // The message comes also where Claude Code works with an API key.
+            fx.set_env("ANTHROPIC_API_KEY", "made-up");
+        }
 
-        let place = fx.path(&agent.state).display().to_string();
-        let script = variable.map_or_else(
-            || format!("!grep -rs 'plante[d]-' {host} || echo none"),
-            |variable| format!("!echo \"${variable}\"; ls -d {host} 2>/dev/null || echo none"),
-        );
+        let own = agent.logins_of_the_sessions();
+        let state = Path::new(&own[0].0).parent().expect("a folder");
+        let state = state.to_str().expect("a path of text");
+        let place = fx.path(state).display().to_string();
+        let variable_line = variable.map_or_else(String::new, |name| format!("echo \"${name}\"; "));
+        let script = format!("!{variable_line}grep -rs 'plante[d]-' {host} || echo none");
         let outcome = prompt(&fx, &project, &agent.command, &script).exits(0);
         let folder = variable.map_or_else(String::new, |_| format!("{place}\n"));
         assert_eq!(
@@ -2588,9 +3830,8 @@ fn shipped_agents_use_the_folder_of_their_sessions() {
             format!("answer 1\n{folder}none\n"),
             "{name}"
         );
-        outcome.stderr_says(&[&reason, agent.state.trim_start_matches('~')]);
-        assert!(agent.state.starts_with(CLIENTS), "{name}: {}", agent.state);
-        let mode = fx.path(&agent.state).metadata().expect("the folder").mode();
+        outcome.stderr_says(&[&reason, state.trim_start_matches('~')]);
+        let mode = fx.path(state).metadata().expect("the folder").mode();
         assert_eq!(mode & 0o777, 0o700, "{name}");
 
         // The user logged in there once.
@@ -2598,9 +3839,9 @@ fn shipped_agents_use_the_folder_of_their_sessions() {
             fx.write(file, "{ \"kind\": \"login\" }\n");
         }
         let logins = agent.login_files_in_the_jail().join(" ");
-        let script = format!("!cat {logins} | grep -c login");
+        let script = format!("!cat {logins} 2>/dev/null | grep -c login");
         let outcome = prompt(&fx, &project, &agent.command, &script).exits(0);
-        let count = agent.login_files().len();
+        let count = own.len();
         assert_eq!(outcome.stdout, format!("answer 2\n{count}\n"), "{name}");
         outcome.never_says(&[&reason]);
     }

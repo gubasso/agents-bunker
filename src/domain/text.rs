@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::marker::PhantomData;
+use std::path::Path;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::Error as _;
@@ -44,6 +45,8 @@ pub type SecretPath = Text<OfSecretPath>;
 pub type ListLine = Text<OfListLine>;
 /// A path inside a project.
 pub type InnerPath = Text<OfInnerPath>;
+/// The name of a folder for the sessions of an agent.
+pub type FolderName = Text<OfFolderName>;
 /// The name of a file, with `*`.
 pub type FilePattern = Text<OfFilePattern>;
 /// The address of a service.
@@ -60,11 +63,12 @@ pub type VariableName = Text<OfVariableName>;
 type Judge = (&'static str, fn(&str) -> bool);
 
 /// Each form with its judge, for the validator of a schema.
-pub const FORMS: [Judge; 9] = [
+pub const FORMS: [Judge; 10] = [
     of::<OfPath>(),
     of::<OfSecretPath>(),
     of::<OfListLine>(),
     of::<OfInnerPath>(),
+    of::<OfFolderName>(),
     of::<OfFilePattern>(),
     of::<OfAddress>(),
     of::<OfRemote>(),
@@ -190,6 +194,18 @@ impl Form for OfInnerPath {
 
     fn accepts(text: &str) -> bool {
         !text.is_empty() && !is_path(text) && text.split('/').all(|part| part != "..")
+    }
+}
+
+pub struct OfFolderName;
+
+/// SATISFIES agents:sessions-have-a-folder-of-their-own
+impl Form for OfFolderName {
+    const NAME: &str = "folder name";
+    const ACCEPTED: &str = "the name of one folder. To use a folder of the host, set the variable to it in your shell, and open it with a line of `write` in an own agent file that extends the shipped one";
+
+    fn accepts(text: &str) -> bool {
+        !text.starts_with('$') && Path::new(text).file_name() == Some(text.as_ref())
     }
 }
 

@@ -39,7 +39,13 @@ impl Agent {
         let file = shipped_file(fx, &format!("agents/{name}"));
         let command = file["command"].as_str().expect("a command").to_owned();
         let folders = session_folders(&file, name);
-        let (state, inside) = if let Some([_, inside, host]) = folders.first() {
+        // The folder of the sessions holds only logins where a token can replace them.
+        let only_logins = file
+            .get("login")
+            .is_some_and(|login| login.get("token_env").is_some());
+        let (state, inside) = if let (Some([_, inside, host]), false) =
+            (folders.first(), only_logins)
+        {
             // The program creates this folder.
             (host.clone(), inside.clone())
         } else {
@@ -72,6 +78,15 @@ impl Agent {
     /// The paths of the same files in the jail.
     pub fn login_files_in_the_jail(&self) -> Vec<String> {
         self.logins(1)
+    }
+
+    /// The login files in a folder of the sessions, on the host and in the jail.
+    pub fn logins_of_the_sessions(&self) -> Vec<(String, String)> {
+        let files = self.login_files().into_iter();
+        let files = files.zip(self.login_files_in_the_jail());
+        files
+            .filter(|(host, _)| host.starts_with(CLIENTS))
+            .collect()
     }
 
     fn logins(&self, side: usize) -> Vec<String> {

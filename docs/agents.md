@@ -40,10 +40,22 @@ command = "claude-work"
 show = ["~/Documents/manuals/"]
 ```
 
-- The lists of both files join, and the lines and the arguments of the extended file come first. The lines of both files count as one file, so a later line of `show` can open again what the extended file closes. [The jail](./jail.md#open-and-close-paths) states the form of a line.
+- The lists of both files join, and the lines and the arguments of the extended file come first. In a folder that the extended file closes, a line of your file opens only a place inside that it names with no wildcard. What the extended file closes below that place stays closed. If the extended file names a place below it under `show`, a line of `write` opens nothing more. [The jail](./jail.md#open-and-close-paths) states the form of a line.
 - The variables under `env` join by name. The file that extends wins.
 - In `args`, `{$NAME}` stands for the real folder of the variable `NAME` of `session.folders`. Write the quotes around it that the agent needs. If the path holds a quote, a control character, or one of `\*?[]{}`, the start stops with exit code 78. An argument with this folder does not cover a login file in another folder.
 - For each other field, the file that extends wins. A required field, such as `command`, can come from either file.
+- If two entries of `session_files` lead to the same file, the entry of the file that extends counts, as a whole. Write the full content there.
+
+To change a shipped file and keep the rest of it, give your file its name and let it extend that name. This `claude.toml` counts at each start of `claude`, with no `--profile`, and for each other file that extends `claude`:
+
+```toml
+version = 1
+description = "Claude Code with my settings"
+extends = "claude"
+args = ["--verbose"]
+```
+
+A file with the name of a shipped file and no such `extends` replaces the shipped file as a whole. A file that names itself where no shipped file has the name, or files that extend each other in a circle, stop the start with exit code 78.
 
 A variable of the configuration, of a tool, or of a service wins over the same variable of an agent file. An agent file wins over your shell.
 
@@ -53,13 +65,16 @@ A mistake in an agent file stops each command that reads the configuration, also
 
 ## A folder for the sessions
 
-Codex, pi, and OpenCode renew their login in a file. The sessions of each of these agents have a folder of their own, with a login of their own beside the one of the host. It is below `~/.local/share/agents-bunker/clients/`, and its files stay for the next session.
+Each of the four agents renews its login in a file. The sessions of each agent have a folder of their own, with a login of their own beside the one of the host. It is below `~/.local/share/agents-bunker/clients/`, and its files stay for the next session.
 
-| Agent    | Folder          | What a session does not see of the host                                               |
-| -------- | --------------- | ------------------------------------------------------------------------------------- |
-| Codex    | `codex/data`    | The login, the settings, the extensions, the MCP servers, and the older conversations |
-| pi       | `pi/data`       | The login, the settings, the extensions, the MCP servers, and the older conversations |
-| OpenCode | `opencode/data` | The login and the older conversations                                                 |
+| Agent       | Folder          | What a session does not see of the host                                               |
+| ----------- | --------------- | ------------------------------------------------------------------------------------- |
+| Claude Code | `claude/login`  | The login                                                                             |
+| Codex       | `codex/data`    | The login, the settings, the extensions, the MCP servers, and the older conversations |
+| pi          | `pi/data`       | The login, the settings, the extensions, the MCP servers, and the older conversations |
+| OpenCode    | `opencode/data` | The login and the older conversations                                                 |
+
+The folder of Claude Code holds only logins. [Claude Code in a session](#limits-of-claude-code-in-a-session) states what a session sees of its other files.
 
 A session of OpenCode reads the settings and the plugins of the host and cannot change them. A key in these files is visible to each command of the session. OpenCode was tried in the jail with a made-up login, and not with a real one.
 
@@ -73,12 +88,15 @@ All sessions of an agent share the folder. A command that one session puts there
 
 ### Your own folder
 
-If your shell sets `CODEX_HOME` or `PI_CODING_AGENT_DIR`, the start stops with exit code 78. Unset the variable, or open your folder in the configuration:
+If your shell sets `CODEX_HOME` or `PI_CODING_AGENT_DIR`, the start stops with exit code 78. Unset the variable, or open your folder in an agent file of your own, such as `~/.config/agents-bunker/agents/codex.toml`:
 
 ```toml
-[jail]
+version = 1
+extends = "codex"
 write = ["$CODEX_HOME/"]
 ```
+
+The line belongs into the agent file, and not into `jail` of the configuration. A line there opens the folder for each session, and then each session that does not use this agent stops where the folder holds a login.
 
 A session can then write in that folder. If the folder holds a login, each session that does not use this agent stops with exit code 78. If you also use the folder outside the jail, a session can put a command there that the agent starts on the host.
 
@@ -103,7 +121,15 @@ MY_AGENT_HOME = "data"
 "$XDG_DATA_HOME/my-agent" = "state"
 ```
 
-The program sets the variable to the folder. In each path of the agent file, the variable stands for that folder. With a path, the jail shows the folder at that path and sets no variable. A path of `jail.protected` and a `!` line win over it. To hide a file in this folder, name its path in the jail, such as `!~/.tool/private`. A line with the place of the folder on the host does not hide it.
+The value is a plain name and never a folder of the host. To use a folder of the host, set the variable in your shell, and [open that folder](#your-own-folder) with a line of `write` in an own agent file. An agent on the host that uses the same folder shares its login with the session.
+
+If two agent files in use name the same variable, the session uses the folder of the agent that it starts, and else the one of the first agent under `agents`. No message comes, so choose with the order of `agents`. The other file then shows no login in its own folder.
+
+Do not set such a variable under `jail.env` or `projects."<folder>".env`. With another `CODEX_HOME` there, each command can read a login of Codex in that folder.
+
+The program sets the variable to the folder. If `env` of the configuration sets the same variable, that value wins, and a value of your shell stops nothing. In each path of the agent file, the variable stands for that folder. In an agent file that does not name the variable here, it has the value of your shell. With a path, the jail shows the folder at that path and sets no variable. A path of `jail.protected` and a `!` line win over it. To hide a file in this folder, name its path in the jail, such as `!~/.tool/private`. A line with the place of the folder on the host does not hide it.
+
+The path can be a link that no session can change, for example a link to another disk. The session then finds its folder there, and the place behind the link stays as it is on the host. If the path leads into a folder of `jail.projects`, or through a link there, the start stops with exit code 78. Name a real folder outside the projects folders.
 
 ## Hidden folders of the host
 
@@ -130,7 +156,7 @@ If a session can write the folder of the login file, or the repository around it
 
 If a link leads to the login file, [the rules for a link to a secret](./jail.md#a-link-to-a-secret) hold. The real place then belongs in an own agent file.
 
-If you need such a login in a session, write an own agent file with a reason in `login.visible_reason`. Start the agent with it, or list it under `agents`. If the file extends `claude`, also add `show = ["~/.claude/.credentials.json"]` to it, because `claude` closes `~/.claude`. The session can then read this login, but it cannot renew it. A line of `jail.show` for the login stops the start. If one of two agent files in use or listed under `agents` hides a login that the other one shows, the start stops too. Take one of the two agents out of `agents`, and not the one that the session starts.
+If you need such a login in a session, write an own agent file with a reason in `login.visible_reason`. Start the agent with it, or list it under `agents`. The session can then read this login, but it cannot renew it. A reason opens no login in a folder under `hidden_folders`, such as `~/.codex`. A file that extends `claude` cannot show the login of the host either, because its reason covers only the login of the sessions. A line of `jail.show` for the login stops the start. If one of two agent files in use or listed under `agents` hides a login that the other one shows, the start stops too. Take one of the two agents out of `agents`, and not the one that the session starts.
 
 Two risks stay:
 
@@ -139,7 +165,11 @@ Two risks stay:
 
 ### A token from your shell
 
-Claude Code takes its login token from the variable `CLAUDE_CODE_OAUTH_TOKEN`. If you start the agent itself, the program gives the token to the command through a pipe. The variable is then absent from each process in the jail.
+Claude Code takes its login token from the variable `CLAUDE_CODE_OAUTH_TOKEN`. On the host, `claude setup-token` prints such a token. If you start the agent itself, the program gives the token to the command through a pipe. The variable is then absent from each process in the jail.
+
+A login token of Claude Code ends after one year. The warning of Claude Code before the end covers only a normal login. A session with a token has no Remote Control and no connectors of claude.ai.
+
+An own agent file gets the token only where it names `login.token_env` and `login.pipe_env`, itself or through `extends`.
 
 Each other session gets no token from your shell. The program removes the login variable of each agent file, also where `agents` does not name the file. So a script or a shell in a plain session that calls `claude` gets no token, and a Claude Code that another agent starts is not logged in. On the host, start the agent itself with `agents-bunker run -- claude`, or start the script with the agent file:
 
@@ -149,7 +179,20 @@ agents-bunker run --profile claude -- ./my-script
 
 Inside a running session, `agents-bunker run` gives no token either.
 
-A token that you set under `jail.env` or `projects."<folder>".env` stays in the environment of each other session, and each process there can read it.
+A token of an agent that the session starts or that `agents` names also hides the login file of that agent. In place of the folder with that file, the session has an empty folder that it cannot write:
+
+- A login that you make in such a session does not stay.
+- An own agent file that gives the whole state folder of its agent under `session.folders` sees none of the other files there either.
+- Claude Code does not find the secret options that a plugin keeps in the shared folder.
+- If `agents` names two accounts and the first one has a token, a session that starts neither of them has no login.
+
+If a session gets a token, take the line for the login file out of your own agent file.
+
+A named agent with a token has no token and no login file where another agent starts it. To give it a login there, name an own agent file in its place that extends it and sets nothing else. Then log in once with `--profile <that file>`. Each command of the other sessions can then read that login. This does not work where the token comes from a variable of your shell.
+
+If your wrapper needs the browser login beside a named agent with a token, give the wrapper a login folder of its own under `session.folders`.
+
+Do not set a token under `jail.env` or `projects."<folder>".env`. It stays in the environment of each other session, and each process there can read it.
 
 The agent itself holds the token. A command that the agent starts can possibly read it from the pipe, if the agent leaves the pipe open.
 
@@ -162,6 +205,14 @@ agents-bunker doctor agents
 ```
 
 In a session of another agent, the command that starts a named Codex can read the login of Codex.
+
+If one of the files under `login.files` is in a folder of `session.folders`, the reason covers only the files there. The jail then hides each other one.
+
+A visible login of the host, outside such a folder, is read-only. A line of `write` that names the file or a folder above it opens it for writing, in the agent file or in the configuration. So if you open a folder for writing, a session can change each visible login in it.
+
+- An agent with a read-only login cannot save a renewed one, and the login of the host can then get lost. A login in [a folder for the sessions](#a-folder-for-the-sessions) is the better way.
+- The program creates no missing login file of the host. If the file does not exist yet, log in once on the host first. A login that the agent makes in a session is otherwise gone at its end, except where a line of `write` opens the folder of the file.
+- A command of the session can put another account into a file that it can write. Later conversations then go to that account.
 
 ## The project files of an agent
 
@@ -176,6 +227,53 @@ For Claude Code, one more risk stays. A session can write a folder with the plug
 
 - Start Claude Code through `agents-bunker`.
 - Add `.claude/skills` to `jail.protected_project_files`. This protects the folder only in a main checkout, and only where it exists at the start.
+
+## The login of Claude Code
+
+With no token, Claude Code asks for a login in the first session. Each later session of every project uses this login. The login of the host stays hidden, and the settings are still those of the host. The first start names the folder and the reason.
+
+- If a session ends with SIGKILL or a loss of power while Claude Code renews the login, all sessions can lose it. The next start can then fail for about one minute, and after that Claude Code asks for a login. After one new login, each open session goes on.
+- Each command in a session can read and change this login. `/status` shows the account. The two ways out are [a login token](#a-token-from-your-shell) and [the sandbox](#the-sandbox-of-claude-code).
+- A hook, a local MCP server, and each other program that the settings or a plugin name can possibly read and change the login, also with the sandbox.
+- If `agents` names `claude`, each command in a session of another agent can read the login, except where Claude Code gets a token.
+- The maker does not document the variable `CLAUDE_SECURESTORAGE_CONFIG_DIR`, which names the folder. If a new version ignores it, Claude Code asks for a login in each session.
+- The folder can possibly also hold the logins of MCP servers and the secret options of plugins that a session made. They then stay for each later session of every project.
+- Sessions with another `CLAUDE_CONFIG_DIR` use the same login. So does an agent file that extends `claude`.
+
+For a second account, write an own agent file with a login folder of its own, such as `~/.config/agents-bunker/agents/claude-work.toml`:
+
+```toml
+version = 1
+description = "Claude Code with the account of my work"
+extends = "claude"
+
+[session.folders]
+CLAUDE_SECURESTORAGE_CONFIG_DIR = "login"
+```
+
+Start it with `agents-bunker run --profile claude-work -- claude`, and log in once. For a program that keeps other logins, name the folder of such a login in the same way. All sessions with that folder share its login, and no other session sees it.
+
+### The sandbox of Claude Code
+
+With these settings of Claude Code, its commands cannot read the login. The maker says that the sandbox is no security boundary. Write them into `~/.config/agents-bunker/agents/claude.toml`, so they count at each start of `claude`:
+
+```toml
+version = 1
+description = "Claude Code with its sandbox"
+extends = "claude"
+args = [
+  "--settings",
+  '{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,"filesystem":{"allowWrite":["~/"]},"network":{"allowedDomains":["*"],"allowAllUnixSockets":true}},"permissions":{"deny":["Read(/{$CLAUDE_SECURESTORAGE_CONFIG_DIR})","Edit(/{$CLAUDE_SECURESTORAGE_CONFIG_DIR})"]}}',
+]
+```
+
+- Keep the `/` before `{$CLAUDE_SECURESTORAGE_CONFIG_DIR}`. The path needs two slashes at its start. With one slash, the two rules do nothing and give no warning.
+- A second `--settings`, in the start or in another agent file, removes this protection with no message. Put your own settings into `~/.claude/settings.json`.
+- If a tool or a wrapper passes its own `--settings`, put these settings there. Write the real path of the login folder with two slashes, because the program fills in the variable only in an agent file.
+- A command under `sandbox.excludedCommands`, each program that it starts, and a command that you type after `!` run outside the sandbox. They can read and change the login.
+- A cache outside the home folder needs its own line under `allowWrite`.
+- A command cannot reach a server that an earlier command started. Start and use the server in one command.
+- The maker does not document the value `*`, so an update of Claude Code can break it.
 
 ## The login of Codex
 
@@ -235,6 +333,17 @@ All of this also holds for the folder that `CLAUDE_CONFIG_DIR` names.
 - A session can read and change the conversations and the memory of all projects, and a conversation can hold a secret. A later session reads the change, also one on the host. If you resume a conversation, Claude Code also restores its scheduled prompts and answers them with no new word from you.
 - Claude Code trusts the main folder of the repository without a question.
 
+A line for the whole folder, or for a folder above it, opens nothing more there. To open one more place, put one line of `write` into `~/.config/agents-bunker/agents/claude.toml`:
+
+```toml
+version = 1
+description = "Claude Code with one more place"
+extends = "claude"
+write = ["$CLAUDE_CONFIG_DIR/sessions/"]
+```
+
+If you do not set `CLAUDE_CONFIG_DIR`, write `~/.claude/sessions/`. Name no place there from which the host runs commands, such as `settings.json` or `hooks/`. A session can then change what the host runs.
+
 ## Messages between sessions of Claude Code
 
 By default, two sessions of Claude Code in two jails do not reach each other, because the runtime folder of each jail is private. If your sessions send messages, open these two folders:
@@ -253,7 +362,25 @@ The two lines count for the sessions of all projects, and they have a price:
 
 ## The login of a Console account
 
-Each session hides the logins of a Console account, in `~/.config/anthropic/credentials` and in the folder `credentials` of `ANTHROPIC_CONFIG_DIR`. If this is your only login of Claude Code, a session has none. Give a login token in the variable `CLAUDE_CODE_OAUTH_TOKEN`.
+Each session hides the logins of a Console account, in `~/.config/anthropic/credentials` and in the folder `credentials` of `ANTHROPIC_CONFIG_DIR`. If this is your only login of Claude Code, a session has none. A Console login that you make in a session is gone at its end.
+
+The way out is an API key in the variable `ANTHROPIC_API_KEY` of your shell. Each command of the session can read the key. The note on a missing login also comes at such a start, and you can ignore it.
+
+Claude Code asks at each start in the terminal if it can use the key, because each session has a new `.claude.json`. To stop the question, put your approval into `~/.config/agents-bunker/agents/claude.toml`:
+
+```toml
+version = 1
+description = "Claude Code with an API key"
+extends = "claude"
+
+[[session_files]]
+path = "~/.claude.json"
+content = '{ "hasCompletedOnboarding": true, "customApiKeyResponses": { "approved": ["<last 20 characters of the key>"] }, "projects": { "{main_checkout}": { "hasTrustDialogAccepted": true } } }'
+```
+
+Change the approval at each new key. The file then holds a part of a secret, so do not put it into a public repository.
+
+If you have a Claude subscription, log in with that account in a session, or use [a login token](#a-token-from-your-shell).
 
 ## The plugins of Claude Code
 
@@ -270,6 +397,6 @@ The jail hides each `.git` folder below `plugins`, because the address of a remo
 
 ## The server of OpenCode
 
-OpenCode starts a server in each session. The server of a session is private, and no session uses the one of your host.
+OpenCode starts a server in each session. The server of a session is private, and no session uses the one of your host. If your own agent file has an entry for `service.json` under `session_files`, keep `disabled` in it. Otherwise OpenCode starts a shared server that can go on after the session.
 
 If you run `opencode service start` in a session, run `opencode service stop` before the session ends. Otherwise the server goes on and keeps its port, and OpenCode in later sessions stops at "Starting background server...".
