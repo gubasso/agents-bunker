@@ -427,7 +427,7 @@ fn write_is_stored_before_the_answer() {
     let (good, first) = storage_table(&fx, "good", &format!("good:{}", cloud.display()), more);
     let (bad, second) = storage_table(&fx, "bad", "bad:", more);
     fx.config(&format!("{first}{second}"));
-    let start = fx.ab(&["gateway"]).env("TMPDIR", &temporary);
+    let start = fx.ab(&["gateway", "run"]).env("TMPDIR", &temporary);
     let mut gateway = fx.gateway_with(start, &[good, bad]);
     let body = MARK.repeat(200_000);
 

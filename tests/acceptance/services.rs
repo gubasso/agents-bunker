@@ -404,7 +404,7 @@ fn locked_key_comes_from_the_ssh_agent() {
         "systemd/environment",
         &format!("SSH_AUTH_SOCK={}\n", socket.display()),
     );
-    let start = fx.ab(&["gateway"]).env("SSH_AUTH_SOCK", &socket);
+    let start = fx.ab(&["gateway", "run"]).env("SSH_AUTH_SOCK", &socket);
     let _gateway = fx.gateway_with(start, &[port]);
 
     let command = format!("ssh-add {}", server.key.display());

@@ -489,6 +489,7 @@ fn setup_refuses_in_the_jail() {
         "setup --remove --yes",
         "setup token demo",
         "setup skills --yes",
+        "gateway restart",
     ] {
         fx.jail(&project, &format!("echo text | \"$AB\" {line}"))
             .go()
@@ -801,6 +802,36 @@ fn gateway_starts_with_the_session() {
     let _ = fs::remove_dir_all(&project);
     fx.repository("~/Projects/agents-bunker-test");
     fx.jail(&project, "true").go().exits(0);
+}
+
+/// VERIFIES setup:gateway-starts-with-the-session
+/// VERIFIES setup:setup-refuses-in-the-jail
+#[test]
+fn gateway_run_ends_with_its_code() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    fx.config(&demo.table);
+
+    fx.ab(&["gateway", "run"])
+        .env("XDG_DATA_HOME", "data")
+        .go()
+        .exits(78)
+        .stderr_says(&["XDG_DATA_HOME"]);
+    for name in ["TERM", "HUP", "INT"] {
+        let mut gateway = fx.gateway(&[demo.port]);
+        signal(name, gateway.process.0.id());
+        let status = gateway.process.wait(LIMIT);
+        assert_eq!(status.code(), Some(0), "{name}: {}", gateway.log());
+    }
+    // Only the gateway ran so far, so it created the state folder.
+    let state = fx.path(STATE).metadata().expect("the state folder");
+    assert_eq!(state.mode() & 0o777, 0o700);
+    fx.jail(&project, "\"$AB\" gateway run")
+        .go()
+        .exits(77)
+        .stderr_says(&["ask", "user"]);
 }
 
 /// VERIFIES setup:gateway-refuses-a-broken-start

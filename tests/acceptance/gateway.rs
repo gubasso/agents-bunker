@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::support::broken::{Broken, read_until};
-use crate::support::fixture::base64_forms;
+use crate::support::fixture::{base64_forms, listens};
 use crate::support::forge::Forge;
 use crate::support::http::{Answer, Server, get, send, send_bytes, send_json, try_send};
 use crate::support::process::{LIMIT, listeners, loopback, signal, throughout};
@@ -32,13 +32,65 @@ fn one_local_port_per_service() {
     let other = service(&fx, "other", &server.url, "", DEMO);
     fx.config(&format!("{}{}", demo.table, other.table));
 
-    let gateway = fx.gateway(&[demo.port, other.port]);
+    let ports = [demo.port, other.port];
+    let mut gateway = fx.gateway(&ports);
 
     get(demo.port, "/api/a").is(200);
     get(other.port, "/api/a").is(200);
     let mut expected = vec![(loopback(), demo.port), (loopback(), other.port)];
     expected.sort();
     assert_eq!(listeners(gateway.process.0.id()), expected);
+
+    // A second gateway changes nothing, and says to use the first or to end it.
+    // The path through a link leads to the same state folder.
+    let link = fx.link(fx.path("~/.local/state"), "~/disk");
+    let before = fx.home_state();
+    let start = || fx.ab(&["gateway", "run"]);
+    for second in [start(), start().env("XDG_STATE_HOME", &link)] {
+        let second = second.go().exits(69);
+        let says = second.stderr.to_lowercase();
+        let says: Vec<_> = says
+            .split(|letter: char| !letter.is_alphanumeric())
+            .collect();
+        for way in [&["use"][..], &["running"], &["end", "stop"]] {
+            assert!(
+                way.iter().any(|word| says.contains(word)),
+                "{way:?}: {second:#?}"
+            );
+        }
+    }
+    assert_eq!(fx.home_state(), before);
+    get(demo.port, "/api/a").is(200);
+
+    signal("KILL", gateway.process.0.id());
+    gateway.process.wait(LIMIT);
+    let next = fx.gateway(&ports);
+    get(demo.port, "/api/a").is(200);
+    drop(next);
+
+    // A gateway that opens no port counts too.
+    let file = fx.config(&format!("{}[jail]\nshow = [\"!~/open\n", demo.table));
+    let closed = fx.gateway(&[]);
+    until(LIMIT, "the log names the file", || {
+        closed.log().contains(file.to_str()?).then_some(())
+    });
+    assert!(!listens(demo.port), "the port is open");
+    start().go().exits(69);
+}
+
+/// VERIFIES gateway:one-local-port-per-service
+#[test]
+fn second_gateway_names_the_restart() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    fx.config(&demo.table);
+    let _gateway = fx.gateway(&[demo.port]);
+
+    fx.ab(&["gateway", "run"])
+        .go()
+        .exits(69)
+        .stderr_says(&["agents-bunker gateway restart"]);
 }
 
 /// VERIFIES gateway:credential-is-added-on-the-host
@@ -54,7 +106,7 @@ fn credential_is_added_on_the_host() {
         .replace("form = ", "remove = [\"X-Demo-Key\"]\nform = ");
     fx.write(file, &text);
     fx.config(&demo.table);
-    let _gateway = fx.gateway(&[demo.port]);
+    let gateway = fx.gateway(&[demo.port]);
 
     let dummies = [
         ("authorization", "token dummy"),
@@ -75,6 +127,8 @@ fn credential_is_added_on_the_host() {
         !format!("{reply:?}{}", reply.text()).contains(&demo.token),
         "the client got the token"
     );
+
+    drop(gateway);
 
     // The service wants the token in the base64 form.
     fx.write(file, &text.replace("Bearer {token}", "Basic {basic:foo}"));
@@ -603,7 +657,7 @@ fn full_disk_ends_only_the_upload() {
         "--",
     ];
     let outer = disk.map(str::to_owned).to_vec();
-    let _gateway = fx.gateway_with(fx.ab(&["gateway"]).under(outer), &[demo.port]);
+    let _gateway = fx.gateway_with(fx.ab(&["gateway", "run"]).under(outer), &[demo.port]);
     let parts = ("content-type", "multipart/form-data; boundary=cut");
     let send = |size: usize| {
         let body = upload(size, "text");
@@ -842,7 +896,7 @@ fn gateway_keeps_no_record_of_requests() {
     };
     ports.push(storage);
     // The rule holds for each level of a line, whatever the caller asks for.
-    let start = fx.ab(&["gateway"]).env("RUST_LOG", "trace");
+    let start = fx.ab(&["gateway", "run"]).env("RUST_LOG", "trace");
     let mut gateway = fx.gateway_with(start, &ports);
 
     let headers = [

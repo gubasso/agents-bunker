@@ -966,7 +966,9 @@ fn permissions_behave_as_configured() {
 
     is(&network(), "services-answer", "fail", &["demo"]);
     {
-        let start = fx.ab(&["gateway"]).env("AGENTS_BUNKER_CONFIG_FILE", &other);
+        let start = fx
+            .ab(&["gateway", "run"])
+            .env("AGENTS_BUNKER_CONFIG_FILE", &other);
         let _gateway = fx.gateway_with(start, &[demo.port]);
         let report = network();
         is(&report, "permissions-match", "fail", &["push"]);

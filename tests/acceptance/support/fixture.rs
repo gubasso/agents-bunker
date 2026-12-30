@@ -775,7 +775,7 @@ impl Fixture {
     /// Starts the gateway, and waits until it listens on each port.
     #[track_caller]
     pub fn gateway(&self, ports: &[u16]) -> Gateway {
-        self.gateway_with(self.ab(&["gateway"]), ports)
+        self.gateway_with(self.ab(&["gateway", "run"]), ports)
     }
 
     /// Starts the gateway from a prepared command.
@@ -886,19 +886,12 @@ const LISTENS: Duration = Duration::from_secs(45);
 pub const RUNS: &str = "echo mark-$((6*7))";
 pub const RAN: &str = "mark-42";
 
-/// Tells whether a text names a command that starts the gateway: the command of
-/// the program, its setup, or the command of systemd for its service.
+/// Tells whether a text names a command that starts the gateway: the one that
+/// restarts it, or the setup where the service file is missing.
 pub fn names_the_start(text: &str) -> bool {
-    let systemd = |line: &str| {
-        line.contains("systemctl --user")
-            && ["start", "enable"].iter().any(|verb| line.contains(verb))
-            && line.contains("agents-bunker")
-    };
-    text.lines().any(|line| {
-        line.contains("agents-bunker gateway")
-            || line.contains("agents-bunker setup")
-            || systemd(line)
-    })
+    ["agents-bunker gateway restart", "agents-bunker setup"]
+        .iter()
+        .any(|command| text.contains(command))
 }
 
 /// The ports that one test can take.

@@ -18,9 +18,10 @@ use crate::support::{Fixture, until};
 const STATE: &str = "~/.local/state/agents-bunker";
 
 /// Each command of the program.
-const COMMANDS: [&str; 24] = [
+const COMMANDS: [&str; 25] = [
     "run",
     "gateway",
+    "gateway run",
     "status",
     "setup",
     "setup token",
@@ -790,7 +791,7 @@ fn linux_with_systemd_only() {
             "config list",
             "service list",
             "catalog list",
-            "gateway",
+            "gateway run",
         ] {
             fx.ab(&words(command))
                 .go()

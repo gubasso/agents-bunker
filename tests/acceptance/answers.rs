@@ -59,7 +59,9 @@ fn redirect_is_followed_on_the_host() {
         "https://github.com/acme/foo.git",
         "~/Projects/foo",
     );
-    let start = fx.ab(&["gateway"]).env("SSL_CERT_FILE", &storage.authority);
+    let start = fx
+        .ab(&["gateway", "run"])
+        .env("SSL_CERT_FILE", &storage.authority);
     let _gateway = fx.gateway_with(start, &[github.port, keyed.port, still.port]);
 
     fx.jail(&clone, "gh release download v1 -R acme/foo")
@@ -201,7 +203,9 @@ fn broken_answer_stays_broken() {
     let two = service(&fx, "two", &whole.url, "", DEMO);
     let three = service(&fx, "three", &forge.url, "follow_redirects = true", DEMO);
     fx.config(&format!("{}{}{}", one.table, two.table, three.table));
-    let start = fx.ab(&["gateway"]).env("SSL_CERT_FILE", &storage.authority);
+    let start = fx
+        .ab(&["gateway", "run"])
+        .env("SSL_CERT_FILE", &storage.authority);
     let _gateway = fx.gateway_with(start, &[one.port, two.port, three.port]);
 
     let file = get(two.port, "/api/file").is(200);

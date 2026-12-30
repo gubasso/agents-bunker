@@ -189,7 +189,7 @@ fn project_files_change_nothing() {
 
     assert_eq!(list(), values);
     assert_eq!(jail(), access);
-    let _gateway = fx.gateway_with(fx.ab(&["gateway"]).dir(&project), &[demo.port]);
+    let _gateway = fx.gateway_with(fx.ab(&["gateway", "run"]).dir(&project), &[demo.port]);
     assert_eq!(note(demo.port, "acme/foo"), 403);
     get(demo.port, "/api/a").is(200);
 

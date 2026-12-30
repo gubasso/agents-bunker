@@ -152,12 +152,13 @@ fn secret_has_a_source() {
     fx.config(&format!(
         "[services.strict]\nport = {port}\ntoken = {{ command = \"{show}\" }}\n"
     ));
-    let _gateway = fx.gateway(&[port]);
+    let gateway = fx.gateway(&[port]);
     get(port, "/api/a").is(200);
     fx.write(&file, &format!("{next}\n"));
     *valid.lock().expect("the token") = next;
     get(port, "/api/a").is(401);
     get(port, "/api/a").is(200);
+    drop(gateway);
 
     // The password manager is locked until the user unlocks it.
     let unlocked = fx.path("unlocked");
@@ -2077,7 +2078,10 @@ fn credential_is_in_no_process_list() {
     let lists = watch.join().expect("the lists");
 
     // The program printed nothing here, and the guard reads each output.
-    assert!(lists.contains("gateway\n"), "no list shows the gateway");
+    assert!(
+        lists.contains("gateway\nrun\n"),
+        "no list shows the gateway"
+    );
     let lists = fx.write("lists", &lists);
     fx.start(&["cat", lists.to_str().unwrap()]).go().exits(0);
 }
