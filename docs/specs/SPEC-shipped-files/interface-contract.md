@@ -210,7 +210,7 @@ A session has the rights of the user at the Nix daemon, because `nix` in a sessi
 
 On the host, uv can put a hard link to its cache into the environment of a project, where the file system cannot clone a file. A session that changes such a file then changes the cache of the host too. The user documentation names this limit, and `UV_LINK_MODE=copy` in the shell of the user as the way out.
 
-With the file `direnv`, the sessions have a cache of their own for the layouts of direnv. It stays for the next session, and it is apart from the cache of the host. The file does this with its own fields, and the direnv of the user stays as it is.
+With the file `direnv`, the sessions have a cache of their own for the layouts of direnv. It stays for the next session, and it is apart from the cache of the host. The file does this with its own fields, and the direnv of the user stays as it is. The user documentation says what counts in a session. The `direnv.toml` of the user does not count, because the sessions have settings of direnv of their own. The file `~/.direnvrc`, the older place, does not load. The user moves it to the settings folder of direnv, where the `direnvrc` and the `lib/*.sh` files load. An `.envrc` that defines the function `direnv_layout_dir` itself wins, so the project keeps its layout where that function says. A variable with this name has no effect. In a session, direnv trusts each `.envrc` that the session can see, also one that the user never allowed or refused on the host, and one in a folder above the project. Such a file gets the variables of the session and can do there what each command can do. These facts come from a measurement with direnv 2.38.2.
 
 ## The credential list
 

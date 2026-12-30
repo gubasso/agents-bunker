@@ -148,7 +148,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::starting_s
 
 ### `shipped-files:direnv-trust-stays-in-the-jail` — direnv loads inside the jail with no change of the trust of the host
 
-Where `tools` holds `direnv`, the jail MUST let direnv load each `.envrc` under the projects folders, and leave the list of allowed files of the host unchanged.
+Where `tools` holds `direnv`, the jail MUST let direnv load each `.envrc` that the session can see, and leave the list of allowed files of the host unchanged.
 
 #### Scenario: An agent changes an environment file
 
