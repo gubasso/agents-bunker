@@ -62,7 +62,7 @@ Where the file is missing or cannot be read, the command fails, or the first lin
 
 The command gets the variables of the caller, because a password manager needs some of them, such as the address of its agent. The user documentation says so. Where stdin and stderr of the start are a terminal, the command gets both. So it can ask there with no time limit, Ctrl+C ends it and the start, and its error output shows at once and not a second time. In each other case, the limits of `tokens:secret-has-a-source` hold, and the message on a failed command shows its error output unchanged, which the program keeps only in memory. The standard output can hold the token, so the program shows no part of it and writes it to no file and no log. Where a failed command wrote to it, the message says that there was output, and that it is withheld because it can hold the token. It names no part and no length of it, and says to run the command in a terminal of the host to see it.
 
-The check `login-source` of `agents-bunker doctor agents` covers each agent file with a login variable whose command is on the host. It names what the next start uses: the variable of the caller, the key, the login in the folder of the sessions, or none of these. For none, it names the key to set and that text. Where a login file of the agent file belongs in a folder of the sessions, it first names a login in a session as the default way. It runs no command, and says so for a key with a `command`.
+The check `login-source` of `agents-bunker doctor agents` covers each agent file with a login variable whose command is on the host. It names what the next start uses: a value under `env`, the variable of the caller, the key, the login in the folder of the sessions, or none of these. Where the token of another agent hides that login, it says so and names that agent. For none, it names the key to set and that text. Where a login file of the agent file belongs in a folder of the sessions, it first names a login in a session as the default way, except where such a token hides it. It runs no command, and says so for a key with a `command`.
 
 #### Scenario: One login for one agent file
 
@@ -178,9 +178,9 @@ A missing login file of git never stops the start. A `credentials` or `~/.git-cr
 
 #### Scenario: A link in a folder of another agent
 
-- GIVEN the agent file `foo`, which is not in use, has `FOO_HOME = "data"` under `session.folders`. `jail.show` opens `~/secrets/`, which holds `jira`. `clients/foo/data/s` is a link to `~/secrets`
-- WHEN the user runs `agents-bunker run -- true` with a service that names `jira` through that link
-- THEN the exit code is 78, and stderr names the link and its real place
+- GIVEN the agent file `foo`, which is not in use, has `FOO_HOME = "data"` and `FOO_LOGIN = "~/.foo-login"` under `session.folders`, and names `$FOO_LOGIN/login` under `login.files`, with a reason. `jail.show` opens `~/secrets/`, which holds `jira`. `clients/foo/data/s` and `~/.foo-login/s` are links to `~/secrets`
+- WHEN the user runs `agents-bunker run -- true` with a service that names `jira` through the first link, and then again with one that names it through the second link
+- THEN each exit code is 78, and stderr names the link of that start and its real place
 
 #### Scenario: A login in a hidden folder
 
