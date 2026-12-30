@@ -2,15 +2,18 @@
 name = "agents-bunker"
 version = "0.1.0"
 edition = "2024"
+# The oldest Rust that the program supports. rust-toolchain.toml pins the one
+# that the project uses.
+rust-version = "1.101"
 authors = ["Gustavo Basso <gu@gubasso.xyz>"]
 description = "Runs a coding agent in a jail that shows it only the allowed files, and serves the network services of the user through a gateway that holds every credential."
-license = "MIT OR Apache-2.0"
+license = "MIT"
 repository = "https://github.com/gubasso/agents-bunker"
 readme = "README.md"
 keywords = ["agent", "gateway", "jail", "sandbox"]
 categories = ["command-line-utilities"]
 
-# The published crate holds the program, its README, its licenses, and its
+# The published crate holds the program, its README, its license, and its
 # security policy. A new source file needs no line here.
 exclude = [
   "/.*",
@@ -29,6 +32,7 @@ exclude = [
   "/justfile",
   "/lychee.toml",
   "/nix",
+  "/proptest-regressions",
   "/release-plz.toml",
   "/rust-toolchain.toml",
   "/statix.toml",
@@ -86,8 +90,12 @@ unused_must_use = "deny"
 nursery = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 dbg_macro = "deny"
+exit = "deny"
 expect_used = "warn"
+mod_module_files = "deny"
 panic = "deny"
+print_stderr = "deny"
+print_stdout = "deny"
 todo = "deny"
 unimplemented = "deny"
 unwrap_used = "warn"

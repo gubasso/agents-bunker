@@ -34,7 +34,13 @@ These commands read the configuration in `~/.config/agents-bunker/config.toml`:
 
 ## Development
 
-The devshell of `flake.nix` holds the Rust toolchain and the project tools. Enter it with `nix develop`, or let direnv load it with `direnv allow`. Then run every check:
+The devshell of `flake.nix` holds the Rust toolchain and the project tools. Enter it with `nix develop`, or let direnv load it with `direnv allow`. This command builds the program as `target/debug/agents-bunker`:
+
+```bash
+cargo build
+```
+
+This command runs every check:
 
 ```bash
 just check
@@ -54,4 +60,4 @@ just check
 
 ## License
 
-You can use this project under the [MIT license](./LICENSE-MIT) or the [Apache License 2.0](./LICENSE-APACHE), at your option.
+You can use this project under the [MIT license](./LICENSE).

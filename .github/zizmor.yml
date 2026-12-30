@@ -1,0 +1,7 @@
+# The exceptions of the zizmor hook. dist renders release.yml whole, so the file
+# stays as it is, and each of its findings gets its exception here.
+rules:
+  excessive-permissions:
+    ignore: [release.yml]
+  template-injection:
+    ignore: [release.yml]

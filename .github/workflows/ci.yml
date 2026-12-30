@@ -11,13 +11,15 @@ on:
 permissions:
   contents: read
 
+# Each push to master has a group of its own, so no later push cancels its run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       # The secret scan reads the whole history.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -30,7 +32,11 @@ jobs:
           use-flakehub: false
           use-gha-cache: true
       # The runner is the host, so it supplies the tools of
-      # host-requirements.toml.
+      # host-requirements.toml. prek builds the Python hooks with uv.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: latest-known
+          enable-cache: false
       - uses: j178/prek-action@a823005f58e444f53aa44082571ac2cc45c38a87 # v3.1.3
         with:
           install-only: true
@@ -55,6 +61,7 @@ jobs:
 
   dist-plan:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     outputs:
       plan: ${{ steps.plan.outputs.plan }}
     steps:
@@ -82,6 +89,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJson(needs.dist-plan.outputs.plan).ci.github.artifacts_matrix }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     container: ${{ matrix.container && matrix.container.image || null }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -102,7 +110,7 @@ jobs:
           set -euo pipefail
           pin="$(grep -m1 '^cargo-dist-version' dist-workspace.toml | cut -d'"' -f2)"
           [ -n "$pin" ] || { echo "dist-workspace.toml names no cargo-dist-version"; exit 1; }
-          dist --version | grep -Fq "$pin"
+          grep -Fq "$pin" <<< "$(dist --version)"
       - name: Install the system packages of the target
         run: |
           ${{ matrix.packages_install }}
@@ -121,6 +129,7 @@ jobs:
     if: always()
     needs: [check, dist-plan, dist-build]
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - name: Fail if a job failed
         env:

@@ -51,10 +51,7 @@ rustPlatform.buildRustPackage {
   meta = {
     inherit (package) description;
     homepage = package.repository;
-    license = with lib.licenses; [
-      mit
-      asl20
-    ];
+    license = lib.licenses.mit;
     mainProgram = package.name;
     platforms = [
       "aarch64-linux"

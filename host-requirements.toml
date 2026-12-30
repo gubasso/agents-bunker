@@ -19,3 +19,6 @@ version = ">=2.36.0"
 # minimum_prek_version in .pre-commit-config.yaml sets the version.
 [tools.prek]
 version = "*"
+
+# prek builds the environment of each Python hook with it.
+[tools.uv]

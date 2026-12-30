@@ -115,6 +115,17 @@ repos:
         exclude: '\.md$'
         groups: [format, cheap]
 
+  # md-toc writes the table of contents of each spec. The hook leaves out the
+  # specs that sdd renders.
+  - repo: https://github.com/frnmst/md-toc
+    rev: 9.1.0
+    hooks:
+      - id: md-toc
+        args: [-p, -c, --skip-lines, '1', github, -l, '3']
+        files: '^docs/specs/SPEC-.*\.md$'
+        exclude: '^docs/specs/SPEC-(budget-debt|comparison-docs|decision-records|docs-format|docs-foundations|docs-specs|guides|instance|known-issues|spec-to-code|tracking|writing-policy|writing-style)\.md$'
+        groups: [format, cheap]
+
   # The hook corrects nothing. Correct a real mistake by hand, and list a false
   # one in _typos.toml.
   - repo: https://github.com/crate-ci/typos
@@ -225,6 +236,23 @@ repos:
         pass_filenames: false
         stages: [pre-push]
         groups: [lint, expensive]
+
+  # --- Workflows ---
+  - repo: https://github.com/rhysd/actionlint
+    rev: v1.7.12
+    hooks:
+      # The empty -shellcheck and -pyflakes leave out the shellcheck and the
+      # pyflakes of the host, so each machine gets the same result.
+      - id: actionlint
+        args: [-shellcheck=, -pyflakes=]
+        groups: [lint, cheap]
+  # .github/zizmor.yml lists the accepted findings of a generated workflow.
+  - repo: https://github.com/zizmorcore/zizmor-pre-commit
+    rev: v1.29.0
+    hooks:
+      - id: zizmor
+        args: [--no-progress, --offline, --min-severity=high, --min-confidence=high]
+        groups: [security, cheap]
 
   # --- Release ---
   - repo: local

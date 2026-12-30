@@ -64,4 +64,4 @@ A tool writes each of these files, so do not edit them:
 - `sdd`: `.spec-driven-docs/manifest.json`, `docs/.markdownlint-cli2.jsonc`, the templates in `docs/`, and the `sdd-*` skills
 - `cargo` and `nix`: `Cargo.lock` and `flake.lock`
 
-`rk` and `sdd` also own the marked blocks in `AGENTS.md` and `.pre-commit-config.yaml`.
+`rk` and `sdd` also own the marked blocks in `AGENTS.md` and `.pre-commit-config.yaml`. The `md-toc` hook writes the table of contents of each spec of the project itself, and leaves out the specs that `sdd` renders.
