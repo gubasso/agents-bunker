@@ -511,14 +511,16 @@ fn closed_folder_of_the_other_file_opens_only_by_name() {
         "closed/inner/shut/note",
         "closed/more/data/note",
         "part/shown",
+        "wide/data/shown",
     ] {
         fx.write(format!("~/.tool/{file}"), "a note\n");
     }
     fx.write("~/.work/shown", "a note\n");
+    fx.write("~/.star/shown", "a note\n");
     fx.mkdir("~/.state/kept");
     fx.catalog(
         "agents/base",
-        "description = \"A base\"\ncommand = \"base\"\nshow = [\"~/.tool/\", \"!~/.tool/closed/\", \"!~/.tool/closed/inner/shut/\", \"~/.tool/closed/shown\", \"~/.tool/closed/more/missing\", \"~/.tool/part/shown\", \"~/.work/shown\"]\nwrite = [\"~/.state/\"]\n",
+        "description = \"A base\"\ncommand = \"base\"\nshow = [\"~/.tool/\", \"!~/.tool/closed/\", \"!~/.tool/closed/inner/shut/\", \"~/.tool/closed/shown\", \"~/.tool/closed/more/missing\", \"~/.tool/part/shown\", \"~/.work/shown\", \"!~/.tool/wi*/\", \"~/.tool/wide/data/shown\"]\nwrite = [\"~/.state/\"]\n",
     );
     fx.catalog(
         "agents/middle",
@@ -526,7 +528,7 @@ fn closed_folder_of_the_other_file_opens_only_by_name() {
     );
     fx.config(BIN);
     let script = "cd ~/.tool; for file in open a.key closed/shown closed/note closed/inner/note closed/inner/shut/note closed/more/data/note part/shown; do grep -qs . $file && echo $file; done
-         for file in ~/.tool/closed/inner/new ~/.tool/closed/inner/shut/new ~/.tool/closed/more/new ~/.tool/closed/more/missing ~/.tool/closed/more/data/new ~/.state/new ~/.state/kept/new ~/.work/new; do echo a > $file; done 2>/dev/null; for file in ~/.tool/closed/shown ~/.work/shown; do echo a >> $file; done 2>/dev/null; true";
+         for file in ~/.tool/closed/inner/new ~/.tool/closed/inner/shut/new ~/.tool/closed/more/new ~/.tool/closed/more/missing ~/.tool/closed/more/data/new ~/.tool/wide/data/new ~/.state/new ~/.state/kept/new ~/.work/new; do echo a > $file; done 2>/dev/null; for file in ~/.tool/closed/shown ~/.tool/wide/data/shown ~/.work/shown ~/.star/shown; do echo a >> $file; done 2>/dev/null; true";
     let args = ["run", "--profile", "own", "--", "sh", "-c", script];
     let (all, state) = (
         ["open", "a.key", "closed/shown", "part/shown"],
@@ -568,6 +570,8 @@ fn closed_folder_of_the_other_file_opens_only_by_name() {
                 ".state/kept/new",
             ],
         ),
+        // The line that closes the folder can have a wildcard.
+        ("write = [\"~/.tool/wide/data/\"]", &all, &state),
         // For each other line, both lists count as one file. The other file shows this
         // one, and with no own line for it, it is read-only.
         (
@@ -579,6 +583,13 @@ fn closed_folder_of_the_other_file_opens_only_by_name() {
         ("write = [\"~/.tool/closed/*\"]", &all, &state),
         ("write = [\"~/.tool/clo*/shown\"]", &all, &state),
         ("write = [\"~/.tool/closed/sho*\"]", &all, &state),
+        // In a folder that the own file closes itself, such a line opens the place that
+        // this file shows.
+        (
+            "show = [\"!~/.star/\", \"~/.star/shown\"]\nwrite = [\"~/.star/*\"]",
+            &all,
+            &[".state/new", ".state/kept/new", ".star/shown"],
+        ),
         // An own hidden folder counts as closed, also for what the other file shows.
         (
             "hidden_folders = [\"~/.tool/part\"]",
@@ -612,6 +623,7 @@ fn closed_folder_of_the_other_file_opens_only_by_name() {
             ".tool/closed/more/new",
             ".tool/closed/more/missing",
             ".tool/closed/more/data/new",
+            ".tool/wide/data/new",
             ".state/new",
             ".state/kept/new",
             ".work/new",
@@ -620,7 +632,12 @@ fn closed_folder_of_the_other_file_opens_only_by_name() {
                 new.push(file);
             }
         }
-        for file in [".tool/closed/shown", ".work/shown"] {
+        for file in [
+            ".tool/closed/shown",
+            ".tool/wide/data/shown",
+            ".work/shown",
+            ".star/shown",
+        ] {
             if fx.read(fx.home.join(file)) != "a note\n" {
                 new.push(file);
                 fx.write(fx.home.join(file), "a note\n");
@@ -2959,6 +2976,12 @@ fn own_file_opens_a_place_in_the_state_folder(linked: bool) {
     };
     for (line, from, changed) in [
         ("~/.claude/hooks/*", "configuration", "kept\n"),
+        // The folder itself is no place inside it.
+        (
+            "~/.claude/\", \"~/.claude/hooks/*",
+            "configuration",
+            "kept\n",
+        ),
         ("~/.claude/hooks/*", "agent", "kept\n"),
         ("~/.claude/hooks/*", "tool", "kept\n"),
         (hook, "agent", "kept\n"),

@@ -1,6 +1,0 @@
-# The facts about DVC come from https://doc.dvc.org/user-guide/project-structure/configuration
-# and https://doc.dvc.org/user-guide/data-management/remote-storage/google-drive.
-version = 1
-description = "DVC, which keeps large files and data outside git"
-kind = "large-files"
-show = ["!$XDG_CONFIG_HOME/dvc/", "!$DVC_GLOBAL_CONFIG_DIR/", "!~/.cache/pydrive2fs/"]

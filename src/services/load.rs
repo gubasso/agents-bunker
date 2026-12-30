@@ -703,7 +703,7 @@ mod tests {
     fn a_configuration_uses_the_files_that_it_names() {
         let files = user(
             "agents = [\"claude\", \"codex\", \"pi\", \"opencode\"]\ntools = [\"cargo\", \"direnv\", \"just\", \"nix\", \"prek\", \"uv\"]\n\
-             projects.\"~/a\".large_files.tool = \"dvc\"\nprojects.\"~/b\".large_files.tool = \"git-annex\"\nprojects.\"~/c\".large_files.tool = \"rclone\"\n[services.github]\n[services.web]\ntemplate = \"firecrawl\"\n\
+             projects.\"~/a\".large_files.tool = \"git-annex\"\nprojects.\"~/b\".large_files.tool = \"rclone\"\n[services.github]\n[services.web]\ntemplate = \"firecrawl\"\n\
              [services.box]\ntemplate = \"storage\"\nremote = \"cloud:\"\n[services.jira]\nurl = \"https://jira.example\"\n[services.git]\nurl = \"https://git.example\"",
         );
         let loaded = load_files(&files, false).expect("a valid configuration");

@@ -1,6 +1,6 @@
 # Tools
 
-A tool file tells the program what one development tool needs in the jail: its paths, its variables, and its git settings. The program ships nine: `direnv`, `nix`, `uv`, `cargo`, `prek`, `just`, `git-annex`, `dvc`, and `rclone`. This page states how to list a tool, what each file opens, and which risks remain. [The jail](./jail.md) states the rest of the view.
+A tool file tells the program what one development tool needs in the jail: its paths, its variables, and its git settings. The program ships eight: `direnv`, `nix`, `uv`, `cargo`, `prek`, `just`, `git-annex`, and `rclone`. This page states how to list a tool, what each file opens, and which risks remain. [The jail](./jail.md) states the rest of the view.
 
 ## List a tool
 
@@ -22,7 +22,7 @@ A tool file starts nothing. For example, `agents-bunker run -- env` in a project
 
 If a tool needs its login file in a session, open the file with a line of `jail.show`, or with one of `jail.write` where the tool renews the login itself. Each session can then read that login.
 
-The files `git-annex`, `dvc`, and `rclone` have the kind `large-files`. The entry `large_files.tool` of a project names such a tool, and `tools` cannot. No session opens these three files yet, because the program has no gateway yet. The risks below exist today all the same.
+The files `git-annex` and `rclone` have the kind `large-files`. The entry `large_files.tool` of a project names such a tool, and `tools` cannot. No session opens these two files yet, because the program has no gateway yet. The risks below exist today all the same.
 
 ## Caches of the sessions
 
@@ -149,14 +149,3 @@ git-annex then makes more connections, is slower, and can ask for a password mor
 The second way out is the line `!**/.git/annex/ssh/` under `jail.show`, with the limits of the line for `creds`. So a folder that git-annex makes after the start of a session stays open until the next one. The setting has no such gap.
 
 The use of such a connection and the effect of the setting are not measured.
-
-## DVC
-
-A session reads a password in `.dvc/config.local` of a project and in `/etc/xdg/dvc/config`. These lines hide the two files, with each other setting in them:
-
-```toml
-[jail]
-show = ["!**/.dvc/config.local", "!/etc/xdg/dvc/config"]
-```
-
-The limits of [a hidden file](./jail.md#hide-a-folder-in-place-of-a-file) hold here. With a storage service of `agents-bunker`, no secret has to be in these files. The program has no gateway yet, so this way does not work today.

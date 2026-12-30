@@ -14,30 +14,10 @@
   uv,
 }:
 
-let
-  # DVC takes pytest-test-utils only for the tests of its own packages. The
-  # tests of pytest-test-utils 0.1.0 fail with pytest 9.2, so nixpkgs cannot
-  # build DVC. When `nix build nixpkgs#dvc` passes at the pin of flake.lock,
-  # take pkgs.dvc and delete this override.
-  python = python3.override {
-    packageOverrides = _: prev: {
-      pytest-test-utils = prev.pytest-test-utils.overridePythonAttrs { doCheck = false; };
-      # The tests of webdav4 0.11.0 fail with the same pytest.
-      webdav4 = prev.webdav4.overridePythonAttrs { doCheck = false; };
-    };
-  };
-  # The tests store files on a WebDAV address, and the default DVC reaches none.
-  dvc = python.pkgs.toPythonApplication (
-    python.pkgs.dvc.overridePythonAttrs (prev: {
-      dependencies = prev.dependencies ++ [ python.pkgs.dvc-webdav ];
-    })
-  );
-in
 buildEnv {
   name = "agents-bunker-test-tools";
   paths = [
     direnv
-    dvc
     gh
     git-annex
     gitolite

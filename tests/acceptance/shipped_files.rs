@@ -1183,7 +1183,6 @@ fn starting_set_of_tools() {
         ("prek", "tool"),
         ("just", "tool"),
         ("git-annex", "large-files"),
-        ("dvc", "large-files"),
         ("rclone", "large-files"),
     ] {
         assert!(
@@ -1308,38 +1307,26 @@ const UV_SETTINGS: &str = "~/.config/uv/uv.toml";
 #[test]
 fn login_of_a_large_files_tool_that_comes_later_stays_hidden() {
     // git-annex keeps no login in a file of the home folder.
-    for name in ["dvc", "rclone"] {
-        later_login_stays_hidden(name, |fx| {
-            format!(
-                "[projects.\"~/Projects/foo\"]\n\
-                 large_files = {{ tool = \"{name}\", storage = \"nextcloud\" }}\n{}{}",
-                Storage::new(fx, "nextcloud").table,
-                // Only the file of DVC closes its folder below this one.
-                if name == "dvc" {
-                    "[jail]\nshow = [\"~/shown/\"]\n"
-                } else {
-                    ""
-                }
-            )
-        });
-    }
+    later_login_stays_hidden("rclone", |fx| {
+        format!(
+            "[projects.\"~/Projects/foo\"]\n\
+             large_files = {{ tool = \"rclone\", storage = \"nextcloud\" }}\n{}",
+            Storage::new(fx, "nextcloud").table
+        )
+    });
 }
 
 /// Requires that a session of the tool finds no login that the host creates later.
 #[track_caller]
 fn later_login_stays_hidden(name: &str, config: impl Fn(&Fixture) -> String) {
-    // The logins of uv, cargo, and rclone, the tokens that the user keeps in a file
-    // beside the settings of Nix, and those of DVC: the passwords of its remotes in
-    // both folders of its settings, and the login of a remote on Google Drive.
+    // The logins of uv, cargo, and rclone, and the tokens that the user keeps in a
+    // file beside the settings of Nix.
     let logins = [
         "~/.local/share/uv/credentials/credentials.toml",
         "~/.cargo/credentials.toml",
         RCLONE,
         "~/.config/nix/tokens.conf",
-        "~/.config/dvc/config",
-        "~/shown/dvc/config",
         UV_SETTINGS,
-        "~/.cache/pydrive2fs/made-up-client/default.json",
     ];
     // The logins can exist before the session.
     for exists in [true, false] {
@@ -1350,7 +1337,6 @@ fn later_login_stays_hidden(name: &str, config: impl Fn(&Fixture) -> String) {
                 fx.write(login, &format!("{}\n", fx.secret("login")));
             }
         }
-        fx.set_env("DVC_GLOBAL_CONFIG_DIR", fx.mkdir("~/shown/dvc"));
         fx.config(&config(&fx));
         let mut session = fx.session(&project);
         assert!(session.can("true"), "{name}");

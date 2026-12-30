@@ -146,24 +146,24 @@ fn tool_file_activates_nothing() {
     assert!(!fx.exists(project.join("ran")));
 }
 
-/// The files of a project that can hold a remote, each with its text.
-fn remotes(fx: &Fixture, project: &std::path::Path) -> Vec<(&'static str, Option<String>)> {
-    [".git/config", ".dvc/config", ".dvc/config.local"]
-        .into_iter()
-        .map(|file| {
-            let path = project.join(file);
-            (file, fx.exists(&path).then(|| fx.read(&path)))
-        })
-        .collect()
-}
-
 /// Runs a session with no command of the user about a remote, which changes none.
 #[track_caller]
 fn session_keeps_remotes(fx: &Fixture, project: &std::path::Path) {
-    let before = remotes(fx, project);
+    let before = fx.read(project.join(".git/config"));
     fx.jail(project, "echo ran").go().exits(0).says(&["ran\n"]);
-    assert_eq!(remotes(fx, project), before, "{}", project.display());
+    let after = fx.read(project.join(".git/config"));
+    assert_eq!(after, before, "{}", project.display());
 }
+
+/// A large file tool of the user. It copies a file to the address in its variable,
+/// with the login there.
+const FOO: &str = r#"#!/bin/sh
+set -e
+set -- "$1" $FOO
+export RCLONE_WEBDAV_URL="$2" RCLONE_WEBDAV_USER="$3"
+export RCLONE_WEBDAV_PASS="$(rclone obscure "$4")"
+exec rclone copyto "$1" ":webdav:$1"
+"#;
 
 /// VERIFIES tools:large-files-tool-is-per-project
 #[test]
@@ -173,11 +173,18 @@ fn large_files_tool_is_per_project() {
         fx.repository("~/Projects/photos"),
         fx.repository("~/Projects/model"),
     );
+    fx.script("bin/foo", FOO);
+    fx.catalog(
+        "tools/foo",
+        "description = \"A tool\"\nkind = \"large-files\"\nshow = [\"{bin}/foo\"]\n\
+         env = { FOO = \"{storage_url} {storage_user} {storage_password}\" }\n\
+         session_files = [{ path = \"~/.foo\", content = \"{storage_url} {storage_user} {storage_password}\\n\" }]\n",
+    );
     let storage = Storage::new(&fx, "nextcloud");
     let configure = |more: &str| {
         fx.config(&format!(
         "[projects.\"~/Projects/photos\"]\nlarge_files = {{ tool = \"git-annex\", storage = \"nextcloud\" }}\n\
-         [projects.\"~/Projects/model\"]\nlarge_files = {{ tool = \"dvc\", storage = \"nextcloud\" }}\n{}{more}",
+         [projects.\"~/Projects/model\"]\nlarge_files = {{ tool = \"foo\", storage = \"nextcloud\" }}\n{}{more}",
         storage.table
     ))
     };
@@ -193,7 +200,6 @@ fn large_files_tool_is_per_project() {
     }
     configure("");
     let _gateway = fx.gateway(&[storage.port]);
-    let url = format!("127.0.0.1:{}", storage.port);
 
     session_keeps_remotes(&fx, &photos);
     let remote_names = || fx.git(&photos, &["remote", "-v"]);
@@ -210,73 +216,34 @@ fn large_files_tool_is_per_project() {
     assert_eq!(remote_names(), before);
     session_keeps_remotes(&fx, &photos);
 
-    fx.jail(&model, "dvc init --quiet").go().exits(0);
-    assert!(fx.exists(model.join(".dvc/config")));
-    session_keeps_remotes(&fx, &model);
-    let remotes_before = fx.git(&model, &["remote", "-v"]);
-    fx.jail(
-        &model,
-        &format!(
-            "set -e; head -c 50000 /dev/urandom > big; dvc add --quiet big
-             dvc remote add --quiet --default st webdav://{url}/
-             dvc remote modify --quiet st user agents-bunker
-             dvc remote modify --quiet st password agents-bunker
-             dvc push --quiet; rm -rf big .dvc/cache; dvc pull --quiet; test -s big"
-        ),
-    )
-    .go()
-    .exits(0);
-    assert!(storage.files() > of_photos, "DVC stored nothing");
-    // The remote is the one of the user, with nothing of the program.
-    let config = fx.read(model.join(".dvc/config"));
-    let added: Vec<&str> = config.lines().map(str::trim).collect();
-    let url_line = format!("url = webdav://{url}/");
-    assert_eq!(
-        added,
-        [
-            "[core]",
-            "remote = st",
-            "['remote \"st\"']",
-            &url_line,
-            "user = agents-bunker",
-            "password = agents-bunker",
-        ]
-    );
-    assert_eq!(fx.git(&model, &["remote", "-v"]), remotes_before);
+    let copy = "head -c 50000 /dev/urandom > big && foo big";
+    fx.jail(&model, copy).go().exits(0);
+    assert!(storage.files() > of_photos, "foo stored nothing");
     session_keeps_remotes(&fx, &model);
 
-    let (annex, dvc) = (variables(&fx, "git-annex"), variables(&fx, "dvc"));
+    let (annex, foo) = (variables(&fx, "git-annex"), vec!["FOO".to_owned()]);
     let own = |own: &[String], other: &[String], folder: &std::path::Path| {
         let session = session_variables(&fx, folder);
         assert!(own.iter().all(|name| session.contains(name)), "{session:?}");
         let mut other = other.iter().filter(|name| !own.contains(name));
         assert!(other.all(|name| !session.contains(name)), "{session:?}");
     };
-    own(&annex, &dvc, &photos);
-    own(&dvc, &annex, &model);
+    own(&annex, &foo, &photos);
+    own(&foo, &annex, &model);
     let none = fx.repository("~/Projects/none");
-    own(&[], &[annex, dvc].concat(), &none);
+    own(&[], &[annex, foo].concat(), &none);
 
     // The address and the login also stand in a client file, and only in the
     // project of the tool.
-    let own = fx.repository("~/Projects/own");
-    fx.catalog(
-        "tools/crate",
-        "description = \"A tool\"\nkind = \"large-files\"\n\
-         env = { CRATE = \"{storage_url} {storage_user} {storage_password}\" }\n\
-         session_files = [{ path = \"~/.crate\", content = \"{storage_url} {storage_user} {storage_password}\\n\" }]\n",
-    );
-    configure(
-        "[projects.\"~/Projects/own\"]\nlarge_files = { tool = \"crate\", storage = \"nextcloud\" }\n",
-    );
-    let show = "echo \"$CRATE\"; cat ~/.crate 2>/dev/null || echo none";
-    let session = fx.jail(&own, show).go().exits(0).stdout;
+    let show = "echo \"$FOO\"; cat ~/.foo 2>/dev/null || echo none";
+    let session = fx.jail(&model, show).go().exits(0).stdout;
     let lines: Vec<&str> = session.lines().collect();
     assert_eq!(lines.len(), 2, "{session}");
     assert_eq!(lines[0], lines[1]);
     let login = " agents-bunker agents-bunker";
     let address = lines[1].strip_suffix(login).expect("the fixed login");
-    assert_eq!(address.trim_end_matches('/'), format!("http://{url}"));
+    let url = format!("http://127.0.0.1:{}", storage.port);
+    assert_eq!(address.trim_end_matches('/'), url);
     assert_eq!(fx.jail(&none, show).go().exits(0).stdout, "\nnone\n");
 }
 
@@ -296,7 +263,7 @@ fn no_large_files_tool_by_default() {
         session.contains(&"AGENTS_BUNKER_JAIL".to_owned()),
         "{session:?}"
     );
-    for tool in ["git-annex", "dvc", "rclone"] {
+    for tool in ["git-annex", "rclone"] {
         for name in variables(&fx, tool) {
             assert!(!session.contains(&name), "{tool} set {name}");
         }

@@ -378,6 +378,13 @@ fn unknown_key_is_an_error() {
             "tools = [\"no-such-tool\"]\n".to_owned(),
         ),
         (
+            "large_files =",
+            "no-such-tool",
+            "[projects.\"~/Projects/foo\"]\nlarge_files = { tool = \"no-such-tool\", storage = \"cloud\" }\n\
+             [services.cloud]\ntemplate = \"storage\"\nremote = \"cloud:\"\n"
+                .to_owned(),
+        ),
+        (
             "processes =",
             "jail.processes",
             format!("[jail]\nprocesses = \"{planted}\"\n"),
