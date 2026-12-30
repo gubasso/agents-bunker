@@ -102,7 +102,7 @@ Where the folder of a secret file does not exist yet, inside a folder that the u
 
 Where the file, or the place behind its link, stands directly in a folder of the host that the session can write, or in a git repository that it can write, the start stops with exit code 78. A session in such a repository could otherwise record the absent file as deleted. The stop also holds when the file does not exist yet, except for a login file of git.
 
-The message names the file, and the folder or the repository, and says to move the file out of the repository where it stands in one, and out of the folder in each other case. For a login file that an agent file hides, where the path of none of its login files is in a folder of `session.folders`, it names one other way out, which is an agent file that shows the login with its reason. It does not advise to log in first. Where a line that opens paths names the file itself with no wildcard, the start stops with exit code 78 too, and the message says to take that line out of its list. A line with a wildcard that matches the file does not by itself stop the start, and the file stays hidden.
+The message names the file, and the folder or the repository, and says to move the file out of the repository where it stands in one, and out of the folder in each other case. For a login file that an agent file hides, where the path of none of its login files is in a folder of `session.folders`, it names one other way out, which is an agent file that shows the login with its reason. It does not advise to log in first. Where a line that opens paths names, with no wildcard, the file itself or a path that leads to the same place, the start stops with exit code 78 too. The message names the file and the path as the line gives it, and says to take that line out of its list. A line with a wildcard that matches one of them does not by itself stop the start, and the file stays hidden. Where another stop of this rule applies too, either message is right, but for a login file of git, the text on git below holds.
 
 In a read-only folder, an entry that the host adds or replaces during the session does not have to appear in its new state.
 
@@ -160,9 +160,9 @@ git creates only `~/.git-credentials` itself. The other file comes when the user
 
 #### Scenario: A list that names a secret
 
-- GIVEN `jail.show` holds `~/secrets/jira`, and a service names this file as its secret
-- WHEN the user runs `agents-bunker run -- true`
-- THEN the exit code is 78, and stderr names the file and says to take it out of `jail.show`
+- GIVEN `jail.show` holds `~/secrets/jira`, and a service names this file as its secret. In a second configuration, the service names `~/jira`, a link to `~/link`, which is a link to `~/secrets/jira`. The third one is like the second one, but only `jail.write` holds a line, `~/link`
+- WHEN the user runs `agents-bunker run -- true` with each configuration
+- THEN each exit code is 78, and stderr says to take the line out of its list. It names the secret file as the service gives it, and the path of the line, which is `~/link` the third time and `~/secrets/jira` before
 
 #### Scenario: A secret in a writable folder
 
