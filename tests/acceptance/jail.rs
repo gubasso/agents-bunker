@@ -10,7 +10,9 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Instant;
 
-use crate::support::fixture::{Outcome, RAN, RUNS, Start, host_with_other_etc, kill, test_tool};
+use crate::support::fixture::{
+    Outcome, RAN, RUNS, Start, host_tool, host_with_other_etc, kill, test_tool,
+};
 use crate::support::http::{Answer, Server};
 use crate::support::process::{LIMIT, Running, Session, descendants, process_file, signal};
 use crate::support::terminal::Terminal;
@@ -657,8 +659,7 @@ fn hidden_file_is_an_empty_file_of_the_program() {
     }
 
     // The file that the session sees is one of the state folder on the host.
-    let state = fx.path("~/.local/state/agents-bunker");
-    let mut open = vec![state.clone()];
+    let mut open = vec![fx.path("~/.local/state/agents-bunker")];
     let mut found = Vec::new();
     while let Some(folder) = open.pop() {
         for entry in fs::read_dir(folder).expect("the folder is readable") {
@@ -672,7 +673,6 @@ fn hidden_file_is_an_empty_file_of_the_program() {
         }
     }
     assert_eq!(found.len(), 1, "{seen}: {found:?}");
-    assert!(!found[0].starts_with(state.join("saves")), "{found:?}");
     assert_eq!(fx.read(&found[0]), "");
     assert_eq!(fx.read(key), "content\n");
 }
@@ -3096,6 +3096,21 @@ fn configuration_sets_variables() {
         assert_eq!(values(folder), "http://127.0.0.1:9000 first yes\n");
     }
     assert_eq!(values(&bar), "unset first yes\n");
+
+    // A session can write the folder of the caller, so git runs in `/`.
+    let folders = fx.path("folders");
+    let git = format!(
+        "#!/bin/sh\npwd -P >> '{}'\nexec '{}' \"$@\"\n",
+        folders.display(),
+        host_tool("git").display()
+    );
+    let git = fx.script("bin/git", &git);
+    let below = fx.mkdir(foo.join("below"));
+    assert_eq!(values(&below), "http://127.0.0.1:9000 first yes\n");
+    let folders = fs::read_to_string(folders).unwrap_or_default();
+    let other = folders.lines().find(|&folder| folder != "/");
+    assert_eq!(other, None, "git ran in this folder");
+    fs::remove_file(git).expect("the real git again");
 
     fx.config("tools = [\"one\"]\n[jail.env]\nTOOL_MODE = \"mine\"\n");
     assert_eq!(values(&bar), "unset mine unset\n");

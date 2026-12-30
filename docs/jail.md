@@ -216,7 +216,7 @@ Where the folder of the file does not exist at the start, a command can read the
 
 Name the real place of a secret. Open no folder that holds one. This holds for each secret file that the configuration names and for each login file that an agent file hides.
 
-If a link on the way to the file stands in a place that a session can write, each start stops with exit code 78, wherever it starts. First make sure that the link leads to the right place. Then write the real place, or move the link to a place that does not count for this stop. Such a place is outside each project, each folder that a line of `write` opens or counts for, `saves/`, and each folder of the sessions. The message names the link and the place to which it leads.
+If a link on the way to the file stands in a place that a session can write, each start stops with exit code 78, wherever it starts. First make sure that the link leads to the right place. Then write the real place, or move the link to a place that does not count for this stop. Such a place is outside each project, each folder that a line of `write` opens or counts for, and each folder of the sessions. The message names the link and the place to which it leads.
 
 The cases below are rare.
 

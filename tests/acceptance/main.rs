@@ -22,8 +22,6 @@ mod doctor;
 mod gateway;
 mod jail;
 mod program;
-mod safeguard;
-mod saves;
 mod services;
 mod setup;
 mod shipped_files;

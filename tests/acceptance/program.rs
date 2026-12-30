@@ -5,12 +5,16 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 use serde_json::{Value, json};
 
+use crate::support::agent::{Agent, BIN};
 use crate::support::fixture::{Outcome, RAN, RUNS, names_the_start};
 use crate::support::forge::Forge;
 use crate::support::process::{LIMIT, own_processes};
 use crate::support::service::{demo, demo_server, token_file};
 use crate::support::terminal::Terminal;
 use crate::support::{Fixture, until};
+
+/// The folder that holds the stored tokens.
+const STATE: &str = "~/.local/state/agents-bunker";
 
 /// Each command of the program.
 const COMMANDS: [&str; 24] = [
@@ -88,6 +92,83 @@ fn agent_holds_no_credential() {
         rest,
         format!("{}\n== login\nada\n", project.join("known").display())
     );
+}
+
+/// VERIFIES program:state-folder-is-closed
+#[test]
+fn state_folder_is_closed() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    assert!(!fx.exists(STATE));
+    let look = format!("find {STATE} -mindepth 1 -print -exec cat {{}} \\; 2>/dev/null || true");
+    let mut first = fx.session(&project);
+    let state = fs::metadata(fx.path(STATE)).expect("the state folder");
+    assert_eq!(state.permissions().mode() & 0o777, 0o700);
+
+    fx.write(format!("{STATE}/tokens/demo"), &fx.secret("stored"));
+    fx.follow(&project, &mut first);
+    assert_eq!(first.run(&look), (0, String::new()), "the first session");
+    let mut second = fx.session(&project);
+    assert_eq!(second.run(&look), (0, String::new()), "the second session");
+}
+
+/// VERIFIES program:state-folder-is-closed
+#[test]
+fn state_folder_stays_closed_below_a_protected_folder() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let codex = Agent::install(&fx, "codex");
+    fx.write(format!("{STATE}/tokens/demo"), &fx.secret("stored"));
+    fx.config(&format!(
+        "{BIN}write = [\"~/.local/\"]\nprotected = [\"~/.local/state/\", \"~/.local/share/\"]\n"
+    ));
+    assert!(!fx.exists(&codex.state));
+
+    let script = format!(
+        "!echo a > \"$CODEX_HOME/new\"; (echo a > ~/.local/share/new) 2>/dev/null || echo closed; \
+         grep -rls 'plante[d]-' {STATE}"
+    );
+    let start = fx.ab(&["run", "--", &codex.command, &script]);
+    let outcome = start.dir(&project).go();
+    assert_eq!(outcome.stdout, "answer 1\nclosed\n", "{outcome:#?}");
+    assert_eq!(fx.read(format!("{}/new", codex.state)), "a\n");
+    assert!(!fx.exists("~/.local/share/new"));
+}
+
+/// VERIFIES program:state-folder-is-closed
+#[test]
+fn state_folder_stays_closed_in_a_writable_home() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    assert!(fx.exists("~/.gitconfig") && fx.exists("~/.config/git"));
+    // With an opened home folder, this login of git stops the start.
+    fs::remove_file(fx.path("~/.config/git/credentials")).expect("no login of git");
+    fx.config("[jail]\nwrite = [\"~/\"]\n");
+    assert!(!fx.exists("~/.local/state"));
+    let mut session = fx.session(&project);
+
+    assert!(session.can("echo a > ~/new"));
+    assert!(!session.can("mv ~/.local ~/moved"));
+    fx.write(format!("{STATE}/tokens/demo"), &fx.secret("stored"));
+    fx.follow(&project, &mut session);
+    let search = "grep -rls 'plante[d]-' ~/.local ~/moved || true";
+    assert_eq!(session.run(search), (0, String::new()));
+}
+
+/// VERIFIES program:state-folder-is-closed
+/// VERIFIES jail:failed-start-runs-nothing
+#[test]
+fn state_folder_behind_a_link_to_nothing_stops_the_start() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.mkdir("~/.local");
+    let gone = fx.path("disk/gone");
+    fx.link(&gone, "~/.local/state");
+    let outcome = fx.jail(&project, "echo mark-$((6 * 7))").go().exits(70);
+    outcome
+        .never_says(&["mark-42"])
+        .stderr_says(&["/.local/state"]);
+    assert!(!gone.exists(), "the target of the link");
 }
 
 /// The kernel setting that lets a command type into its terminal.

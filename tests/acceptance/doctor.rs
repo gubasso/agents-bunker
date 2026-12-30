@@ -16,7 +16,7 @@ use crate::support::storage::Storage;
 use crate::support::x_server::beside_x_server;
 
 /// Each check with its category and its kind.
-const CHECKS: [(&str, &str, &str); 35] = [
+const CHECKS: [(&str, &str, &str); 34] = [
     ("system-supported", "host", "hard"),
     ("setup-complete", "host", "hard"),
     ("protocols-file", "host", "soft"),
@@ -51,7 +51,6 @@ const CHECKS: [(&str, &str, &str); 35] = [
     ("secret-names", "secrets", "soft"),
     ("login-visible", "agents", "note"),
     ("skills-current", "agents", "soft"),
-    ("safeguard-entry", "agents", "note"),
 ];
 
 /// The checks that run while the configuration holds an error.

@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustix::process::{Pid, Signal, kill_process_group};
 use serde_json::Value;
 
 use crate::support::Fixture;
@@ -599,9 +601,10 @@ fn limit_of_a_command_holds_after_the_end_of_the_start() {
         let mut texts = processes.iter().map(|&id| process_file(id, "cmdline"));
         texts.any(|text| !text.is_empty())
     };
-    let rows = ["TERM", "KILL"].map(|name| {
+    let rows = ["TERM", "KILL", "HUP"].map(|name| {
         let mut start = user.start("foo").env("NAME", name).command();
         start
+            .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -617,7 +620,13 @@ fn limit_of_a_command_holds_after_the_end_of_the_start() {
             .map(|id| id.parse().expect("a number"));
         let processes: Vec<u32> = processes.collect();
         assert!(runs(&processes), "no command runs");
-        signal(name, start.0.id());
+        if name == "HUP" {
+            // A closed terminal sends it to the whole group.
+            let group = Pid::from_child(&start.0);
+            kill_process_group(group, Signal::HUP).expect("the group gets the signal");
+        } else {
+            signal(name, start.0.id());
+        }
         start.wait(LIMIT);
         (name, begin, processes)
     });
@@ -1404,9 +1413,9 @@ fn secret_behind_a_link_that_a_session_can_change_stops_the_start() {
     fx.repository("~/Projects/shut");
     let target = fx.mkdir("~/secrets");
     fx.write(target.join("one"), &format!("{}\n", fx.secret("one")));
-    // A session can write the first four places by a list. The next three are below
+    // A session can write the first four places by a list. The last three are below
     // the folder of the projects, where another session can write, and a `!` line
-    // changes nothing there. The program opens the last one for its sessions.
+    // changes nothing there.
     let places = [
         "~/work",
         "~/tool",
@@ -1415,7 +1424,6 @@ fn secret_behind_a_link_that_a_session_can_change_stops_the_start() {
         "~/Projects/foo",
         "~/Projects/plain",
         "~/Projects/shut",
-        "~/.local/state/agents-bunker/saves",
     ];
     for (number, place) in places.iter().enumerate() {
         let folder = format!("{place}/deep");

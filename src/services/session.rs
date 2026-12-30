@@ -528,7 +528,7 @@ pub fn end_of(context: &Context<'_>, path: &Path) -> PathBuf {
 
 /// Judges the links on the way to the state folder and the data folder of the program,
 /// before anything creates one. Returns the real place of each.
-/// SATISFIES saves:saves-are-open-and-tokens-are-closed
+/// SATISFIES program:state-folder-is-closed
 /// SATISFIES jail:failed-start-runs-nothing
 fn own_folders(context: &Context<'_>, loaded: &Loaded) -> Result<[PathBuf; 2], AppError> {
     let open = open_places(context, loaded)?;
@@ -631,14 +631,13 @@ fn add_git_settings(loaded: &Loaded, variables: &mut Variables) {
     }
 }
 
-/// The places in which some session can write: the projects, the saves, each path that
-/// a line opens for writing, and each folder of the sessions, also of a catalog file
-/// that is not in use.
+/// The places in which some session can write: the projects, each path that a line opens
+/// for writing, and each folder of the sessions, also of a catalog file that is not in
+/// use.
 pub fn open_places(context: &Context<'_>, loaded: &Loaded) -> Result<Open, AppError> {
     let projects = loaded.config.jail.projects.iter();
     let projects = projects.map(|text| text.as_str().to_owned());
     let mut places = Vec::new();
-    let projects = projects.chain([format!("{STATE}/saves")]);
     let written = loaded.written().filter(|line| !line.fixed.is_empty());
     for text in projects.chain(written.map(|line| line.fixed)) {
         places.extend(place(context, &text)?);
@@ -2866,7 +2865,7 @@ mod tests {
         }
     }
 
-    /// VERIFIES saves:saves-are-open-and-tokens-are-closed
+    /// VERIFIES program:state-folder-is-closed
     #[test]
     fn a_missing_folder_of_the_program_is_closed_in_a_writable_one() {
         let home = Home::new("[jail]\nwrite = [\"~/w/\"]\n", &[]);
