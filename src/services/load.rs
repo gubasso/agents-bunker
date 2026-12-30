@@ -12,9 +12,15 @@ use crate::context::Context;
 use crate::domain::document::Document;
 use crate::domain::lines::Line;
 use crate::domain::problem::{Fault, Mistakes, Problem, Quoted};
+use crate::domain::text::ListLine;
 
 /// The text of a configuration that sets nothing.
 const EMPTY: &str = "version = 1\n";
+
+fn opened<'a>(lines: impl Iterator<Item = &'a ListLine>) -> impl Iterator<Item = Line> {
+    let lines = lines.filter_map(|line| Line::read(line.as_str()).ok());
+    lines.filter(|line| line.opens)
+}
 
 /// A configuration with no mistake.
 #[derive(Debug)]
@@ -40,9 +46,14 @@ impl Loaded {
     pub fn written(&self) -> impl Iterator<Item = Line> {
         let tools = self.used.tools.values().flat_map(|file| &file.write);
         let agents = self.used.agents.values().flat_map(|file| &file.write);
-        let lines = self.config.jail.write.iter().chain(tools).chain(agents);
-        let lines = lines.filter_map(|line| Line::read(line.as_str()).ok());
-        lines.filter(|line| line.opens && !line.fixed.is_empty())
+        opened(self.config.jail.write.iter().chain(tools).chain(agents))
+    }
+
+    /// The same lines of each agent file and tool file, in use or not.
+    pub fn written_by_any(&self) -> impl Iterator<Item = Line> {
+        let tools = self.used.every_tool.values().flat_map(|file| &file.write);
+        let agents = self.used.every_agent.values().flat_map(|file| &file.write);
+        opened(tools.chain(agents))
     }
 
     /// The file of each tool under `tools`.
@@ -664,7 +675,7 @@ mod tests {
         let files = user(
             "agents = [\"claude\", \"codex\", \"pi\", \"opencode\"]\ntools = [\"cargo\", \"direnv\", \"just\", \"nix\", \"prek\", \"uv\"]\n\
              projects.\"~/a\".large_files.tool = \"dvc\"\nprojects.\"~/b\".large_files.tool = \"git-annex\"\nprojects.\"~/c\".large_files.tool = \"rclone\"\n[services.github]\n[services.web]\ntemplate = \"firecrawl\"\n\
-             [services.box]\ntemplate = \"storage\"\nremote = \"cloud:\"\n[services.jira]\nurl = \"https://jira.example\"",
+             [services.box]\ntemplate = \"storage\"\nremote = \"cloud:\"\n[services.jira]\nurl = \"https://jira.example\"\n[services.git]\nurl = \"https://git.example\"",
         );
         let loaded = load_files(&files, false).expect("a valid configuration");
         // Each shipped file is in use, so each one is valid.
@@ -681,7 +692,7 @@ mod tests {
     fn a_copy_of_each_shipped_file_is_a_valid_file_of_the_user() {
         let mut files = user(
             "agents = [\"claude\"]\ntools = [\"uv\"]\n[services.github]\n[services.firecrawl]\n\
-             [services.storage]\nremote = \"cloud:\"\n[services.jira]\nurl = \"https://jira.example\"",
+             [services.storage]\nremote = \"cloud:\"\n[services.jira]\nurl = \"https://jira.example\"\n[services.git]\nurl = \"https://git.example\"",
         );
         let shipped = load_files(&files, false).expect("a valid configuration");
         for (kind, name, _) in shipped.catalog.iter() {

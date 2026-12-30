@@ -126,6 +126,9 @@ impl Default for Jail {
     }
 }
 
+/// The configuration file of rclone for a service that names no other one.
+const RCLONE: &str = "$XDG_CONFIG_HOME/rclone/rclone.conf";
+
 /// The table `services.<name>`.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
@@ -201,6 +204,22 @@ impl Service {
     /// The name of the service file of the service `name`.
     pub fn template<'a>(&'a self, name: &'a str) -> &'a str {
         self.template.as_deref().unwrap_or(name)
+    }
+
+    /// The path of each file that holds a secret of this service.
+    /// SATISFIES tokens:secret-file-is-hidden-in-the-jail
+    /// SATISFIES storage:storage-secrets-stay-on-the-host
+    pub fn secret_files(&self) -> impl Iterator<Item = &str> {
+        let sources = [&self.token, &self.signing_key].into_iter().flatten();
+        let files = sources.filter_map(|source| match source {
+            SecretSource::File(path) => Some(path.as_str()),
+            SecretSource::Command(_) => None,
+        });
+        let of_rclone = self.rclone_config.as_ref().map(Text::as_str);
+        let of_rclone = of_rclone.or_else(|| self.remote.as_ref().map(|_| RCLONE));
+        files
+            .chain(self.key.as_ref().map(Text::as_str))
+            .chain(of_rclone)
     }
 }
 

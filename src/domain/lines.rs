@@ -91,6 +91,12 @@ impl Line {
             rest: (!rest.is_empty()).then_some((rest, matcher)),
         })
     }
+
+    /// Tells whether the parts with a wildcard match a folder.
+    pub fn names(&self, folder: &Path) -> bool {
+        let rest = self.rest.as_ref();
+        rest.is_some_and(|(_, matcher)| matcher.matched(folder, true).is_ignore())
+    }
 }
 
 /// Tells whether a text ends in a `\` that has no character to escape.

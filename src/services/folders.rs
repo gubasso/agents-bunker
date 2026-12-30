@@ -17,7 +17,7 @@ use crate::error::AppError;
 pub const DATA: &str = "$XDG_DATA_HOME/agents-bunker";
 
 /// The folder of the host with this name for the sessions of an agent file.
-fn own(context: &Context<'_>, file: &str, name: &InnerPath) -> Result<PathBuf, AppError> {
+pub fn own(context: &Context<'_>, file: &str, name: &InnerPath) -> Result<PathBuf, AppError> {
     let data = place(context, DATA)?.unwrap_or_default();
     Ok(data.join("clients").join(file).join(name.as_str()))
 }

@@ -39,12 +39,13 @@ impl Kind {
 }
 
 /// Each shipped file, with its text.
-const SHIPPED: [(Kind, &str, &str); 18] = [
+const SHIPPED: [(Kind, &str, &str); 19] = [
     (
         Kind::Services,
         "firecrawl",
         include_str!("services/firecrawl.toml"),
     ),
+    (Kind::Services, "git", include_str!("services/git.toml")),
     (
         Kind::Services,
         "github",

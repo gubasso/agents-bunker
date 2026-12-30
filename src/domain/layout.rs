@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 
+use super::lines::Line;
+
 /// What stands at a path of the host, with no link followed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Node {
@@ -165,8 +167,9 @@ pub enum Refusal {
         place: PathBuf,
     },
     /// This number of closed files and folders and this number of variables are
-    /// together more than `bwrap` can take.
-    TooMany(usize, usize),
+    /// together more than `bwrap` can take. The folder directly holds the most of the
+    /// closed ones, which are this many.
+    TooMany(usize, usize, Option<(PathBuf, usize)>),
     /// The next session trusts a path where nothing stands, and a command can
     /// create it.
     Creatable(&'static str, PathBuf),
@@ -195,8 +198,9 @@ pub struct Layout {
     pub git: Vec<(PathBuf, Option<&'static str>)>,
     /// The arguments of `bwrap`, up to the command.
     pub arguments: Vec<Argument>,
-    /// How many files and folders the session hides or protects.
-    closed: usize,
+    /// How many files and folders the session hides or protects, by the folder that
+    /// directly holds them. Those that the program protects by itself have no folder.
+    closed: BTreeMap<Option<PathBuf>, usize>,
 }
 
 /// The folder that proves the jail, beside its variable.
@@ -227,7 +231,11 @@ pub fn layout(
     layout.add([start, Path::new("--")]);
     // Each variable takes three: `--setenv`, its name, and its value.
     if layout.arguments.len() + 3 * variables > MOST_ARGUMENTS {
-        return Err(Refusal::TooMany(layout.closed, variables));
+        let closed = layout.closed.values().sum();
+        let folders = layout.closed.into_iter();
+        let folders = folders.filter_map(|(folder, count)| Some((folder?, count)));
+        let most = folders.max_by_key(|(_, count)| *count);
+        return Err(Refusal::TooMany(closed, variables, most));
     }
     Ok(layout)
 }
@@ -331,15 +339,15 @@ fn judge(ways: &[Way], views: &mut Views, host: &Host<'_>) -> Result<(), Refusal
 }
 
 /// The places in which some session can write.
-pub struct Open(Views);
+pub struct Open(Views, Vec<Line>);
 
 impl Open {
-    pub fn new(places: &[PathBuf], host: &Host<'_>) -> Self {
+    pub fn new(places: &[PathBuf], names: Vec<Line>, host: &Host<'_>) -> Self {
         let mut views = Views::default();
         for place in places {
             views.set(&follow(place, Role::Writable, host).end, View::Writable);
         }
-        Self(views)
+        Self(views, names)
     }
 
     /// The real place of a path, what stands there, and the link on its way that a
@@ -347,7 +355,14 @@ impl Open {
     /// SATISFIES jail:links-stay-links
     pub fn real(&self, path: &Path, host: &Host<'_>) -> (PathBuf, Node, Option<PathBuf>) {
         let way = follow(path, Role::Writable, host);
-        let link = self.0.changeable_link(&way).map(Path::to_owned);
+        // The folder of the link, or one above it, can have a name that a line opens.
+        let is_named = |link: &&Path| {
+            let mut above = link.ancestors().skip(1);
+            above.any(|folder| self.1.iter().any(|line| line.names(folder)))
+        };
+        let mut links = way.links.iter().map(|(link, _)| link.as_path());
+        let link = self.0.changeable_link(&way);
+        let link = link.or_else(|| links.find(is_named)).map(Path::to_owned);
         (way.end, way.node, link)
     }
 }
@@ -491,6 +506,8 @@ struct Views {
     /// The folders in which a [`Role::Masked`], a [`Role::Guarded`], or a
     /// [`Role::GitFolder`] can move.
     free: BTreeMap<PathBuf, Vec<PathBuf>>,
+    /// Each place that the program protects by itself.
+    own: BTreeSet<PathBuf>,
 }
 
 impl Views {
@@ -570,10 +587,15 @@ impl Views {
             Role::Guarded(text) => {
                 self.free.insert(way.end.clone(), vec!["/".into()]);
                 self.texts.insert(way.end.clone(), *text);
+                self.own.insert(way.end.clone());
             }
             Role::GitFolder => {
                 self.free.insert(way.end.clone(), vec!["/".into()]);
                 self.marked.insert(way.end.clone());
+                self.own.insert(way.end.clone());
+            }
+            Role::Protected | Role::Configuration | Role::ConfigurationFolder | Role::Git => {
+                self.own.insert(way.end.clone());
             }
             Role::State(Node::File) => {
                 self.files.insert(way.end.clone());
@@ -643,9 +665,6 @@ impl Views {
         if way.role != Role::Secret {
             return Ok(());
         }
-        if let Some(View::ReadOnly | View::Writable) = self.at.get(&way.end) {
-            return Err(Refusal::ListedSecret(path));
-        }
         let mut above = folder.ancestors();
         let repository = above.find(|folder| host(&folder.join(".git")) != Node::Missing);
         let is_open = |folder: &Path| self.is_writable(folder);
@@ -657,7 +676,10 @@ impl Views {
                 (top, "repository")
             }
             None if is_open(folder) => (folder, "folder"),
-            _ => return Ok(()),
+            _ => match self.at.get(&way.end) {
+                Some(View::ReadOnly | View::Writable) => return Err(Refusal::ListedSecret(path)),
+                _ => return Ok(()),
+            },
         };
         Err(Refusal::Secret {
             path,
@@ -776,7 +798,11 @@ impl Layout {
             let free = views.free.get(&place).into_iter().flatten();
             let can_move = matches!(view, View::ReadOnly | View::Masked | View::Hidden)
                 || views.free.contains_key(&place);
-            self.closed += usize::from(can_move && shows_host);
+            if can_move && shows_host {
+                // SATISFIES jail:user-extends-the-layout
+                let folder = (!views.own.contains(&place)).then(|| folder_of(&place).to_owned());
+                *self.closed.entry(folder).or_default() += 1;
+            }
             let mut free = free.filter(|_| can_move);
             let top = place
                 .ancestors()
@@ -1252,8 +1278,25 @@ mod tests {
             let list: Vec<_> = std::iter::once(("/h", ReadOnly)).chain(hidden).collect();
             let result = FakeHost::new(&names).layout_with(&entries(&list), "/", variables);
             assert_eq!(result.is_ok(), starts, "{count} {variables}");
-            assert!(starts || result == Err(Refusal::TooMany(count, variables)));
+            let most = Some(("/h".into(), count));
+            assert!(starts || result == Err(Refusal::TooMany(count, variables, most)));
         }
+
+        // What the program protects by itself counts in no folder.
+        let host = FakeHost::new(&["/h/r/.git/config", "/h/closed/", "/h/c/file", "/h/c/one"]);
+        let own = [
+            ("/h", Writable),
+            ("/h/r/.git", Role::GitFolder),
+            ("/h/r/.git/config", Role::Guarded(None)),
+            ("/h/closed", Protected),
+            ("/h/c/file", Role::Configuration),
+        ];
+        let result = host.layout_with(&entries(&own), "/", 3000);
+        assert_eq!(result, Err(Refusal::TooMany(4, 3000, None)));
+        let list = [&own[..], &[("/h/c/one", MASKED)]].concat();
+        let result = host.layout_with(&entries(&list), "/", 3000);
+        let most = Some(("/h/c".into(), 1));
+        assert_eq!(result, Err(Refusal::TooMany(5, 3000, most)));
     }
 
     /// VERIFIES jail:read-only-inside-writable
@@ -1450,6 +1493,16 @@ mod tests {
                 &[("/h/r/closed/key", ReadOnly)],
                 "/h/r/closed/key",
                 Some(Refusal::ListedSecret("/h/r/closed/key".into())),
+            ),
+            // The file is an entry beside a main checkout.
+            (
+                &[("/h/w", Writable), ("/h/w/key", ReadOnly)],
+                "/h/w/key",
+                Some(Refusal::Secret {
+                    path: "/h/w/key".into(),
+                    place: "/h/w".into(),
+                    what: "folder",
+                }),
             ),
         ] {
             let mut list = entries(lists);

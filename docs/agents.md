@@ -124,9 +124,11 @@ If a link that a session can change leads to such a folder, the start stops with
 The jail hides each file of `login.files`. If a session reads the folder of a login file, the jail shows a private folder with the other entries. If a session can write in that folder, the start stops with exit code 78. Use one of these ways out:
 
 - Move the login file out of the folder.
-- State a reason in `login.visible_reason`. The login is then visible.
+- State a reason in `login.visible_reason`. The login is then visible. The message does not name this way where a login file of the agent is in a folder of `session.folders`.
 
-Only an agent file in use hides its login file, except in a folder under `hidden_folders`. If you open a folder above another login file, each session sees that login.
+If a link leads to the login file, [the cases of a link to a secret](./jail.md#a-link-to-a-secret) hold. The real place then belongs in an own agent file.
+
+Only an agent file in use hides its login file, except in a folder under `hidden_folders`. If you open a folder above another login file, each session sees that login. The same holds where `~/.claude` leads into a folder of `jail.projects`, because each session reads the projects by default. Keep `~/.claude` out of the projects, or use [a login token](#a-token-from-your-shell) and delete the login file.
 
 ### A token from your shell
 

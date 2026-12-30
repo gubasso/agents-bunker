@@ -597,6 +597,57 @@ fn output_holds_no_secret() {
     );
 }
 
+/// VERIFIES program:no-name-controls-the-terminal
+#[test]
+fn no_name_controls_the_terminal() {
+    // ESC, DEL, U+009B, and a line feed.
+    const NAME: &str = "wild\u{1b}[31m\u{7f}\u{9b}one\ntwo";
+    let fx = Fixture::new();
+    let folder = fx.mkdir(format!("~/{NAME}"));
+    let clean = |text: &str| {
+        let controls = text.contains(|sign: char| sign.is_control() && !"\n\t".contains(sign));
+        assert!(!controls && !text.contains("one\ntwo"), "{text:?}");
+    };
+    let start = |args: &[&str]| {
+        let outcome = fx.ab(args).dir(&folder).go();
+        clean(&outcome.stdout);
+        clean(&outcome.stderr);
+        outcome
+    };
+    start(&["run", "--", "true"])
+        .exits(70)
+        .stderr_says(&["/wild"]);
+    let list = start(&["config", "list", "--json"]).exits(0).json();
+    assert_eq!(list["context"]["project"].as_str(), folder.to_str());
+
+    // A value of the configuration, and a key that the program does not know.
+    let text = NAME.escape_default().to_string();
+    let text = text
+        .replace("\\u{1b}", "\\u001b")
+        .replace("\\u{7f}", "\\u007f");
+    let text = text.replace("\\u{9b}", "\\u009b");
+    fx.config(&format!("[jail]\nenv = {{ NOTE = \"{text}\" }}\n"));
+    start(&["config", "list"]).exits(0).says(&["wild"]);
+    let list = start(&["config", "list", "--json"]).exits(0).stdout;
+    let list: Value = serde_json::from_str(&list).expect("one object");
+    let values = list["settings"].as_array().expect("the settings");
+    let exact = |entry: &Value| entry["value"] == NAME || entry["value"]["NOTE"] == NAME;
+    assert!(values.iter().any(exact), "{list}");
+    fx.config(&format!("\"{text}\" = 1\n"));
+    start(&["doctor", "config"]).exits(78).says(&["wild"]);
+
+    // The visible form stays in the decoded message. An argument counts too.
+    for (args, code) in [
+        (["config", "list", "--json"], 78),
+        (["config", NAME, "--json"], 64),
+    ] {
+        let error = start(&args).exits(code).error();
+        let message = error["message"].as_str().expect("a text");
+        clean(message);
+        assert!(message.contains("wild"), "{message}");
+    }
+}
+
 /// VERIFIES program:linux-with-systemd-only
 #[test]
 fn linux_with_systemd_only() {

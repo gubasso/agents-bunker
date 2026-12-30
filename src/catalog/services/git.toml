@@ -1,0 +1,9 @@
+version = 1
+description = "A plain git server"
+port = 48105
+test = { method = "GET", path = "/{project}/info/refs?service=git-upload-pack", status = 200 }
+rules = []
+
+[actions]
+read = { default = true, listed_only = false, covers = "Each read, a clone, and a fetch" }
+push = { default = false, listed_only = true, covers = "Each way to write a commit or move a ref" }

@@ -20,19 +20,20 @@ use crate::adapters::files::HostFiles;
 use crate::adapters::git::HostGit;
 use crate::cli::{CatalogCommand, Cli, Command, ConfigCommand, ServiceCommand};
 use crate::context::Context;
+use crate::domain::key::printable;
 use crate::error::{AppError, Exit};
 use crate::output;
 use crate::services::session;
 
 /// Runs the command that the arguments name.
-pub fn run(arguments: &[OsString]) -> Exit {
-    let (result, as_json) = match Cli::try_parse_from(arguments) {
+pub fn run(args: &[OsString]) -> Exit {
+    let (result, as_json) = match Cli::try_parse_from(args) {
         Ok(cli) => {
             let as_json = cli.command.is_json();
             (dispatch(cli.command), as_json)
         }
         // The parser did not finish, so only the argument itself tells the form.
-        Err(why) => (usage(&why), arguments.iter().any(|text| text == "--json")),
+        Err(why) => (usage(why, args), args.iter().any(|it| it == "--json")),
     };
     result.unwrap_or_else(|error| {
         output::error(&error, as_json);
@@ -65,7 +66,11 @@ fn dispatch(command: Command) -> Result<Exit, AppError> {
 
 /// Prints the help or the version, or turns a mistake of the caller into an
 /// error.
-fn usage(why: &clap::Error) -> Result<Exit, AppError> {
+/// SATISFIES program:no-name-controls-the-terminal
+fn usage(why: clap::Error, args: &[OsString]) -> Result<Exit, AppError> {
+    // The parser quotes an argument as it is, so it reads the visible form of each one.
+    let visible = args.iter().map(|it| printable(&it.to_string_lossy()));
+    let why = Cli::try_parse_from(visible).err().unwrap_or(why);
     let text = why.to_string();
     match why.kind() {
         ErrorKind::DisplayHelp | ErrorKind::DisplayVersion => {

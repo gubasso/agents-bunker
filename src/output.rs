@@ -5,6 +5,7 @@ use std::io::{self, Write as _};
 
 use serde::Serialize;
 
+use crate::domain::key::printable;
 use crate::error::AppError;
 
 /// One JSON object of a command, with the version of its form.
@@ -82,7 +83,9 @@ fn object(body: impl Serialize) -> Result<String, AppError> {
         body,
     };
     let text = serde_json::to_string(&object).map_err(io::Error::from)?;
-    Ok(text + "\n")
+    // JSON allows DEL and U+0080 to U+009F as they are.
+    // SATISFIES program:no-name-controls-the-terminal
+    Ok(printable(&text) + "\n")
 }
 
 #[cfg(test)]

@@ -20,7 +20,7 @@ use crate::support::issuer::{APP, Issuer, moment_after};
 use crate::support::process::{LIMIT, descendants, process_file, throughout, until};
 use crate::support::service::{DEMO, demo_server, service, token_file};
 use crate::support::ssh::make_key;
-use crate::support::storage::{RCLONE, Storage};
+use crate::support::storage::{RCLONE, Storage, storage_table};
 use crate::support::terminal::Terminal;
 
 /// The folder of the stored tokens.
@@ -181,21 +181,27 @@ fn secret_file_is_hidden_in_the_jail() {
     fx.link("real", "~/secrets/two");
     fx.write("~/secrets/key", &format!("{}\n", fx.secret("key")));
     fx.write("~/secrets/open", "open\n");
-    let third = "[services.three]\ntemplate = \"git\"\nurl = \"ssh://git@git.example\"\nkey = \"~/secrets/key\"\n";
+    // A service over SSH names a key.
+    let ssh = service(&fx, "three", "ssh://git@git.example", "", DEMO).port;
+    let third = format!("[services.three]\nport = {ssh}\nkey = \"~/secrets/key\"\n");
+    let issuer = Issuer::start(&fx, Duration::from_mins(10));
+    let app = renewed(&fx, &issuer, "app", "signed-exchange", "45m");
+    let app = app_table("app", app, "~/secrets/app");
+    fx.write("~/secrets/app", &format!("{}\n", fx.secret("app")));
     fx.config(&format!(
-        "[jail]\nshow = [\"~/secrets/\", \"~/secrets/*\"]\n{}{third}",
+        "[jail]\nshow = [\"~/secrets/\", \"~/secrets/*\"]\n{}{third}{app}",
         tables.concat()
     ));
 
     let outcome = fx
         .jail(
             &project,
-            "cd ~/secrets; for name in one two real key open; do echo \"$name\"; grep -E 'plante[d]|open' $name; done; true",
+            "cd ~/secrets; for name in one two real key app open; do echo \"$name\"; grep -E 'plante[d]|open' $name; done; true",
         )
         .go()
         .exits(0);
 
-    assert_eq!(outcome.stdout, "one\ntwo\nreal\nkey\nopen\nopen\n");
+    assert_eq!(outcome.stdout, "one\ntwo\nreal\nkey\napp\nopen\nopen\n");
     assert_eq!(
         fx.can(
             &project,
@@ -207,7 +213,7 @@ fn secret_file_is_hidden_in_the_jail() {
     // During the session, a process of the host replaces each file, and creates
     // the one that did not exist.
     let mut session = fx.session(&project);
-    let names = ["one", "real", "key", "later"];
+    let names = ["one", "real", "key", "app", "later"];
     for name in names {
         fx.replace(
             format!("~/secrets/{name}"),
@@ -215,7 +221,7 @@ fn secret_file_is_hidden_in_the_jail() {
         );
     }
     fx.follow(&project, &mut session);
-    for name in ["one", "two", "real", "key", "later"] {
+    for name in ["one", "two", "real", "key", "app", "later"] {
         assert!(
             !session.can(&format!("grep -q . ~/secrets/{name}")),
             "the session shows the new {name}"
@@ -229,20 +235,70 @@ fn secret_file_is_hidden_in_the_jail() {
     let other = fx.repository("~/Projects/bar");
     fx.write("~/work/token", &format!("{}\n", fx.secret("work")));
     fx.write(project.join("token"), &format!("{}\n", fx.secret("own")));
+    fx.write(other.join("token"), &format!("{}\n", fx.secret("other")));
     let port = service(&fx, "one", &server.url, "", DEMO).port;
     let token =
         |file: &str| format!("[services.one]\nport = {port}\ntoken = {{ file = \"{file}\" }}\n");
-    let key = "[services.three]\ntemplate = \"git\"\nurl = \"ssh://git@git.example\"\nkey = \"~/work/token\"\n";
+    let key = format!("[services.three]\nport = {ssh}\nkey = \"~/work/token\"\n");
     let work = "[jail]\nwrite = [\"~/work/\"]\n";
-    for (config, folder) in [
-        (format!("{work}{}", token("~/work/token")), "/work"),
-        (format!("{work}{key}"), "/work"),
-        (token("~/Projects/foo/token"), "/Projects/foo"),
+    fx.write(
+        project.join("keys/token"),
+        &format!("{}\n", fx.secret("deep")),
+    );
+    for (config, place, name, way_out) in [
+        (
+            format!("{work}{}", token("~/work/token")),
+            "~/work",
+            "token",
+            "folder",
+        ),
+        (format!("{work}{key}"), "~/work", "token", "folder"),
+        (
+            token("~/Projects/foo/token"),
+            "~/Projects/foo",
+            "token",
+            "repository",
+        ),
+        (
+            token("~/Projects/foo/keys/token"),
+            "~/Projects/foo",
+            "keys/token",
+            "repository",
+        ),
+        // A line opens another repository.
+        (
+            format!(
+                "[jail]\nwrite = [\"~/Projects/bar/\"]\n{}",
+                token("~/Projects/bar/token")
+            ),
+            "~/Projects/bar",
+            "token",
+            "repository",
+        ),
     ] {
         fx.config(&config);
-        let outcome = fx.jail(&project, RUNS).go().exits(78).never_says(&[RAN]);
-        outcome.names_file_and_folder(folder, "token");
+        let file = fx.path(place).join(name);
+        let text = fx.read(&file);
+        // The start also stops for a file that does not exist yet.
+        for exists in [true, false] {
+            if !exists {
+                fs::remove_file(&file).expect("the file goes");
+            }
+            let outcome = fx.jail(&project, RUNS).go().exits(78).never_says(&[RAN]);
+            let outcome = outcome.names_file_and_folder(&place[1..], name);
+            let advice = outcome.stderr.split_once("move").map(|(_, text)| text);
+            assert!(
+                advice.is_some_and(|text| text.contains(way_out)),
+                "{outcome:#?}"
+            );
+        }
+        fx.write(&file, &text);
     }
+    // The same holds for the place behind a link.
+    fx.link(fx.path("~/work/token"), "~/linked");
+    fx.config(&format!("{work}{}", token("~/linked")));
+    let outcome = fx.jail(&project, RUNS).go().exits(78).never_says(&[RAN]);
+    outcome.stderr_says(&["/linked", "/work", "move"]);
     // The home folder of the jail and a hidden folder are no folders of the host,
     // so a secret there does not stop the start.
     let private = "[jail]\nwrite = [\"~/work/\"]\nshow = [\"!~/work/box/\"]\n";
@@ -257,6 +313,462 @@ fn secret_file_is_hidden_in_the_jail() {
     fx.config(&token("~/Projects/foo/token"));
     let read = ["grep -q . ~/Projects/foo/token"];
     assert_eq!(fx.can(&other, &read), [false]);
+    // A link in place of the file has the message on links.
+    fx.write("~/secrets/token", &format!("{}\n", fx.secret("token")));
+    fx.link(fx.path("~/secrets/token"), "~/work/token");
+    fx.config(&format!("{work}{}", token("~/work/token")));
+    let outcome = fx.jail(&project, RUNS).go().exits(78).never_says(&[RAN]);
+    let link = ["~/work/token"];
+    names_the_link(&fx, &outcome, "~/work/token", &link, "~/secrets/token");
+    fx.config(&format!("{work}{}", token("~/secrets/token")));
+    fx.jail(&project, RUNS).go().exits(0).says(&[RAN]);
+
+    link_that_a_session_can_change();
+    link_that_a_session_of_another_project_can_change();
+}
+
+/// Requires the message on a link that a session can change: the path, one of the
+/// forms of the link and the real place apart from the path, a look at the link
+/// first, and both ways out. A path can stand there with `~` or in full.
+#[track_caller]
+fn names_the_link(fx: &Fixture, outcome: &Outcome, path: &str, links: &[&str], real: &str) {
+    let text = &outcome.stderr;
+    let forms = |path: &str| [path.to_owned(), fx.path(path).display().to_string()];
+    let holds = |text: &str, path: &str| forms(path).iter().any(|form| text.contains(form));
+    assert!(holds(text, path), "no path {path}: {outcome:#?}");
+    let rest = forms(path)
+        .iter()
+        .fold(text.clone(), |text, form| text.replace(form, ""));
+    let named = links.iter().any(|link| *link == path || holds(&rest, link));
+    assert!(named, "no link of {links:?}: {outcome:#?}");
+    assert!(holds(&rest, real), "no real place {real}: {outcome:#?}");
+    let first = ["make sure", "check"];
+    let looks = first.iter().any(|word| text.contains(word));
+    assert!(looks, "no look at the link: {outcome:#?}");
+    assert!(text.contains("move"), "no move of the link: {outcome:#?}");
+}
+
+/// An agent file that hides a login file.
+fn hide_a_login(fx: &Fixture, path: &str) {
+    let text = "description = \"An agent\"\ncommand = \"demo\"\n";
+    fx.catalog(
+        "agents/demo",
+        &format!("{text}login.files = [\"{path}\"]\n"),
+    );
+}
+
+fn link_that_a_session_can_change() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    for name in ["jira", "rclone.conf", "login"] {
+        fx.write(
+            format!("~/secrets/{name}"),
+            &format!("{}\n", fx.secret(name)),
+        );
+    }
+    fx.link(fx.path("~/secrets"), "~/.tool/a/s");
+    fx.link(fx.path("~/secrets"), "~/s");
+    fx.link(fx.path("~/.tool/a/s/jira"), "~/t");
+    let lists = "[jail]\nwrite = [\"~/.tool/\"]\nshow = [\"~/secrets/\"]\n";
+    let port = service(&fx, "one", "http://127.0.0.1:1", "", DEMO).port;
+    let configure = |kind: &str, path: &str| match kind {
+        "token" => fx.config(&format!(
+            "{lists}[services.one]\nport = {port}\ntoken = {{ file = \"{path}\" }}\n"
+        )),
+        "rclone" => {
+            let more = format!("rclone_config = \"{path}\"\n");
+            let (_, table) = storage_table(&fx, "store", "vault:", &more);
+            fx.config(&format!("{lists}{table}"))
+        }
+        _ => {
+            hide_a_login(&fx, path);
+            fx.config(&format!("agents = [\"demo\"]\n{lists}"))
+        }
+    };
+    for (kind, path, real) in [
+        ("token", "~/.tool/a/s/jira", "~/secrets/jira"),
+        ("token", "~/t", "~/secrets/jira"),
+        ("rclone", "~/.tool/a/s/rclone.conf", "~/secrets/rclone.conf"),
+        ("login", "~/.tool/a/s/login", "~/secrets/login"),
+    ] {
+        configure(kind, path);
+        let outcome = fx.jail(&project, RUNS).go().exits(78).never_says(&[RAN]);
+        names_the_link(&fx, &outcome, path, &["~/.tool/a/s"], real);
+    }
+    for (kind, name) in [("token", "jira"), ("login", "login")] {
+        configure(kind, &format!("~/s/{name}"));
+        let outcome = fx.jail(&project, RUNS).go().exits(0).says(&[RAN]);
+        assert_eq!(outcome.stderr, "", "{name}");
+        let reads = [name, "rclone.conf"].map(|name| format!("grep -q . ~/secrets/{name}"));
+        let reads = reads.each_ref().map(String::as_str);
+        assert_eq!(fx.can(&project, &reads), [false, true], "{name}");
+    }
+}
+
+fn link_that_a_session_of_another_project_can_change() {
+    let fx = Fixture::new();
+    let dotfiles = fx.repository("~/Projects/dotfiles");
+    let bar = fx.repository("~/Projects/bar");
+    for folder in ["~/Projects/dotfiles/foo", "~/secrets", "~/other"] {
+        for name in ["jira", "login"] {
+            fx.write(
+                format!("{folder}/{name}"),
+                &format!("{}\n", fx.secret(name)),
+            );
+        }
+    }
+    fx.link(dotfiles.join("foo"), "~/.foo");
+    let s = dotfiles.join("foo/s");
+    fx.link(fx.path("~/secrets"), &s);
+    let lists = "[jail]\nshow = [\"~/secrets/\", \"~/other/\"]\n";
+    let port = service(&fx, "one", "http://127.0.0.1:1", "", DEMO).port;
+    let token = |path: &str| {
+        fx.config(&format!(
+            "{lists}[services.one]\nport = {port}\ntoken = {{ file = \"{path}\" }}\n"
+        ));
+    };
+    let turn = || {
+        let turn = "ln -sfn ~/other ~/Projects/dotfiles/foo/s";
+        fx.jail(&dotfiles, turn).go().exits(0);
+        assert_eq!(fs::read_link(&s).expect("the link"), fx.path("~/other"));
+    };
+    let links = ["~/.foo/s", "~/Projects/dotfiles/foo/s"];
+
+    token("~/.foo/jira");
+    let outcome = fx.jail(&bar, RUNS).go().exits(0).says(&[RAN]);
+    assert_eq!(outcome.stderr, "");
+    let reads = [
+        "grep -q . ~/.foo/jira",
+        "grep -q . ~/Projects/dotfiles/foo/jira",
+        "grep -q . ~/Projects/dotfiles/foo/login",
+    ];
+    assert_eq!(fx.can(&bar, &reads), [false, false, true]);
+    let outcome = fx.jail(&dotfiles, RUNS).go().exits(78).never_says(&[RAN]);
+    outcome.stderr_says(&["foo/jira", "/Projects/dotfiles"]);
+
+    fx.config(lists);
+    turn();
+    token("~/.foo/s/jira");
+    let outcome = fx.jail(&bar, RUNS).go().exits(78).never_says(&[RAN]);
+    names_the_link(&fx, &outcome, "~/.foo/s/jira", &links, "~/other/jira");
+
+    // No session with a plain command uses the agent file.
+    fx.link(fx.path("~/secrets"), &s);
+    hide_a_login(&fx, "~/.foo/s/login");
+    fx.config(lists);
+    turn();
+    let args = ["run", "--profile", "demo", "--", "sh", "-c", RUNS];
+    let outcome = fx.ab(&args).dir(&bar).go().exits(78).never_says(&[RAN]);
+    names_the_link(&fx, &outcome, "~/.foo/s/login", &links, "~/other/login");
+}
+
+/// A service that names a secret file, or an agent file in use that hides it as a
+/// login. The session can write `~/work`, and `~/tool` by a tool file in use. Only
+/// an agent file and a tool file that are not in use open `~/idle` and `~/spare`. A
+/// `!` line closes `~/Projects/shut`, and `open` shows `~/secrets`.
+fn hold_a_secret(fx: &Fixture, holder: &str, path: &str, open: bool) {
+    for folder in ["~/work", "~/tool", "~/idle", "~/spare"] {
+        fx.mkdir(folder);
+    }
+    fx.catalog(
+        "tools/open",
+        "description = \"A tool\"\nkind = \"tool\"\nwrite = [\"~/tool/\"]\n",
+    );
+    fx.catalog(
+        "tools/spare",
+        "description = \"Not in use\"\nkind = \"tool\"\nwrite = [\"~/spare/\"]\n",
+    );
+    fx.catalog(
+        "agents/idle",
+        "description = \"Not in use\"\ncommand = \"idle\"\nwrite = [\"~/idle/\"]\n\
+         session.folders = { IDLE_HOME = \"data\" }\n",
+    );
+    let show = if open { "\"~/secrets/\"" } else { "" };
+    let lists = format!(
+        "tools = [\"open\"]\n[jail]\nshow = [{show}]\nwrite = [\"~/work/\", \"!~/Projects/shut/\"]\n"
+    );
+    if holder == "service" {
+        let table = service(fx, "one", "http://127.0.0.1:1", "", DEMO).table;
+        let own = format!("{}/secrets/one", fx.root.display());
+        fx.config(&format!("{lists}{}", table.replace(&own, path)));
+    } else {
+        hide_a_login(fx, path);
+        fx.config(&format!("agents = [\"demo\"]\n{lists}"));
+    }
+}
+
+/// VERIFIES tokens:secret-file-is-hidden-in-the-jail
+#[test]
+fn secret_behind_a_link_that_a_session_can_change_stops_the_start() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let other = fx.repository("~/Projects/bar");
+    fx.repository("~/Projects/shut");
+    let target = fx.mkdir("~/secrets");
+    fx.write(target.join("one"), &format!("{}\n", fx.secret("one")));
+    // A session can write the first four places by a list. The next three are below
+    // the folder of the projects, where another session can write, and a `!` line
+    // changes nothing there. The program opens the last two for its sessions.
+    let places = [
+        "~/work",
+        "~/tool",
+        "~/idle",
+        "~/spare",
+        "~/Projects/foo",
+        "~/Projects/plain",
+        "~/Projects/shut",
+        "~/.local/state/agents-bunker/saves",
+        "~/.local/share/agents-bunker/clients/idle/data",
+    ];
+    for (number, place) in places.iter().enumerate() {
+        let folder = format!("{place}/deep");
+        let link = format!("{folder}/way");
+        let on_host = fx.link(&target, &link);
+        fx.mkdir(format!("{place}/decoy"));
+        // No session can change these two links. The first one leads to the folder
+        // of the other link, and the second one is the secret file itself.
+        let above = format!("~/above-{number}");
+        fx.link(fx.path(&folder), &above);
+        let file = format!("~/file-{number}");
+        fx.link(fx.path(format!("{link}/one")), &file);
+        // A session that starts would turn the link, or put another folder in the
+        // place of the one above it. The next session would then read the secret.
+        let turn = format!("ln -sfn {place}/decoy {link}; {RUNS}");
+        let swap =
+            format!("mv {folder} {place}/old; mkdir {folder}; ln -s {place}/decoy {link}; {RUNS}");
+        let direct = format!("{link}/one");
+        for (path, open) in [
+            (&direct, true),
+            // A later line can open the folder after the link turned.
+            (&direct, false),
+            (&format!("{above}/way/one"), true),
+            (&file, true),
+        ] {
+            for holder in ["service", "agent"] {
+                hold_a_secret(&fx, holder, path, open);
+                // The link counts wherever the session starts.
+                for (start, attack) in [(&project, &turn), (&other, &swap)] {
+                    let outcome = fx.jail(start, attack).go();
+                    let case = format!("{holder}, {path}, {open}, {start:?}: {outcome:#?}");
+                    assert_eq!(outcome.code, 78, "{case}");
+                    assert!(!outcome.stdout.contains(RAN), "{case}");
+                    assert_eq!(fs::read_link(&on_host).expect("the link"), target, "{case}");
+                    let links = [link.as_str(), &format!("{above}/way")];
+                    names_the_link(&fx, &outcome, path, &links, "~/secrets/one");
+                    if holder == "agent" {
+                        outcome.stderr_says(&["agent file"]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// VERIFIES tokens:secret-file-is-hidden-in-the-jail
+#[test]
+fn secret_behind_a_link_in_a_folder_that_a_pattern_opens() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fs::remove_file(fx.path("~/.config/git/credentials")).expect("no login of git");
+    let target = fx.mkdir("~/secrets");
+    fx.write(target.join("one"), &format!("{}\n", fx.secret("one")));
+    fx.write(target.join("open"), "open\n");
+    fx.mkdir("~/other");
+    let port = service(&fx, "one", "http://127.0.0.1:1", "", DEMO).port;
+    let configure = |lists: &str, path: &str| {
+        fx.config(&format!(
+            "[jail]\n{lists}\n[services.one]\nport = {port}\ntoken = {{ file = \"{path}\" }}\n"
+        ));
+    };
+    // A session that starts would turn the link.
+    let stops = |link: &str| {
+        let turn = format!("ln -sfn ~/other {link}; {RUNS}");
+        let outcome = fx.jail(&project, &turn).go();
+        assert_eq!(outcome.code, 78, "{link}: {outcome:#?}");
+        let outcome = outcome.never_says(&[RAN]);
+        assert_eq!(fs::read_link(fx.path(link)).expect("the link"), target);
+        names_the_link(
+            &fx,
+            &outcome,
+            &format!("{link}/one"),
+            &[link],
+            "~/secrets/one",
+        );
+        outcome
+    };
+
+    // A line with no folder in front counts for each folder that it matches.
+    let home = |line: &str| format!("show = [\"~/\"]\nwrite = [\"{line}\"]");
+    for (line, links) in [
+        ("*.log", ["~/a.log/s", "~/deep/b.log/in/s"]),
+        ("target/", ["~/target/s", "~/deep/target/in/s"]),
+        ("**/logs/", ["~/logs/s", "~/deep/logs/in/s"]),
+    ] {
+        for link in links {
+            fx.link(&target, link);
+            configure(&home(line), &format!("{link}/one"));
+            stops(link);
+        }
+    }
+    hide_a_login(&fx, "~/a.log/s/one");
+    fx.config(&format!("agents = [\"demo\"]\n[jail]\n{}\n", home("*.log")));
+    stops("~/a.log/s").stderr_says(&["agent file"]);
+
+    // The same line in a tool file that is not in use.
+    let idle = "description = \"Not in use\"\nkind = \"tool\"\n";
+    let file = fx.catalog("tools/idle", &format!("{idle}{}\n", home("*.log")));
+    configure("", "~/a.log/s/one");
+    stops("~/a.log/s");
+    fs::remove_file(file).expect("the file goes");
+
+    // The line does not match the folder of this link.
+    let passes = |lists: &str, link: &str| {
+        fx.link(&target, link);
+        configure(lists, &format!("{link}/one"));
+        let outcome = fx.jail(&project, RUNS).go().exits(0).says(&[RAN]);
+        assert_eq!(outcome.stderr, "", "{lists}");
+        let read = ["grep -q . ~/secrets/one"];
+        assert_eq!(fx.can(&project, &read), [false], "{lists}");
+    };
+    passes(&home("target/"), "~/plain/s");
+    let read = ["grep -q . ~/secrets/open"];
+    assert_eq!(fx.can(&project, &read), [true]);
+
+    // A line with a folder in front counts for that folder, also where it matches
+    // nothing.
+    passes("write = [\"~/logs/*.log\"]", "~/s");
+    configure("write = [\"~/*.log\"]", "~/s/one");
+    stops("~/s");
+}
+
+/// VERIFIES tokens:secret-file-is-hidden-in-the-jail
+#[test]
+fn secret_behind_a_link_that_stays_is_hidden_at_its_real_place() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let other = fx.repository("~/Projects/bar");
+    let secret = || format!("{}\n", fx.secret("one"));
+    fx.write("~/secrets/one", &secret());
+    fx.write("~/secrets/open", "open\n");
+    fx.link(fx.path("~/secrets"), "~/safe");
+    // The shipped agent file, which is not in use, names this login file, and the
+    // link to its folder stands in the home folder.
+    fx.write(project.join("dot/.credentials.json"), &secret());
+    fx.link(project.join("dot"), "~/.claude");
+    // A broken tool file that nobody uses stops nothing.
+    fx.write("~/.config/agents-bunker/tools/broken.toml", "write = [\n");
+    // The same holds for one that names a variable with a wrong value.
+    fx.catalog(
+        "tools/wrong",
+        "description = \"A tool\"\nkind = \"tool\"\nwrite = [\"$WRONG_DIR/\"]\n",
+    );
+    for holder in ["service", "agent"] {
+        hold_a_secret(&fx, holder, "~/safe/one", true);
+        let outcome = fx.jail(&other, RUNS).go().exits(0).says(&[RAN]);
+        outcome.never_says(&["/safe", "/secrets", "/.claude", "/dot"]);
+        let mut session = fx.session(&project);
+        for time in ["at the start", "after a change"] {
+            assert!(
+                session.can("grep -q open ~/secrets/open"),
+                "{holder}, {time}"
+            );
+            for path in ["~/secrets/one", "~/safe/one"] {
+                let read = session.can(&format!("grep -q . {path}"));
+                assert!(!read, "{holder}, {time}: {path} is open");
+            }
+            fx.replace("~/secrets/one", &secret());
+            fx.follow(&project, &mut session);
+        }
+        drop(session);
+
+        // The secret file is itself a link in a folder that the session can write.
+        // Both ways out lead to a start that works.
+        for place in ["~/work", "~/Projects/foo"] {
+            let path = format!("{place}/link");
+            fx.link(fx.path("~/secrets/one"), &path);
+            hold_a_secret(&fx, holder, &path, true);
+            for start in [&project, &other] {
+                let outcome = fx.jail(start, RUNS).go().exits(78).never_says(&[RAN]);
+                names_the_link(&fx, &outcome, &path, &[&path], "~/secrets/one");
+            }
+            fx.link(fx.path("~/secrets/one"), "~/moved");
+            for path in ["~/secrets/one", "~/moved"] {
+                hold_a_secret(&fx, holder, path, true);
+                let read = format!("{RUNS}; ! grep -q . {path} 2>/dev/null");
+                fx.jail(&project, &read).go().exits(0).says(&[RAN]);
+            }
+        }
+    }
+
+    // A line of the shipped agent file for a path below that link changes nothing.
+    hold_a_secret(&fx, "service", "~/.claude/.credentials.json", true);
+    let outcome = fx.jail(&other, RUNS).go().exits(0).says(&[RAN]);
+    outcome.never_says(&["/.claude", "/dot"]);
+
+    for value in ["relative/path", "/srv/state/../private"] {
+        let start = fx.jail(&other, RUNS).env("WRONG_DIR", value);
+        start.go().exits(0).says(&[RAN]);
+    }
+
+    // A session in a linked worktree does not write in a main checkout that stands
+    // outside the folder of the projects, so a link there stays too.
+    let main = fx.repository("~/src/main");
+    let tree = fx.path("~/Projects/main@fix");
+    fx.git(
+        &main,
+        &["worktree", "add", "-q", tree.to_str().expect("a path")],
+    );
+    let target = fx.path("~/secrets");
+    let link = fx.link(&target, main.join("way"));
+    hold_a_secret(&fx, "service", "~/src/main/way/one", true);
+    let turn = format!("ln -sfn ~/work ~/src/main/way; {RUNS}");
+    fx.jail(&tree, &turn).go().exits(0).says(&[RAN]);
+    assert_eq!(fs::read_link(&link).expect("the link"), target);
+    let reads = ["grep -q . ~/secrets/open", "grep -q . ~/secrets/one"];
+    assert_eq!(fx.can(&tree, &reads), [true, false]);
+
+    // The user keeps the folder of an agent for its sessions at another place. No
+    // secret is on that way.
+    fx.catalog(
+        "agents/kept",
+        "description = \"An agent\"\ncommand = \"kept\"\nsession.folders = { KEPT_HOME = \"data\" }\n",
+    );
+    let kept = "~/.local/share/agents-bunker/clients/kept/data";
+    fx.link(fx.mkdir("~/elsewhere"), kept);
+    let args = ["run", "--profile", "kept", "--", "sh", "-c", RUNS];
+    fx.ab(&args).dir(&project).go().exits(0).says(&[RAN]);
+}
+
+/// VERIFIES tokens:secret-file-is-hidden-in-the-jail
+#[test]
+fn secret_beside_the_main_checkout_stops_the_start() {
+    let fx = Fixture::new();
+    let own = fx.repository("~/Projects/a.ws/a");
+    let other = fx.repository("~/Projects/b.ws/b");
+    let server = demo_server();
+    let port = service(&fx, "one", &server.url, "", DEMO).port;
+    let file = fx.write("~/Projects/a.ws/tok", &format!("{}\n", fx.secret("one")));
+    fx.config(&format!(
+        "[services.one]\nport = {port}\ntoken = {{ file = \"~/Projects/a.ws/tok\" }}\n"
+    ));
+
+    // Another session cannot write the folder.
+    let read = format!("{RUNS}; ! grep -q . ~/Projects/a.ws/tok 2>/dev/null");
+    let outcome = fx.jail(&other, &read).go().exits(0);
+    assert_eq!(outcome.stdout.trim_end(), RAN);
+
+    // The start also stops for a file that does not exist yet.
+    for exists in [true, false] {
+        if !exists {
+            fs::remove_file(&file).expect("the file goes");
+        }
+        let outcome = fx.jail(&own, RUNS).go().exits(78).never_says(&[RAN]);
+        // No list names the file, so the message names no line of one.
+        outcome
+            .names_file_and_folder("/Projects/a.ws", "tok")
+            .stderr_says(&["move"])
+            .never_says(&["line", "jail.show", "jail.write"]);
+    }
 }
 
 /// VERIFIES tokens:secret-file-is-hidden-in-the-jail
@@ -268,6 +780,9 @@ fn list_that_names_a_secret_stops_the_start() {
     let port = service(&fx, "one", &server.url, "", DEMO).port;
     let table = format!("[services.one]\nport = {port}\ntoken = {{ file = \"~/secrets/one\" }}\n");
     fx.write("~/secrets/one", &format!("{}\n", fx.secret("one")));
+    fx.link(fx.path("~/middle"), "~/linked/one");
+    fx.link(fx.path("~/secrets/one"), "~/middle");
+    fx.link(fx.path("~/secrets"), "~/way");
     for list in ["show", "write"] {
         fx.config(&format!("[jail]\n{list} = [\"~/secrets/one\"]\n{table}"));
         let outcome = fx.jail(&project, RUNS).go().exits(78).never_says(&[RAN]);
@@ -280,6 +795,14 @@ fn list_that_names_a_secret_stops_the_start() {
         fx.config(&format!("tools = [\"demo\"]\n{table}"));
         let outcome = fx.jail(&project, RUNS).go().exits(78).never_says(&[RAN]);
         outcome.stderr_says(&["/secrets/one", "demo", list]);
+        // Each path that leads to the same place counts as the file: the end of
+        // the links, the link in the middle, and a way through a linked folder.
+        let linked = table.replace("secrets/one", "linked/one");
+        for path in ["~/secrets/one", "~/middle", "~/way/one"] {
+            fx.config(&format!("[jail]\n{list} = [\"{path}\"]\n{linked}"));
+            let outcome = fx.jail(&project, RUNS).go().exits(78).never_says(&[RAN]);
+            outcome.stderr_says(&["/linked/one", &path[1..], &format!("jail.{list}")]);
+        }
     }
 
     // The folder comes during the session, and the next start hides the file.
@@ -323,16 +846,21 @@ fn line_with_a_wildcard_opens_no_secret() {
         outcome.names_file_and_folder("/secrets/in", "one");
     }
     // The line matches the file, and only a line with no wildcard names it.
+    // The same holds for the place behind the link of a secret file.
+    fx.link(fx.path("~/secrets/in/one"), "~/linked/one");
+    let linked = table.replace("secrets/in/one", "linked/one");
     for line in ["~/secrets/in/*", "~/secrets/in/o*"] {
         for (list, writes) in [("show", false), ("write", true)] {
-            fx.config(&format!("[jail]\n{list} = [\"{line}\"]\n{table}"));
-            let commands = [
-                "grep -q open ~/secrets/in/open",
-                "grep -q . ~/secrets/in/one",
-                "echo more >> ~/secrets/in/open",
-            ];
-            let can = fx.can(&project, &commands);
-            assert_eq!(can, [true, false, writes], "{list}: {line}");
+            for table in [&table, &linked] {
+                fx.config(&format!("[jail]\n{list} = [\"{line}\"]\n{table}"));
+                let commands = [
+                    "grep -q open ~/secrets/in/open",
+                    "grep -q . ~/secrets/in/one",
+                    "echo more >> ~/secrets/in/open",
+                ];
+                let can = fx.can(&project, &commands);
+                assert_eq!(can, [true, false, writes], "{list}: {line}, {table}");
+            }
         }
     }
     // The line matches the file too, in a folder that the session can write.

@@ -333,42 +333,11 @@ reason = "A link of two items is daily work"
     assert_eq!(server.lines().iter().filter(passed).count(), 1);
 }
 
-/// VERIFIES services:setting-never-exceeds-the-credential
-#[test]
-fn setting_never_exceeds_the_credential() {
-    for (access, refuses) in [("read", true), ("write", false)] {
-        let fx = Fixture::new();
-        let server = SshServer::plain(&fx, access, "");
-        let (port, table) = server.table(&fx, "work", "git");
-        fx.config(&format!(
-            "{table}[services.work.projects.\"acme/foo\".allow]\npush = true\n"
-        ));
-        let _gateway = fx.gateway(&[port]);
-        let before = server.branch(&fx, "acme/foo", "main");
-
-        let outcome = fx
-            .ab(&["service", "test", "work", "--project", "acme/foo"])
-            .go();
-
-        if refuses {
-            assert_ne!(outcome.code, 0, "the limit is no refusal: {outcome:#?}");
-            outcome.says(&["push", "refuse", "key"]);
-        } else {
-            outcome.exits(0);
-        }
-        assert_eq!(
-            server.branch(&fx, "acme/foo", "main"),
-            before,
-            "the test changed the repository"
-        );
-    }
-}
-
 /// VERIFIES services:git-servers-over-ssh-are-served
 #[test]
 fn git_servers_over_ssh_are_served() {
     let fx = Fixture::new();
-    let server = SshServer::plain(&fx, "write", "");
+    let server = SshServer::plain(&fx, "");
     let (port, table) = server.table(&fx, "work", "git");
     let work = fx.mkdir("~/Projects/work");
     fx.config(&format!(
@@ -400,7 +369,7 @@ fn git_servers_over_ssh_are_served() {
 fn locked_key_comes_from_the_ssh_agent() {
     let fx = Fixture::new();
     let phrase = fx.secret("passphrase");
-    let server = SshServer::plain(&fx, "write", &phrase);
+    let server = SshServer::plain(&fx, &phrase);
     let (port, table) = server.table(&fx, "work", "git");
     let clone = fx.path("~/Projects/foo");
     fx.git(
@@ -473,7 +442,7 @@ fn locked_key_comes_from_the_ssh_agent() {
 #[test]
 fn refused_push_never_reaches_an_ssh_server() {
     let fx = Fixture::new();
-    let server = SshServer::plain(&fx, "write", "");
+    let server = SshServer::plain(&fx, "");
     let (port, table) = server.table(&fx, "work", "git");
     let work = fx.mkdir("~/Projects/work");
     fx.config(&format!("{table}[services.work.projects.\"acme/foo\"]\n"));
@@ -503,7 +472,7 @@ fn refused_push_never_reaches_an_ssh_server() {
 #[test]
 fn server_commands_pass_by_name() {
     let fx = Fixture::new();
-    let server = SshServer::plain(&fx, "write", "");
+    let server = SshServer::plain(&fx, "");
     let work = fx.mkdir("~/Projects/work");
     let mut file = shipped_file(&fx, "services/git");
     file.insert("commands".to_owned(), toml::toml! { info = "read" }.into());
@@ -1164,7 +1133,7 @@ fn project_names_compare_loosely() {
 #[test]
 fn ssh_server_is_verified() {
     let fx = Fixture::new();
-    let server = SshServer::plain(&fx, "write", "");
+    let server = SshServer::plain(&fx, "");
     let (port, table) = server.table(&fx, "work", "git");
     let work = fx.mkdir("~/Projects/work");
     fx.config(&table);

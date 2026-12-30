@@ -41,12 +41,13 @@ This has three limits:
 
 ## New entries beside a project
 
-Two risks come from the right to create entries beside the main checkout:
+Three risks come from the right to create entries beside the main checkout:
 
 - A session can replace a symbolic link there. If a line of `jail.show` with no wildcard or a folder of `jail.projects` goes through such a link, the start stops with exit code 78. [A link](./jail.md#a-link) states the other cases.
 - Some tools look for files in the folders above a project. They can take a file that a session of a neighbor created there.
   - The settings of an agent such as OpenCode, and `.cargo/config.toml`, can start a command on the host in each neighbor project.
   - The instruction files of Claude Code, pi, and OpenCode can tell an agent what to do. This weighs more where the agent runs with no questions, because nothing then stands between the text and a command.
+- A session can create so many entries there that no session starts in a repository of that folder. The start then stops with exit code 78 and names the folder. Delete or move these entries on the host.
 
 To keep new entries away from the neighbors, give the repository a folder of its own, such as `~/Projects/foo.ws/foo`.
 
@@ -122,7 +123,7 @@ Git ignores `core.bare` and `core.worktree` beside a `commondir`. So delete `com
 This protection has a price:
 
 - `git count-objects -v` reports the shared folders as garbage.
-- `git sparse-checkout` and `git submodule absorbgitdirs` fail in a session.
+- `git sparse-checkout` and `git submodule absorbgitdirs` fail in a session. They work on the host, but [git is not safe there](#git-on-the-host-is-not-safe-in-such-a-project) in a repository that a session can write.
 - A plain rename and a hard link between the project and `.git` fail in a session. So git-annex can copy a large file in place of a move.
 
 ### A repository that a session created

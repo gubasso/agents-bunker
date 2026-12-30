@@ -128,6 +128,16 @@ fn storage_secrets_stay_on_the_host() {
         storage.table
     ));
     assert_eq!(fx.can(&project, &search)[1..], [false, false, true, false]);
+
+    // A process of the host replaces the files during a session.
+    let mut session = fx.session(&project);
+    for file in [RCLONE, "~/keys/other.conf"] {
+        fx.replace(file, &fx.read(file));
+    }
+    fx.follow(&project, &mut session);
+    for file in [RCLONE, "~/keys/other.conf"] {
+        assert!(session.can(&format!("test ! -e {file}")), "{file}");
+    }
 }
 
 /// VERIFIES storage:remote-is-encrypted

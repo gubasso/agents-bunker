@@ -779,6 +779,20 @@ fn tracked_file_can_be_hidden_and_too_many_files_cannot() {
     let outcome = start.go().exits(78).never_says(&[RAN]);
     names_a_number(&outcome, 3100);
     outcome.stderr_says(&["variables"]);
+
+    // The files beside a main checkout stay read-only. The message names their
+    // folder with their number, and no control character reaches the terminal.
+    for (name, shown) in [("a.ws", "Projects/a.ws"), ("b\u{7}.ws", "Projects/b")] {
+        let crowded = fx.repository(&format!("~/Projects/{name}/a"));
+        for number in 0..5000 {
+            fx.write(format!("~/Projects/{name}/{number}"), "");
+        }
+        let outcome = fx.jail(&crowded, RUNS).go().exits(78);
+        let outcome = outcome.never_says(&[RAN, "\u{7}", "a.ws/a"]);
+        outcome
+            .stderr_says(&[shown, "delete", "move"])
+            .names_line(5000);
+    }
 }
 
 /// The program and the start add some of their own to what the test made.

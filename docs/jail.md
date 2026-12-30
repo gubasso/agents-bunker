@@ -86,6 +86,8 @@ A character outside ASCII, such as `é`, has more than one byte. So one `?` or `
 
 A line that matches at each depth acts only in the folders that another line of the same file opens from a start, such as `~/work/`. In the configuration, it also acts in the folders of `jail.projects`. So `*.md` alone opens nothing, and `!*.key` hides nothing in a folder that only a shipped agent file or tool file opens. The reason is that a line such as `!*.pem` can otherwise hide the certificates that a tool needs. To hide a file there, write the line with a start, such as `!~/.tool/**/*.key`.
 
+Begin each line of `write` with a folder, such as `~/logs/*.log`. A line that begins with a wildcard or a plain name matches in each folder in which it acts.
+
 A wrong line stops the start with exit code 78. For a line such as `docs/a.key`, the message shows the two correct forms. A `\` with no character after it in its part of the path is wrong too. From the first wildcard of a line on, a brace is wrong together with `[` or `\\`. For a line with no start, this part is the whole line. Write `?` or `*` for the brace there. A `[` that starts no valid `[...]`, such as in `*.k[ey`, is wrong too. Write `\[` for the character itself.
 
 To see how many paths each line matches, run `agents-bunker doctor jail`. It warns about a line that matches nothing.
@@ -109,14 +111,14 @@ The program reads the configuration and each catalog file by itself. If one of t
 
 ### Hide a folder in place of a file
 
-A hidden folder is empty in the session, except for what a later line opens. It also hides each file that comes later. A hidden file in an open folder is an empty file that no command can read, change, or remove. This has limits:
+Hide a folder, and never a link to one, in place of a file. A hidden folder is empty in the session, except for what a later line opens. It also hides each file that comes later. A hidden file in an open folder is an empty file that no command can read, change, or remove. This has limits:
 
 - The program looks for the matches only once, at the start. A new file that matches a `!` line is readable until the next session. The same holds for a hidden file that a program of the host replaces.
 - If another session moves a folder during this search, the program can miss a file in it.
 - A second hard link of a hidden file at another visible path still shows the content. Add a `!` line for that path too, or keep no hard link to a secret.
 - The removal of a folder with a hidden file fails.
 - A move into another writable folder copies the folder with an empty file in place of the hidden one. The content stays at the old place, so nothing is lost.
-- If the hidden files, the protected paths, and the variables of the session are together more than `bwrap` can take, the start stops with exit code 78. In a session with 165 variables, about 2750 hidden files fit, and one less for each more variable. The program protects about five places in each repository of an open folder, except in one inside another checkout. So about 550 repositories fit where the session has 162 variables and hides no file. Hidden files make this number smaller. There are three ways out. Hide a folder in place of its files, use a narrower line of `write`, or set fewer variables. The lines can be in the configuration or in an own copy of the catalog file.
+- If the hidden files, the protected paths, the other files in an open folder of a [secret file](#a-secret-file-of-a-service), and the variables of the session are together more than `bwrap` can take, the start stops with exit code 78. In a session with 165 variables, about 2750 hidden files fit, and one less for each more variable. The program protects about five places in each repository of an open folder, except in one inside another checkout. So about 550 repositories fit where the session has 162 variables and hides no file. Hidden files make this number smaller. There are four ways out. Hide a folder in place of its files, use a narrower line of `write`, set fewer variables, or delete or move what does not belong in the fullest folder. The message names the folder that directly holds the most of these files and folders. It does not count what the program protects by itself, such as the hooks of a repository. The lines can be in the configuration or in an own copy of the catalog file.
 
 A later line shows the files of one folder again. This example hides each `.key` file, except those in a folder `testdata`:
 
@@ -186,6 +188,34 @@ Keep the two login files of git, `~/.git-credentials` and `~/.config/git/credent
 - A line with no wildcard, such as one of `jail.show`, names one of them, and the file exists.
 
 Move the file out of the visible folder, or take it out of the list. To hide the file alone is not enough, because a program of the host can replace it.
+
+### A secret file of a service
+
+The jail hides each file with a secret of a service in the configuration, also in a folder that a list opens. These are the `file` of a `token` and of a `signing_key`, the `key`, and the configuration of rclone of a storage service. That last one is `$XDG_CONFIG_HOME/rclone/rclone.conf`, and `rclone_config` names a file at another place. The session sees the other files of the folder. The jail hides the file at its own place and at the place to which its link leads at the start. A file that a program of the host replaces or creates at one of these places stays hidden.
+
+The start stops with exit code 78 in these cases:
+
+- The session can write in the folder of the file, or in the git repository around it, also where the file does not exist yet. Move the file out of this folder or repository.
+- A line with no wildcard names the file, a link to it, or the place behind its link. Take the line out of its list.
+- [A link on the way to the file](#a-link-to-a-secret) stands in a place that some session can write.
+
+Keep a secret file in a folder with few other files. Where a list opens this folder, 2000 other files fit. With 3500, the start stops with exit code 78, and the message does not name this folder.
+
+Where the folder of the file does not exist at the start, a command can read the file that comes there later. [The accepted risks](#hidden-and-closed-paths) state this case.
+
+### A link to a secret
+
+Name the real place of a secret. Open no folder that holds one. The cases below count for the secret file of a service and for each login file that an agent file hides.
+
+- If some session can write the place of a link on the way, each start stops with exit code 78. First make sure that the link leads to the right place. Then write the real place, or move the link to a place that no session can write. The message names both places.
+- For this stop, a line of `write` with a wildcard counts from the folder before its first wildcard. So `~/*.log` counts for the whole home folder, and a link there stops the start, also where no session can write that link. Name the real place of the secret, or write the line with a folder in front of the wildcard, such as `~/logs/*.log`.
+- A line of `write` with no folder in front, such as `target/` or `*.log`, counts for each folder that matches it, at any depth, also where the line does not open it.
+- A link that stands in a project, such as a repository of dotfiles, or beside one stops each session in each project.
+- If you did not make the link, a session possibly made it. End the open sessions, look where the link leads, and remove it. Do not write its target as the real place.
+- Until you correct the path and end the open sessions, a session can turn the link, or put a real folder in its place. In the second case, no message comes. The sign is a service or an agent that gets a wrong login. Keep the secret outside each folder that a session can write.
+- If the host points the link to a new place during a session, the new file stays hidden in the same folder. In another folder that the session sees, a command can read it until the next start.
+- An earlier version that nothing names any more is not hidden where a list opens its folder. Make a leaked secret invalid at its service, because a new link does not do that.
+- If you need a folder above the versions of a secret open, add a `!` line of `jail.show` for each folder that holds a version, also an earlier one. Put it below the line that opens the folder above. Name the real folder, and never a link.
 
 ## Variables
 
@@ -294,13 +324,16 @@ Each of these risks stays open on purpose, because a stricter form makes the pro
 ### Hidden and closed paths
 
 - A program of the host can replace a hidden file during a session. The new file can then appear in the jail. Hide the folder in place of the file.
+- Each protection of a place behind a link counts for the place at the start of the session. If the host points the link to a new place, that place can have no protection until the next start. This covers [a secret file](#a-link-to-a-secret), a path that a `!` line hides, and a hidden folder of an agent.
 - The protection of a closed path covers the commands of its own session. Another session with weaker lists can still show the same folder with no such protection. It can move that folder or copy a hidden file to a new name, and a program of the host can move the folder too. A hidden file can then show at its new place, and a new entry can take the old one. So the weakest open session decides for a shared folder.
   - Keep the `!` lines in the configuration, where they hold for each session.
   - After you change the configuration to close a path, end the open sessions.
   - While a session runs, move no folder that holds a secret, and move no folder into a listed one. The session can see it at once.
+- You open a folder read-only, and the folder of a secret file inside it does not exist yet. An example is `~/secrets/x/jira` with `~/secrets` open and no `x` in it. A command can read a file that comes there during the session, and the next start hides it. Create the folder before the session, or keep secret files outside each opened folder.
 - A login file of git that comes later is readable until the next start in these cases. Keep both files outside each folder that a session sees.
   - You open the home folder, read-only or writable.
   - You open `~/.config` read-only, and it holds no `git` folder.
+  - The host points a link to the file, or a link on the way, to another folder that the session sees.
 - If `~/.config` is itself a git repository that the session can write, `git status` there shows each file of the git folder outside the five parts as deleted. A session can record that. Name these files under `jail.show`.
 - A program of the host can replace a git file during a session, as `git config` does. The session can show the old or the new content until its next start. A change inside `hooks` can show at once.
 - If a git file, a configuration file, or a catalog file is a link into a folder that the session can write, and a program of the host replaces the file there, a command can possibly write the new file. The host or the next session then trusts it. Change such a file only while no session can write its folder.

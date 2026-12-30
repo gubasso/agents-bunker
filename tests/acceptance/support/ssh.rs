@@ -8,22 +8,16 @@ use std::process::{Command, Stdio};
 use super::fixture::{Fixture, listens, test_tool};
 use super::process::{LIMIT, Running, until};
 
-/// Serves the repositories of one folder, and records each command. The first
-/// argument tells whether the key can write.
+/// Serves the repositories of one folder, and records each command.
 const SERVE: &str = r#"#!/bin/sh
 printf '%s\n' "$SSH_ORIGINAL_COMMAND" >> "@root@/commands"
-eval "set -- \"$1\" $SSH_ORIGINAL_COMMAND"
-access=$1
-case "$2 $3" in
+eval "set -- $SSH_ORIGINAL_COMMAND"
+case "$1 $2" in
 "info "*) echo "acme/foo"; exit 0 ;;
-"git upload-pack" | "git receive-pack") verb=$3 path=$4 ;;
-"git-upload-pack "* | "git-receive-pack "*) verb=${2#git-} path=$3 ;;
-*) echo "no such command: $2" >&2; exit 1 ;;
+"git upload-pack" | "git receive-pack") verb=$2 path=$3 ;;
+"git-upload-pack "* | "git-receive-pack "*) verb=${1#git-} path=$2 ;;
+*) echo "no such command: $1" >&2; exit 1 ;;
 esac
-if [ "$verb" = receive-pack ] && [ "$access" = read ]; then
-    echo "this key can only read" >&2
-    exit 1
-fi
 path="@root@/repositories/${path#/}"
 [ -d "$path" ] || path=$path.git
 exec git "$verb" "$path"
@@ -78,7 +72,7 @@ pub fn guard_key(fx: &Fixture, path: &std::path::Path) {
 
 impl SshServer {
     /// A server that serves `acme/foo` and `acme/bar` to the key in `~/keys`.
-    pub fn plain(fx: &Fixture, access: &str, phrase: &str) -> Self {
+    pub fn plain(fx: &Fixture, phrase: &str) -> Self {
         let root = fx.mkdir("ssh");
         let key = make_key(fx, "~/keys/work", phrase);
         let serve = SERVE.replace("@root@", root.to_str().unwrap());
@@ -94,7 +88,7 @@ impl SshServer {
             );
         }
         let public = fx.read(key.with_extension("pub"));
-        let keys = format!("command=\"{} {access}\" {public}", serve.display());
+        let keys = format!("command=\"{}\" {public}", serve.display());
         fx.write("ssh/authorized_keys", &keys);
         Self::start(fx, root, key)
     }

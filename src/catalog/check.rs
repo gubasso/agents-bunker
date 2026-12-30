@@ -31,6 +31,8 @@ pub struct InUse {
     pub agents: BTreeMap<String, AgentFile>,
     /// Each agent file of the catalog, in use or not.
     pub every_agent: BTreeMap<String, AgentFile>,
+    /// Each tool file of the catalog that the program can read, in use or not.
+    pub every_tool: BTreeMap<String, ToolFile>,
     pub checks: BTreeMap<String, CredentialList>,
 }
 
@@ -55,14 +57,17 @@ impl InUse {
     ) -> Result<Self, Vec<Problem>> {
         let mut problems = Vec::new();
         // SATISFIES catalog:broken-entry-is-named
-        let every = catalog.iter().filter(|(kind, ..)| *kind == Kind::Agents);
-        let every = every.map(|(_, name, _)| name).collect();
+        let every = |of: Kind| {
+            let entries = catalog.iter().filter(move |(kind, ..)| *kind == of);
+            entries.map(|(_, name, _)| name).collect()
+        };
         let used = Self {
             services: read_all(catalog, services, &mut problems),
             tools: read_all(catalog, tools, &mut problems),
             // The next list holds each mistake of these files too.
             agents: read_agents(catalog, agents, agents, &mut Vec::new()),
-            every_agent: read_agents(catalog, &every, agents, &mut problems),
+            every_agent: read_agents(catalog, &every(Kind::Agents), agents, &mut problems),
+            every_tool: read_all(catalog, &every(Kind::Tools), &mut Vec::new()),
             checks: read_all(catalog, &BTreeSet::from(["credentials"]), &mut problems),
         };
         if problems.is_empty() {

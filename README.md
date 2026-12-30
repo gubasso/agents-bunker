@@ -15,7 +15,7 @@ The command can write in the repository of that folder and reads the other proje
 
 These parts of the configuration have no effect on a session yet:
 
-- `services`, except the variables that a service sets, and `large_files` of a project. A session does not know the file of a service token, so keep such a file outside each folder that a session sees.
+- `services`, except the variables that a service sets and its [secret files](./docs/jail.md#a-secret-file-of-a-service), which each session hides, and `large_files` of a project.
 - `checks/credentials` and `doctor.credential_paths`. The check `no-credentials` of `agents-bunker doctor jail`, which finds a login that a session sees at the default place of a common tool, is not there yet.
 
 These commands read the configuration in `~/.config/agents-bunker/config.toml`:
