@@ -109,13 +109,19 @@ Verify: `cargo nextest run --test acceptance -E 'test(=doctor::only_enabled_part
 
 While it checks the host, the program MUST prove with a real start that the jail works, and that the kernel refuses terminal injection. Where the kernel refuses user namespaces, `jail-starts` names each kernel setting that refuses them, its value, and the value to set.
 
-Where the start fails, `jail-starts` prints the first line of the error of `bwrap`, except where `see` cannot start: it then names the cause and `manage`, by `jail:network-and-processes-are-shared`. Where the kernel has no setting against terminal injection, as before Linux 6.2, `terminal-injection` fails too, and the next step is a newer kernel.
+Where the start fails, `jail-starts` prints the first line of the error of `bwrap`, except where `see` cannot start: it then names the cause and `manage`, by `jail:network-and-processes-are-shared`. It also fails where `jail:links-stay-links` stops each session because of the data folder or the state folder of agents-bunker, and prints that message. Where the kernel has no setting against terminal injection, as before Linux 6.2, `terminal-injection` fails too, and the next step is a newer kernel.
 
 #### Scenario: A kernel that allows terminal injection
 
 - GIVEN the kernel lets a program write input into its own terminal
 - WHEN the user runs `agents-bunker doctor jail`
 - THEN the check `terminal-injection` fails and names the kernel setting to change
+
+#### Scenario: A data folder in a project
+
+- GIVEN `XDG_DATA_HOME` is `~/Projects/a/.data`, and `~/Projects/a` is a repository
+- WHEN the user runs `agents-bunker doctor jail`
+- THEN the check `jail-starts` fails, and its message names the variable, its value, and both ways out
 
 Verify: `cargo nextest run --test acceptance -E 'test(=doctor::host_can_start_the_jail)'`
 

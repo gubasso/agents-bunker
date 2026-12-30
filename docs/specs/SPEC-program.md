@@ -42,7 +42,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=program::agent_holds_no_c
 
 The jail MUST show nothing of `$XDG_STATE_HOME/agents-bunker/`, which holds the stored tokens.
 
-Before each start, the program creates `$XDG_STATE_HOME/agents-bunker/` with mode 0700. Where it cannot, for example because a link on the way leads to nothing, the start stops by `jail:failed-start-runs-nothing`, and stderr names the path. The program does not create the target of such a link. Where `$XDG_STATE_HOME/agents-bunker/` is inside a writable folder of the host, no command in the jail can rename or remove it or a folder there that leads to it, by `jail:read-only-inside-writable`. That rule also says where a link on the way stops the start. Otherwise a command can read a token that the host stores later.
+Before each start, the program creates `$XDG_STATE_HOME/agents-bunker/` with mode 0700. Where it cannot, for example because a link on the way leads to nothing, the start stops by `jail:failed-start-runs-nothing`, and stderr names the path. The program does not create the target of such a link. Where `$XDG_STATE_HOME/agents-bunker/` is inside a writable folder of the host, no command in the jail can rename or remove it or a folder there that leads to it, by `jail:read-only-inside-writable`. That rule also says where a link on the way stops the start. Otherwise a command can read a token that the host stores later. The user documentation says that a session protects only the configuration folder, the data folder, and the state folder of its own `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and `XDG_STATE_HOME`. So the user starts each session with the values of the setup, and sets none of them for a single project. Where the data folder or the state folder is in a projects folder and not at its default place, no session starts, by `jail:links-stay-links`.
 
 #### Scenario: A token in a usual session
 
@@ -68,7 +68,13 @@ Before each start, the program creates `$XDG_STATE_HOME/agents-bunker/` with mod
 - WHEN the user runs `agents-bunker run -- true`
 - THEN the exit code is 70, stderr names `~/.local/state`, no command ran, and the target of the link still does not exist
 
-Verify: `cargo nextest run --test acceptance -E 'test(=program::state_folder_is_closed) | test(=program::state_folder_stays_closed_below_a_protected_folder) | test(=program::state_folder_stays_closed_in_a_writable_home) | test(=program::state_folder_behind_a_link_to_nothing_stops_the_start)'`
+#### Scenario: A data folder in a project
+
+- GIVEN `~/Projects/a` and `~/Projects/b` are repositories, and a made-up login stands in `agents-bunker/clients/codex/data/` below `~/Projects/a/.data` and below `~/.local/share`
+- WHEN the user sets `XDG_DATA_HOME` to `~/Projects/a/.data`, and starts in `a` and in `b` a command that reads the first login. The user then unsets it, sets `XDG_STATE_HOME` to `~/Projects/a/.state`, which does not exist, and starts `true` in `b`. At the end, the user unsets this variable too, sets `jail.projects` to `["~/"]`, and starts in `b` a command that reads the second login
+- THEN the first two exit codes are 78, stderr names the variable, its value, and both ways out, and no command ran. The start with `XDG_STATE_HOME` ends the same way, and `~/Projects/a/.state` still does not exist. The last session starts, and its read fails
+
+Verify: `cargo nextest run --test acceptance -E 'test(=program::state_folder_is_closed) | test(=program::state_folder_stays_closed_below_a_protected_folder) | test(=program::state_folder_stays_closed_in_a_writable_home) | test(=program::state_folder_behind_a_link_to_nothing_stops_the_start) | test(=program::data_folder_in_a_project_stops_the_start)'`
 
 ### `program:terminal-takes-no-input-from-the-jail` — The terminal takes no input from the jail
 

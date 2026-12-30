@@ -36,7 +36,7 @@ It also installs the two skills, by `skills:skills-land-for-the-user`, and write
 
 The writable paths are the lines of `write` with no wildcard, those of the configuration, of each catalog file in use, and of each agent file whose command is on the host, except a login file of the host that an agent file names under `login.files`. Where such a path is a link to nothing, or a link to nothing stands above it, setup creates nothing there and names the link. The same holds for a path that goes through a link below a projects folder. The exit code is that of the diagnosis. An open step is one that the program cannot do itself and that the user must do before an enabled part works, such as to store the first token of a service. The output names the command for it or, for a system file, the correction.
 
-Where `HOME` is unset or names no folder, `agents-bunker setup` stops with exit code 78, names it, and creates and changes nothing. A relative path counts as no folder. This holds for each option and each subcommand of `setup`.
+Where `HOME` is unset or names no folder, `agents-bunker setup` stops with exit code 78, names it, and creates and changes nothing. A relative path counts as no folder. This holds for each option and each subcommand of `setup`. `agents-bunker setup` and each of its subcommands also stop with exit code 78 in the case of `jail:links-stay-links` where the data folder or the state folder of agents-bunker is in a projects folder, before they write anything, except `--remove`, `--check`, and `--print`. The stop for `HOME` has no exception.
 
 #### Scenario: A first installation
 
@@ -44,11 +44,11 @@ Where `HOME` is unset or names no folder, `agents-bunker setup` stops with exit 
 - WHEN the user runs `agents-bunker setup` and accepts
 - THEN `agents-bunker status` says that the gateway runs, and `agents-bunker service test` passes for that service
 
-#### Scenario: A typing error in the home folder
+#### Scenario: A wrong home folder, and a state folder in a project
 
 - GIVEN `HOME` names a folder that does not exist
-- WHEN the user runs `agents-bunker setup --yes`, and then `agents-bunker setup --check`
-- THEN each exit code is 78, stderr names `HOME`, and the folder still does not exist
+- WHEN the user runs `agents-bunker setup --yes`, and then `agents-bunker setup --check`. The user then corrects `HOME`, sets `XDG_STATE_HOME` to `~/Projects/a/.state`, which does not exist, and runs `agents-bunker setup --yes`, `agents-bunker setup skills --yes`, and `agents-bunker setup --check`
+- THEN each of the first two exit codes is 78, stderr names `HOME`, and the folder still does not exist. The next two exit codes are 78 too, stderr names `XDG_STATE_HOME`, the last exit code is 0, and `~/Projects/a/.state` still does not exist
 
 Verify: `cargo nextest run --test acceptance -E 'test(=setup::setup_makes_a_host_ready)'`
 
