@@ -258,7 +258,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=tokens::token_writes_are_
 
 ### `tokens:credential-is-in-no-process-list` — A credential is in no process list
 
-The program MUST NOT pass a credential as an argument or a variable of a process, and hands it over through a pipe or a file. `agents-bunker run` writes no core dump of itself. Before it reads a secret, the gateway makes sure that it writes no core dump, and that no other process of the user can start to trace it or read its memory. This holds beside `jail:network-and-processes-are-shared`, which closes the memory to a session. It does not cover the administrator of the host, or a debugger that started the gateway.
+The program MUST NOT pass a credential as an argument or a variable of a process, and hands it over through a pipe or a file. `agents-bunker run` writes no core dump of itself. Before it reads a secret, the gateway makes sure that it writes no core dump, and that no other process of the user can start to trace it or read its memory. Where the kernel refuses this to the gateway, the gateway opens no port and exits with 69. Where it refuses to turn off the dump of `agents-bunker run`, that command exits with 70. Both stop before they read a secret. The protection of the gateway holds beside `jail:network-and-processes-are-shared`, which closes the memory to a session. It does not cover the administrator of the host, or a debugger that started the gateway.
 
 #### Scenario: A look at the processes
 
