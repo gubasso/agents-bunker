@@ -54,7 +54,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=tokens::secret_has_a_sour
 
 Where `logins.<agent>` names a secret source, `agents-bunker run` MUST read it outside the jail at each start of that agent, and hand over only the token, in the way of `agents:token-variable-is-handed-over`.
 
-The key counts only for the agent file with that name, and never for one of another name that extends it. Where the caller sets the login variable, its value counts, and the program neither reads the source nor checks its owner and mode. The file stays hidden by `tokens:secret-file-is-hidden-in-the-jail`. A start inside the jail reads no source.
+The key counts only for the agent file with that name, and never for one of another name that extends it. Where more than one gives a value, `env` counts before the caller, and the caller before `logins`. Where one of the first two counts, the program neither reads the source nor checks its owner and mode. The file stays hidden by `tokens:secret-file-is-hidden-in-the-jail`. A start inside the jail reads no source.
 
 Where another user owns the `file`, or where its mode lets the group or another user read or write it, the start stops with exit code 78. stderr says that the agent does not start, and names the file and the correction. For the mode, it is `chmod go= <file>`. For another owner, such as root, stderr names the owner and says to make the user the owner in the tool that writes the file, or to name another file. Where the file is a link, only the owner and the mode of its target count.
 
