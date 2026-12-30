@@ -116,7 +116,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::user_decides_where
 
 ### `setup:setup-refuses-in-the-jail` — Setup refuses inside the jail
 
-If `agents-bunker setup`, one of its subcommands, or `agents-bunker uninstall` runs inside the jail, then the program MUST exit with 77 and tell the agent to ask the user, except with `--check` or `--print`, which change nothing. The user documentation says that an agent outside the jail of the program can run `setup`, as it can run any other command there.
+If `agents-bunker setup`, one of its subcommands, `agents-bunker uninstall`, or `agents-bunker gateway restart` runs inside the jail, then the program MUST exit with 77 and tell the agent to ask the user, except with `--check` or `--print`, which change nothing. The user documentation says that an agent outside the jail of the program can run `setup`, as it can run any other command there.
 
 #### Scenario: An agent runs the setup
 
@@ -226,6 +226,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::uninstall_leaves_t
 
 Where the setup is complete, the gateway MUST start at the login of the user and start again after a crash.
 
+After several failed starts in a short time, systemd does not try again. `agents-bunker gateway restart` then starts the gateway, and so does an update by `setup:update-restarts-the-gateway`.
+
 At each login, the program also creates the missing writable paths of the jail in the runtime folder of the user, because this folder is empty after a boot. A folder that it creates there has the mode 0700.
 
 At each stop, also at a logout or a new start, the gateway closes its ports and sockets and takes no new request, also on a connection that is still open. It finishes the open requests and its own renewals of tokens for at most 30 seconds, and then ends. It starts no new renewal. The user documentation says that a longer push breaks off then and can be repeated.
@@ -252,15 +254,15 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::gateway_starts_wit
 
 ### `setup:update-restarts-the-gateway` — An update starts the gateway again
 
-When the program file changes, or a link on the way to it, the service of the gateway MUST start again with the new program.
+When the program file changes, the service of the gateway MUST start again with the new program.
 
-Setup writes a path unit of systemd for this, so the gateway does not watch the file itself. A gateway that the user stopped stays stopped. Where systemd does not see the change, for example on some network folders and possibly for a link, the next login or `agents-bunker setup` does it. The user documentation says this. It also says that after an update with a new format of the configuration, the gateway opens no port until the user changed the file, by `config:migrate-prints-the-current-format`.
+Setup writes a path unit of systemd for this, so the gateway does not watch the file itself. A gateway whose service the user stopped stays stopped until the next login. Systemd does not see a link that gets a new target, such as after an update of a Nix profile, or a change on some network folders. The user then runs `agents-bunker gateway restart`, or their Nix configuration restarts the service. The command also starts a gateway that does not run. Each message that names the command that starts the gateway names this one, or `agents-bunker setup` where the service file is missing. The user documentation says this. It also says that after an update with a new format of the configuration, the gateway opens no port until the user changed the file, by `config:migrate-prints-the-current-format`.
 
-Where the program file is missing or cannot be executed, the service does not start and does not try again, and a gateway that runs goes on.
+Where the program file is missing or cannot be executed, a gateway that runs goes on, and a new start fails. When a working program file is there again, the path unit, where setup wrote one, starts the gateway, unless the user stopped it. The gateway never writes its own program file, because each change starts it again.
 
 The service names the program by a path that stays valid after an update, also where a package manager keeps the program behind a link. This is the path of `agents-bunker` in the `PATH` where it leads to the running program, or else the path of the command that the user started. It is absolute, and no link in it is resolved. Setup prints it.
 
-Where a session can write the program file, a link, or a folder on the way to it, setup writes no path unit, removes the one that it wrote before, and names the place. Where the user changed that unit, setup keeps it and says that it still starts the gateway. Otherwise a session could make the host start a program of its choice at once. The check `program-place` names such a place too, for example after a new line of `jail.write`, and says that `agents-bunker setup` removes the unit. The next login and a start by the user use the program file as before.
+Where a session can write the program file, a link, or a folder on the way to it, setup writes no path unit, removes the one that it wrote before, and names the place. Where the user changed that unit, setup keeps it and says that it still starts the gateway. Otherwise a session could make the host start a program of its choice at once. The check `program-place` names such a place too, for example after a new line of `jail.write`, and says that `agents-bunker setup` removes the unit. The next login and `agents-bunker gateway restart` use the program file as before.
 
 #### Scenario: An update
 
@@ -268,11 +270,17 @@ Where a session can write the program file, a link, or a folder on the way to it
 - WHEN an installer replaces the program file
 - THEN the gateway runs from the new file, with no command of the user
 
-#### Scenario: The program is gone
+#### Scenario: The program comes back
 
-- GIVEN the user removed the program file, and the gateway stopped
-- WHEN the user logs in
-- THEN the service did not start, and systemd does not try it again
+- GIVEN a setup that passed, no session can write the place of the program, the program file is gone, and the gateway did not start at the login
+- WHEN the user installs the program at the same place
+- THEN the gateway runs, with no other command of the user
+
+#### Scenario: A gateway that the user stopped
+
+- GIVEN the user stopped the service of the gateway, and then an installer replaced the program file
+- WHEN the user runs `agents-bunker gateway restart`
+- THEN the gateway did not run before the command, and it runs from the new file after it
 
 #### Scenario: A program in a writable folder
 

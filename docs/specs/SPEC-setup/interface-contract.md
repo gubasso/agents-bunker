@@ -4,13 +4,14 @@ The public interface of `SPEC-setup.md`.
 
 ## Commands and flags
 
-| Command                   | Flag or argument | Value | Default | Rule                                           |
-| ------------------------- | ---------------- | ----- | ------- | ---------------------------------------------- |
-| `agents-bunker setup`     | `--yes`          | none  | off     | `setup:setup-shows-its-changes-first`          |
-| `agents-bunker setup`     | `--check`        | none  | off     | `setup:setup-shows-its-changes-first`          |
-| `agents-bunker setup`     | `--print`        | none  | off     | `setup:user-decides-where-the-setup-lands`     |
-| `agents-bunker uninstall` | `--yes`          | none  | off     | `setup:uninstall-leaves-the-files-of-the-user` |
-| `agents-bunker status`    | none             | none  | none    | `setup:status-names-each-listener`             |
+| Command                         | Flag or argument | Value | Default | Rule                                           |
+| ------------------------------- | ---------------- | ----- | ------- | ---------------------------------------------- |
+| `agents-bunker setup`           | `--yes`          | none  | off     | `setup:setup-shows-its-changes-first`          |
+| `agents-bunker setup`           | `--check`        | none  | off     | `setup:setup-shows-its-changes-first`          |
+| `agents-bunker setup`           | `--print`        | none  | off     | `setup:user-decides-where-the-setup-lands`     |
+| `agents-bunker uninstall`       | `--yes`          | none  | off     | `setup:uninstall-leaves-the-files-of-the-user` |
+| `agents-bunker gateway restart` | none             | none  | none    | `setup:update-restarts-the-gateway`            |
+| `agents-bunker status`          | none             | none  | none    | `setup:status-names-each-listener`             |
 
 The other commands of `setup` are `setup token` and `setup skills`, each in the contract of its domain.
 
@@ -21,21 +22,23 @@ The other commands of `setup` are `setup token` and `setup skills`, each in the 
 - Encoding and syntax: as the reader of each file needs it
 - Rule: `setup:setup-makes-a-host-ready`
 
-| Path                                                                                                                                                 | Holds                                                                                                          |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `$XDG_CONFIG_HOME/agents-bunker/config.toml`                                                                                                         | A first configuration with `version = 1`, only where none exists                                               |
-| `$XDG_CONFIG_HOME/systemd/user/agents-bunker.service`                                                                                                | The background service of the gateway                                                                          |
-| `$XDG_CONFIG_HOME/systemd/user/agents-bunker-update.path`                                                                                            | The path unit that watches the program file, by `setup:update-restarts-the-gateway`                            |
-| `$XDG_CONFIG_HOME/systemd/user/agents-bunker-update.service`                                                                                         | The small service that the path unit starts. It starts the service of the gateway again                        |
-| `$XDG_DATA_HOME/agents-bunker/uninstall.sh`                                                                                                          | The script of the uninstall for `bash`, mode 0700                                                              |
-| the skill folders of each configured agent                                                                                                           | Both skills, by the contract of the skills                                                                     |
-| each missing writable path that `setup:setup-makes-a-host-ready` names, except a login file of the host that an agent file names under `login.files` | An empty folder for a line that ends in `/`, or an empty file for each other one                               |
-| `$XDG_STATE_HOME/agents-bunker/`                                                                                                                     | The stored tokens, the list of the setup, and `requests/` for an upload that waits for its decision, mode 0700 |
-| `$XDG_DATA_HOME/agents-bunker/clients/`                                                                                                              | The folders of `session.folders`, mode 0700                                                                    |
+| Path                                                                                                                                                 | Holds                                                                                                                                                         |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `$XDG_CONFIG_HOME/agents-bunker/config.toml`                                                                                                         | A first configuration with `version = 1`, only where none exists                                                                                              |
+| `$XDG_CONFIG_HOME/systemd/user/agents-bunker.service`                                                                                                | The background service of the gateway                                                                                                                         |
+| `$XDG_CONFIG_HOME/systemd/user/agents-bunker-update.path`                                                                                            | The path unit that watches the program file, by `setup:update-restarts-the-gateway`                                                                           |
+| `$XDG_CONFIG_HOME/systemd/user/agents-bunker-update.service`                                                                                         | The small service that the path unit starts. It runs `agents-bunker gateway restart`, with the path of the program that the service file of the gateway names |
+| `$XDG_DATA_HOME/agents-bunker/uninstall.sh`                                                                                                          | The script of the uninstall for `bash`, mode 0700                                                                                                             |
+| the skill folders of each configured agent                                                                                                           | Both skills, by the contract of the skills                                                                                                                    |
+| each missing writable path that `setup:setup-makes-a-host-ready` names, except a login file of the host that an agent file names under `login.files` | An empty folder for a line that ends in `/`, or an empty file for each other one                                                                              |
+| `$XDG_STATE_HOME/agents-bunker/`                                                                                                                     | The stored tokens, the list of the setup, and `requests/` for an upload that waits for its decision, mode 0700                                                |
+| `$XDG_DATA_HOME/agents-bunker/clients/`                                                                                                              | The folders of `session.folders`, mode 0700                                                                                                                   |
 
 The service file of the gateway also sets `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and `XDG_STATE_HOME` to the values that count for the setup, because the systemd user manager possibly does not have them. The gateway and the replacement of the skills so use the same folders as the setup. The service gives the gateway more than 30 seconds for a stop. At a stop, systemd signals only the gateway. The gateway ends each program that it started, such as rclone, after the open requests or the 30 seconds, and systemd kills what is left.
 
-A path unit starts only a unit that does not run, by the public manual of systemd. So the unit `agents-bunker-update.path` starts `agents-bunker-update.service`, and this one runs `systemctl --user try-restart agents-bunker.service`, which starts a service again only where it runs. It does so only where the program file is there and can be executed. How a path unit behaves with a link and with a file that an installer replaces is not measured.
+The service of the gateway has `Wants=agents-bunker-update.path`, so it starts the path unit, and a missing path unit stops nothing. The path unit has `PartOf=agents-bunker.service`, so it stops and starts again with the service. It also has `StartLimitIntervalSec=0`, because each new start after a crash starts it again too, and the start limit of systemd otherwise ends it. The service of the gateway keeps its own start limit. No unit has a condition on the program file.
+
+`agents-bunker gateway restart` runs `systemctl --user reset-failed` for the three units in one call, and then `systemctl --user restart agents-bunker.service`, also where the first call fails. The first call clears the start limit, so a good program starts directly after a bad one. The command reads no configuration, so an older format or an error there does not stop it. The exit code is 0 where systemd started the service, and 69 where the second call fails, as `gateway-down`. Where the service file is missing, the message names `agents-bunker setup`.
 
 ### `$XDG_STATE_HOME/agents-bunker/created-files`
 
