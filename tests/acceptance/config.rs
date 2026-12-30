@@ -1077,6 +1077,11 @@ fn git_folder_of_a_project_is_no_worktree_entry() {
         let case = format!("{folder}, {place}");
         let own = path(folder).display().to_string();
         assert_eq!(project_of(&fx, &path(folder)), own, "{case}");
+        // No session starts beside such a `commondir`.
+        if common.is_some() {
+            fx.jail(path(folder), RUNS).go().exits(78);
+            fs::remove_file(git.join("commondir")).expect("the file goes");
+        }
         fx.config(&server_table(&place, "of-another"));
         assert_eq!(server_in(&fx, &path(folder)), "unset", "{case}");
         fx.config(&server_table(&own, "of-the-project"));

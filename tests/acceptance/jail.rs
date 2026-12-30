@@ -759,6 +759,9 @@ fn tracked_file_can_be_hidden_and_too_many_files_cannot() {
     names_a_number(&outcome, 5000);
     // The message names no line.
     let outcome = outcome.never_says(&[RAN, "*.key"]);
+    for name in ["commondir", "config.worktree"] {
+        assert!(!fx.exists(project.join(".git").join(name)), "a new {name}");
+    }
     // The narrower line can be in the configuration or in a catalog file.
     let outcome = outcome.never_says(&["jail.write"]);
     outcome.stderr_says(&["folder", "narrower", "write", "variables"]);
@@ -3098,7 +3101,7 @@ fn place_that_one_side_names_gives_no_variable() {
     }
 
     // The checkout names the neighbor in one of the ways that git follows.
-    for way in ["file", "entry", "link", "commondir", "core.worktree"] {
+    for way in ["file", "entry", "link", "core.worktree"] {
         let folder = fx.repository(&format!("~/Projects/by-{way}"));
         let git = folder.join(".git");
         let name = |place: &Path| format!("gitdir: {}\n", place.display());
@@ -3109,10 +3112,6 @@ fn place_that_one_side_names_gives_no_variable() {
             "file" => drop(fx.write(&git, &name(&bar_git))),
             "entry" => drop(fx.write(&git, &name(&bar_git.join("worktrees/side")))),
             "link" => drop(fx.link(&bar_git, &git)),
-            "commondir" => {
-                let text = format!("{}\n", bar_git.display());
-                fx.write(git.join("commondir"), &text);
-            }
             _ => drop(fx.git(&folder, &["config", way, bar.to_str().expect("a path")])),
         }
         assert_eq!(session(&folder), "unset", "{way}");

@@ -44,8 +44,11 @@ pub enum Role {
     /// A path that opens nothing. Only the links on its way count.
     Unopened,
     /// The same for a file or a folder of a project, which is created when it is
-    /// missing. A command can rename a folder above it.
-    Guarded,
+    /// missing: a file with this text, or a folder. A command can rename a folder
+    /// above it.
+    Guarded(Option<&'static str>),
+    /// A git folder that stays in its place, where the session writes it.
+    GitFolder,
     Writable,
     /// A writable path that the program creates where it is missing.
     State(Node),
@@ -103,7 +106,7 @@ impl Role {
             self,
             Self::ReadOnly
                 | Self::Shown
-                | Self::Guarded
+                | Self::Guarded(_)
                 | Self::Secret
                 | Self::Client(_)
                 | Self::Covered(_)
@@ -188,6 +191,8 @@ pub enum Argument {
 pub struct Layout {
     /// The folders and the files to create on the host first.
     pub create: Vec<(PathBuf, Node)>,
+    /// The missing parts of each git folder: a file with its text, or a folder.
+    pub git: Vec<(PathBuf, Option<&'static str>)>,
     /// The arguments of `bwrap`, up to the command.
     pub arguments: Vec<Argument>,
     /// How many files and folders the session hides or protects.
@@ -240,7 +245,12 @@ fn views(entries: &[Entry], host: &Host<'_>) -> (Vec<Way>, Views) {
     let depends = |way: &&Way| {
         matches!(
             way.role,
-            Role::Protected | Role::Sealed | Role::Shown | Role::Unwritable | Role::Guarded
+            Role::Protected
+                | Role::Sealed
+                | Role::Shown
+                | Role::Unwritable
+                | Role::Guarded(_)
+                | Role::GitFolder
         )
     };
 
@@ -254,7 +264,8 @@ fn views(entries: &[Entry], host: &Host<'_>) -> (Vec<Way>, Views) {
     for way in others {
         match way.role {
             Role::Shown => views.show(way),
-            Role::Protected | Role::Unwritable | Role::Guarded if !views.is_writable(&way.end) => {}
+            Role::Protected | Role::Unwritable | Role::Guarded(_) | Role::GitFolder
+                if !views.is_writable(&way.end) => {}
             _ => views.add(way),
         }
     }
@@ -471,11 +482,14 @@ fn parts(path: &Path) -> VecDeque<OsString> {
 #[derive(Default)]
 struct Views {
     at: BTreeMap<PathBuf, View>,
-    /// Each place of a [`Role::Moved`] and of a [`Role::Closed`].
+    /// Each place of a [`Role::Moved`], a [`Role::Closed`], and a [`Role::GitFolder`].
     marked: BTreeSet<PathBuf>,
     /// Each place of a missing [`Role::State`] that is a file.
     files: BTreeSet<PathBuf>,
-    /// The folders in which a [`Role::Masked`] or a [`Role::Guarded`] can move.
+    /// The text that each [`Role::Guarded`] gets where it is missing.
+    texts: BTreeMap<PathBuf, Option<&'static str>>,
+    /// The folders in which a [`Role::Masked`], a [`Role::Guarded`], or a
+    /// [`Role::GitFolder`] can move.
     free: BTreeMap<PathBuf, Vec<PathBuf>>,
 }
 
@@ -510,7 +524,7 @@ impl Views {
             (Role::Private, _) => View::Private,
             (Role::Devices, _) => View::Devices,
             (Role::Processes, _) => View::Processes,
-            (Role::Protected | Role::Guarded, Node::Missing) => View::ReadOnly,
+            (Role::Protected | Role::Guarded(_), Node::Missing) => View::ReadOnly,
             (Role::State(_), Node::Missing) => View::Writable,
             (
                 Role::Masked {
@@ -531,13 +545,13 @@ impl Views {
             (Role::Sealed, _) => View::Sealed,
             (_, Node::Link(target)) => View::Link(target.clone()),
             (Role::Hidden | Role::Masked { .. }, _) => View::Hidden,
-            (Role::Writable | Role::Moved | Role::State(_), _) => View::Writable,
+            (Role::Writable | Role::Moved | Role::State(_) | Role::GitFolder, _) => View::Writable,
             (
                 Role::ReadOnly
                 | Role::Followed
                 | Role::Shown
                 | Role::Unwritable
-                | Role::Guarded
+                | Role::Guarded(_)
                 | Role::Protected
                 | Role::Projects
                 | Role::Configuration
@@ -553,8 +567,13 @@ impl Views {
                 self.free.insert(way.end.clone(), free.clone());
             }
             // SATISFIES write-set:git-hooks-stay-protected
-            Role::Guarded => {
+            Role::Guarded(text) => {
                 self.free.insert(way.end.clone(), vec!["/".into()]);
+                self.texts.insert(way.end.clone(), *text);
+            }
+            Role::GitFolder => {
+                self.free.insert(way.end.clone(), vec!["/".into()]);
+                self.marked.insert(way.end.clone());
             }
             Role::State(Node::File) => {
                 self.files.insert(way.end.clone());
@@ -744,7 +763,9 @@ impl Layout {
                 View::ReadOnly | View::Masked => is_missing && needs_mount,
                 _ => false,
             };
-            if is_created || needs_mount && shows_host && is_marked {
+            if let Some(text) = views.texts.get(&place).filter(|_| is_created) {
+                self.git.push((place.clone(), *text));
+            } else if is_created || needs_mount && shows_host && is_marked {
                 let is_file = views.files.contains(&place);
                 let kind = if is_file { Node::File } else { Node::Folder };
                 self.create.push((place.clone(), kind));
@@ -753,7 +774,8 @@ impl Layout {
                 continue;
             }
             let free = views.free.get(&place).into_iter().flatten();
-            let can_move = matches!(view, View::ReadOnly | View::Masked | View::Hidden);
+            let can_move = matches!(view, View::ReadOnly | View::Masked | View::Hidden)
+                || views.free.contains_key(&place);
             self.closed += usize::from(can_move && shows_host);
             let mut free = free.filter(|_| can_move);
             let top = place

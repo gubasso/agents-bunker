@@ -1,16 +1,18 @@
 //! The start of a session in the jail.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::adapters::bubblewrap::{Bubblewrap, Cause, End, Failure, Start, Token, Variables};
+use crate::adapters::git::is_own;
 use crate::catalog::check::Agent;
 use crate::catalog::entries::{Catalog, Kind};
 use crate::catalog::types::AgentFile;
 use crate::config::types::Processes;
 use crate::config::values::{Scope, Values};
 use crate::context::{Context, JAIL};
+use crate::domain::commondir::{OWN, line_against};
 use crate::domain::key::printable;
 use crate::domain::layout::{
     Argument, Entry, Host, Node, Open, Refusal, Role, behind_links, broken_link, layout,
@@ -125,7 +127,8 @@ pub fn start(
             *path = folders.real(path);
         }
     }
-    for (path, _) in &mut layout.create {
+    let of_git = layout.git.iter_mut().map(|(path, _)| path);
+    for path in layout.create.iter_mut().map(|(path, _)| path).chain(of_git) {
         // The last name stays: a folder of the sessions needs an entry to mount on.
         if let (Some(above), Some(name)) = (path.parent(), path.file_name()) {
             *path = folders.real(above).join(name);
@@ -1182,7 +1185,7 @@ impl<'a> Paths<'a> {
         let open = open.chain(top.filter(|it| *it == start).cloned());
         let checkouts = self.checkouts(open.collect(), &set.places, &kept);
         entries.extend(set.entries());
-        entries.extend(self.guards(checkouts, &mut set.notes));
+        entries.extend(self.guards(checkouts, &set.places, &mut set.notes)?);
         for text in [STATE, DATA] {
             let own = place(self.context, text)?.unwrap_or_default();
             let own = real(&own, true, &node).0;
@@ -1347,12 +1350,18 @@ impl<'a> Paths<'a> {
     }
 
     /// The hooks, the configuration, and the listed files of these checkouts. `notes` gets
-    /// each one that a link leads away.
+    /// each one that a link leads away, and one line on each repository with no protected
+    /// `commondir`. It names the one of the start folder, which is in `places`, first.
     /// SATISFIES write-set:git-hooks-stay-protected
     /// SATISFIES write-set:protected-files-join-the-guard
-    fn guards(&self, checkouts: BTreeSet<PathBuf>, notes: &mut Vec<String>) -> Vec<Entry> {
+    fn guards(
+        &self,
+        checkouts: BTreeSet<PathBuf>,
+        places: &[PathBuf],
+        notes: &mut Vec<String>,
+    ) -> Result<Vec<Entry>, AppError> {
         let node = |path: &Path| self.node(path);
-        let mut paths = BTreeSet::new();
+        let (mut paths, mut entries, mut open) = (BTreeSet::new(), Vec::new(), BTreeMap::new());
         for top in checkouts {
             let link = top.join(".git");
             let git = match node(&link) {
@@ -1371,17 +1380,64 @@ impl<'a> Paths<'a> {
             let entry = git.as_deref().filter(|it| is_entry(it, &node));
             // Git could not remove a linked worktree with a closed file.
             if entry.is_none() && node(&link) != Node::Missing {
-                paths.extend(self.guarded.iter().map(|name| (top.join(name), false)));
+                let listed = self.guarded.iter();
+                paths.extend(listed.map(|name| (top.join(name), false, None)));
             }
             let git = entry
                 .and_then(|it| it.ancestors().nth(2))
                 .or(git.as_deref());
             if let Some(git) = git.filter(|it| node(it) != Node::Missing) {
-                paths.extend([(git.join("hooks"), true), (git.join("config"), false)]);
+                paths.extend([
+                    (git.join("hooks"), true, None),
+                    (git.join("config"), false, None),
+                    (git.join("config.worktree"), true, Some("")),
+                ]);
+                if real(git, false, &node) == (git.to_owned(), Node::Folder) {
+                    let (config, common) = (git.join("config"), git.join("commondir"));
+                    let content = |it: &Path| self.context.files.content(&self.folders.real(it));
+                    let found = content(&config).map(|text| line_against(&text));
+                    let config = shown(&config);
+                    // No value of the line, because an address can hold a token.
+                    let cause = |(_, number): (bool, usize)| {
+                        format!(
+                            "line {number} of {config} has a key `worktree`, a `bare` that is not \
+                             plainly `false`, an include, a `]` in a name, a text behind a header, \
+                             a last backslash, or no form of git"
+                        )
+                    };
+                    let unread = || Some(format!("the program cannot read {config}"));
+                    let why = found.map_or_else(unread, |found| found.map(cause));
+                    let is_there = node(&common) != Node::Missing;
+                    if is_there && (why.is_some() || !is_own(|| content(&common))) {
+                        let message = format!("{} can mislead git", shown(&common));
+                        let nothing = why.map(|why| format!("none: {why}. Change it on the host"));
+                        let then = nothing.as_deref().unwrap_or("the right one");
+                        let next = format!("delete it. The next start creates {then}");
+                        return Err(AppError::Refused { message, next });
+                    }
+                    // The rule protects no git folder of a submodule.
+                    let mut above = git.ancestors().filter(|it| it.ends_with("modules"));
+                    let is_inner = above.any(|it| node(&it.with_file_name("HEAD")) == Node::File);
+                    let is_silent = is_inner || found.flatten().is_some_and(|it| it.0);
+                    let key = (!places.contains(&top), common.clone());
+                    match why {
+                        None => drop(paths.insert((common, true, Some(OWN)))),
+                        Some(why) if !is_silent => drop(open.insert(key, why)),
+                        Some(_) => {}
+                    }
+                    let (path, role) = (git.to_owned(), Role::GitFolder);
+                    entries.push(Entry { path, role });
+                }
             }
         }
-        let mut entries = Vec::new();
-        for (path, is_created) in paths {
+        if let Some(((_, common), why)) = open.first_key_value() {
+            let (common, others) = (shown(common), open.len() - 1);
+            notes.push(format!(
+                "a session can create {common} and mislead git on the host, because {why}. The \
+                 number of other such repositories is {others}"
+            ));
+        }
+        for (path, is_created, text) in paths {
             let (end, found) = real(&path, false, &node);
             if end != path || matches!(found, Node::Link(_)) {
                 notes.push(format!(
@@ -1390,11 +1446,11 @@ impl<'a> Paths<'a> {
                     shown(&path)
                 ));
             } else if is_created || found != Node::Missing {
-                let role = Role::Guarded;
+                let role = Role::Guarded(text);
                 entries.push(Entry { path, role });
             }
         }
-        entries
+        Ok(entries)
     }
 
     /// Adds a path of a list. A variable that is not set adds nothing.
@@ -1540,6 +1596,9 @@ mod tests {
         }
         fn line(&self, path: &Path) -> Option<String> {
             self.0.line(path)
+        }
+        fn content(&self, path: &Path) -> Option<Vec<u8>> {
+            self.0.content(path)
         }
         fn names(&self, folder: &Path) -> io::Result<Vec<OsString>> {
             self.0.names(folder)
@@ -3003,7 +3062,11 @@ mod tests {
                 assert_eq!(bound(&layout, &path), Some(option), "{start:?} {path}");
             }
             let hooks = PathBuf::from(inside(&format!("{git}/hooks")));
-            assert!(layout.create.contains(&(hooks, Node::Folder)), "{start:?}");
+            let config = PathBuf::from(inside(&format!("{git}/config.worktree")));
+            assert!(layout.git.contains(&(hooks, None)), "{start:?}");
+            assert!(layout.git.contains(&(config, Some(""))), "{start:?}");
+            let folder = Argument::Open(inside(git).into());
+            assert!(layout.arguments.contains(&folder), "{start:?}");
             assert!(notes.is_empty(), "{notes:?}");
         }
     }
@@ -3167,6 +3230,140 @@ mod tests {
                 let hidden = Argument::Text("/h/Projects/hidden".into());
                 assert!(layout.arguments.contains(&hidden), "{line} {start:?}");
             }
+        }
+    }
+
+    /// VERIFIES write-set:git-hooks-stay-protected
+    #[test]
+    fn a_repository_with_no_protected_commondir_has_one_note() {
+        const TOKEN: &str = "made-up-token";
+        let other = format!("[core]\n\tbare = true\n[a]\n\tworktree = {TOKEN}\n");
+        // The two configurations, and the parts of the note.
+        for (a, b, parts) in [
+            ("", "[core]\n\tbare = true\n", &[][..]),
+            ("", &other, &["/b/.git/config", "line 4 ", "is 0"]),
+            (&other, &other, &["/a/.git/config", "line 4 ", "is 1"]),
+        ] {
+            let files = user("[jail]\nwrite = [\"~/Projects/g/\"]\n")
+                .with("/h/Projects/g/a/.git/config", a)
+                .with("/h/Projects/g/b/.git/config", b);
+            let lay = |files: &FakeFiles| {
+                laid_out(files, &FakeGit(None), Path::new("/h"), Path::new(FOO))
+            };
+            let (layout, notes) = lay(&files);
+            let made = layout.expect("a layout").git;
+            let is_made = |top: &str| {
+                let path = PathBuf::from(format!("/h/Projects/g/{top}/.git/commondir"));
+                made.contains(&(path, Some(OWN)))
+            };
+            assert_eq!([is_made("a"), is_made("b")], [a.is_empty(), false]);
+            assert_eq!(notes.len(), usize::from(!parts.is_empty()), "{notes:?}");
+            let note = notes.concat();
+            assert!(parts.iter().all(|part| note.contains(part)), "{note}");
+
+            // One that is there stops the start, and names the line too.
+            let files = files.with("/h/Projects/g/b/.git/commondir", OWN);
+            let refused = start_in(&files, FOO, &[]).err().expect("no start");
+            let text = format!("{refused} {}", refused.next());
+            assert!(text.contains("/b/.git/commondir"), "{text}");
+            assert!(text.contains("/b/.git/config"), "{text}");
+            // The stop names the second cause of a bare repository too.
+            let line = if b == other { "line 4 " } else { "line 2 " };
+            assert!(text.contains(line), "{text}");
+            assert!(text.contains("Change it on the host"), "{text}");
+            assert!(!format!("{note}{text}").contains(TOKEN), "{note} {text}");
+        }
+    }
+
+    /// VERIFIES write-set:git-hooks-stay-protected
+    #[test]
+    fn a_start_beside_a_too_large_configuration_keeps_each_protection() {
+        const RO: &str = "--ro-bind-fd";
+        let home = Home::new("", &[]);
+        home.write("Projects/foo/.git/HEAD", "ref: refs/heads/a\n");
+        home.write("Projects/foo/.git/objects/a", "");
+        home.write("Projects/foo/.git/index", "");
+        home.write(
+            "Projects/foo/.git/worktrees/fix/gitdir",
+            "../../../../foo@fix/.git\n",
+        );
+        home.write(
+            "Projects/foo@fix/.git",
+            "gitdir: ../foo/.git/worktrees/fix\n",
+        );
+        home.write("Projects/foo/inside/a", "");
+        home.write("Projects/foo/.git/config", "");
+        let path = |name: &str| home.path("Projects").join(name);
+        let config = std::fs::File::options()
+            .write(true)
+            .open(path("foo/.git/config"));
+        config.expect("a file").set_len(1 << 40).expect("a size");
+        // Elsewhere than in the main checkout, no command can write in the git folder.
+        for (start, index) in [("foo", "--bind-fd"), ("foo/inside", RO), ("foo@fix", RO)] {
+            let host = home.path("");
+            let (layout, notes) = laid_out(&HostFiles, &HostGit, &host, &path(start));
+            let layout = layout.expect("a layout");
+            for (name, option) in [
+                ("hooks/new", RO),
+                ("config", RO),
+                ("config.worktree", RO),
+                ("index", index),
+            ] {
+                let place = path("foo/.git").join(name);
+                let found = bound(&layout, place.to_str().expect("a path"));
+                assert_eq!(found, Some(option), "{start} {name}");
+            }
+            let is_held = layout.arguments.contains(&Argument::Open(path("foo/.git")));
+            assert_eq!(is_held, start == "foo", "{start}");
+            let is_told = notes.iter().any(|it| it.contains("cannot read"));
+            assert_eq!(is_told, start != "foo/inside", "{start}: {notes:?}");
+        }
+    }
+
+    /// VERIFIES write-set:git-hooks-stay-protected
+    #[test]
+    fn a_configuration_that_does_not_open_allows_no_commondir() {
+        let files = user("[jail]\nwrite = [\"~/Projects/bar/\"]\n")
+            .with("/h/Projects/bar/.git/commondir", OWN);
+        let refused = start_in(&files, FOO, &[]).err().expect("no start");
+        assert_eq!(refused.kind(), "invalid-config");
+        let next = "cannot read /h/Projects/bar/.git/config. Change it on the host";
+        assert!(refused.next().contains(next), "{}", refused.next());
+    }
+
+    /// VERIFIES write-set:git-hooks-stay-protected
+    #[test]
+    fn the_note_names_the_repository_of_the_start_folder_first() {
+        const OTHER: &str = "[core]\n\tworktree = a\n";
+        let inside = |path: &str| format!("/h/Projects/{path}");
+        // The git folder of the start, and the parts of the note. The program protects
+        // the one of a submodule with no promise, so no note names it.
+        for (git, parts) in [
+            ("z/.git", ["/z/.git/commondir", "is 1"]),
+            ("top/.git/modules/z", ["/g/a/.git/commondir", "is 0"]),
+        ] {
+            let mut files = user("[jail]\nwrite = [\"~/Projects/g/\"]\n")
+                .with(&inside("g/a/.git/config"), OTHER)
+                .with(&inside("top/.git/HEAD"), "")
+                .with(&inside(&format!("{git}/config")), OTHER)
+                .with(&inside(&format!("{git}/worktrees/fix/gitdir")), "")
+                .with(
+                    &inside("z@fix/.git"),
+                    format!("gitdir: ../{git}/worktrees/fix"),
+                );
+            if git != "z/.git" {
+                files = files.with(&inside("z/.git"), format!("gitdir: ../{git}"));
+            }
+            let start = PathBuf::from(inside("z"));
+            let git = FakeGit(Some(Repository {
+                main: start.clone(),
+                places: ["z", git, "z@fix"].map(|it| inside(it).into()).into(),
+                ..Repository::default()
+            }));
+            let (_, notes) = laid_out(&files, &git, Path::new("/h"), &start);
+            assert_eq!(notes.len(), 1, "{notes:?}");
+            let is_named = parts.iter().all(|part| notes[0].contains(part));
+            assert!(is_named, "{notes:?}");
         }
     }
 

@@ -4,15 +4,18 @@
 //! repository, and git gets only the text of its settings.
 
 use std::collections::BTreeMap;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::thread;
+use std::time::Duration;
 
 use rustix::fs::OFlags;
 
 use super::bubblewrap::open;
 use super::files::{Files as _, HostFiles};
+use crate::domain::commondir::OWN;
 use crate::domain::layout::{self, Node, real_place};
 
 /// What the program needs to know about a repository.
@@ -182,16 +185,38 @@ fn real(path: &Path, projects: &[PathBuf]) -> Option<PathBuf> {
     real_place(path, projects, &|path| HostFiles.node(path))
 }
 
-/// Opens a file with no link followed. A pipe in its place has no content.
+/// Opens a file of git with no link followed. A session can put a pipe or a file of any
+/// size in its place, so only a regular file of a usual size counts.
 fn file(path: &Path) -> Option<File> {
+    const MOST: u64 = 1 << 20;
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    open(path, flags).ok().map(File::from)
+    let file = File::from(open(path, flags).ok()?);
+    let is_usual = |found: Metadata| found.is_file() && found.len() <= MOST;
+    file.metadata().is_ok_and(is_usual).then_some(file)
 }
 
-/// The one line of a file. A session can write a file of any size, so only a start counts.
+/// The one line of a file. Only a start of the file counts.
 pub fn text(path: &Path) -> Option<String> {
     let text = io::read_to_string(file(path)?.take(8192)).ok()?;
     Some(text.trim_end_matches('\n').to_owned())
+}
+
+/// The whole content of a file.
+pub fn content(path: &Path) -> Option<Vec<u8>> {
+    let bytes = io::BufReader::new(file(path)?).bytes();
+    bytes.collect::<io::Result<_>>().ok()
+}
+
+/// Tells whether a `commondir` names its own folder. Another first start can be between the
+/// creation of the file and its content, so a part of it gets a second look.
+/// SATISFIES write-set:git-hooks-stay-protected
+pub fn is_own(look: impl Fn() -> Option<Vec<u8>>) -> bool {
+    let mut found = look();
+    if found.as_ref().is_some_and(|it| it.len() < OWN.len()) {
+        thread::sleep(Duration::from_millis(100));
+        found = look();
+    }
+    found.is_some_and(|it| it == OWN.as_bytes())
 }
 
 /// The first value of each setting of a git folder, or nothing where git cannot read
@@ -233,7 +258,10 @@ pub mod fake {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::fs;
+
+    use rustix::fs::Mode;
 
     use super::*;
 
@@ -513,6 +541,51 @@ mod tests {
             let found = HostGit.repository(&folder, &projects).expect("git");
             let found = found.map_or(folder, |found| found.main);
             assert_eq!(found, projects[0].join(main), "{git} {file}");
+        }
+    }
+
+    /// VERIFIES write-set:git-hooks-stay-protected
+    #[test]
+    fn a_file_that_another_start_writes_gets_a_second_look() {
+        for (first, second, is_right) in [
+            ("./\n", "", true),
+            ("", "./\n", true),
+            ("./", "./\n", true),
+            ("", "", false),
+            (".", "..\n", false),
+            ("..\n", "./\n", false),
+        ] {
+            let looks = Cell::new(0);
+            let look = || {
+                let before = looks.replace(looks.get() + 1);
+                Some(if before == 0 { first } else { second }.into())
+            };
+            assert_eq!(is_own(look), is_right, "{first:?} {second:?}");
+        }
+        assert!(!is_own(|| None));
+    }
+
+    /// VERIFIES write-set:git-hooks-stay-protected
+    #[test]
+    fn only_a_regular_file_of_a_usual_size_counts() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = folder.path().canonicalize().expect("a folder");
+        for name in ["config", "commondir"] {
+            let path = root.join(name);
+            fs::write(&path, OWN).expect("a file");
+            let file = File::options().write(true).open(&path).expect("a file");
+            assert!(is_own(|| content(&path)), "{name}");
+            file.set_len(1 << 20).expect("a size");
+            assert_eq!(content(&path).map(|it| it.len()), Some(1 << 20), "{name}");
+            for size in [(1 << 20) + 1, 1 << 40] {
+                file.set_len(size).expect("a size");
+                assert_eq!(content(&path), None, "{name}");
+            }
+
+            // A pipe with no writer looks like an empty file.
+            let pipe = root.join(format!("{name}-pipe"));
+            rustix::fs::mkfifoat(rustix::fs::CWD, &pipe, Mode::RWXU).expect("a pipe");
+            assert_eq!(content(&pipe), None, "{name}");
         }
     }
 

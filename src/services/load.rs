@@ -753,6 +753,37 @@ mod tests {
         })
     }
 
+    /// The text of a message with no wrong path of a client file, which it can quote.
+    fn text_beside_a_path(key: &str, mut problem: Problem) -> String {
+        let is_path = key == "session_files" && problem.key.0.last().is_some_and(|it| it == "path");
+        if let (true, Fault::Wrong { value, .. }) = (is_path, &mut problem.fault) {
+            *value = None;
+        }
+        format!("{} {}", problem.message(), problem.next())
+    }
+
+    /// VERIFIES config:unknown-key-is-an-error
+    #[test]
+    fn a_message_quotes_only_the_path_of_a_client_file() {
+        let load = |text: String| {
+            let files = user("tools = [\"a\"]").with(&format!("{FOLDER}/tools/a.toml"), text);
+            load_files(&files, false).expect_err("a mistake")
+        };
+        let quotes = |problem: &Problem| problem.message().contains(PLANTED);
+        let entry = format!("{{ path = \"{PLANTED}\", content = [\"{PLANTED}\"] }}");
+        let problems = load(format!("session_files = [{entry}]\n"));
+        assert_eq!(problems.iter().filter(|it| quotes(it)).count(), 1);
+        for problem in problems {
+            assert!(!shows_a_value(&text_beside_a_path(
+                "session_files",
+                problem
+            )));
+        }
+        // The same names in another key get no quote.
+        let problems = load(format!("git_config = [{entry}]\n"));
+        assert!(!problems.iter().any(quotes), "{problems:?}");
+    }
+
     fn shows_a_value(text: &str) -> bool {
         text.contains(PLANTED) || text.contains(PLANTED_DIGITS) || text.contains("fb4f")
     }
@@ -847,7 +878,7 @@ mod tests {
             let problems = load_files(&files, false).expect_err("a mistake");
             for problem in problems {
                 prop_assert_ne!(&problem.fault, &Fault::Refused);
-                let text = format!("{} {}", problem.message(), problem.next());
+                let text = text_beside_a_path(key, problem);
                 prop_assert!(!shows_a_value(&text), "{text}");
             }
         }

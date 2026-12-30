@@ -448,7 +448,7 @@ impl Fixture {
         fixture
     }
 
-    fn search_path(&self) -> String {
+    pub fn search_path(&self) -> String {
         let host = ["env", "bash", "git", "grep", "sed", "bwrap", "rclone"]
             .map(|name| host_tool(name).parent().expect("a folder").to_owned());
         let mut folders = vec![self.bin.clone(), test_tools()];

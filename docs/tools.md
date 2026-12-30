@@ -41,7 +41,15 @@ The sessions of all projects share these caches. So a package that one session c
 
 ### The interpreters of uv
 
-A session uses the interpreters of uv from the host and installs none. If one is missing, uv says so at once. Install it on the host, one time for all projects:
+A session uses the interpreters of uv from the host and installs none. One can be missing, for example when a project changes its `.python-version` to a version that the host does not have. uv 0.14.0 then stops with this message:
+
+```text
+error: No interpreter found for Python 3.12.1 in managed installations or search path
+
+hint: A managed Python download is available for Python 3.12.1, but Python downloads are set to 'never'
+```
+
+Install the version on the host, one time for all projects:
 
 ```bash
 uv python install <version>

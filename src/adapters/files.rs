@@ -20,6 +20,8 @@ pub trait Files {
     /// The one line of a file of git, which a session can replace. No link on the
     /// way counts, and a pipe has no content.
     fn line(&self, path: &Path) -> Option<String>;
+    /// The whole content of such a file.
+    fn content(&self, path: &Path) -> Option<Vec<u8>>;
     /// The names in a folder.
     fn names(&self, folder: &Path) -> io::Result<Vec<OsString>>;
     /// Each entry of a folder, and whether it is a folder itself. No link on the way
@@ -46,6 +48,10 @@ impl Files for HostFiles {
 
     fn line(&self, path: &Path) -> Option<String> {
         super::git::text(path)
+    }
+
+    fn content(&self, path: &Path) -> Option<Vec<u8>> {
+        super::git::content(path)
     }
 
     fn names(&self, folder: &Path) -> io::Result<Vec<OsString>> {
@@ -215,6 +221,10 @@ pub mod fake {
         fn line(&self, path: &Path) -> Option<String> {
             let text = String::from_utf8(self.read(path).ok()?).ok()?;
             Some(text.trim_end_matches('\n').to_owned())
+        }
+
+        fn content(&self, path: &Path) -> Option<Vec<u8>> {
+            self.read(path).ok()
         }
 
         fn names(&self, folder: &Path) -> io::Result<Vec<OsString>> {

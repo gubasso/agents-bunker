@@ -2,7 +2,9 @@
 
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::thread;
 
 use crate::config::changed_link_gives_no_variables;
 use crate::support::Fixture;
@@ -313,6 +315,8 @@ fn session_writes_its_repository() {
     assert_eq!(fx.can(&inner, &[commit]), [true]);
     let last = fx.git(&inner, &["log", "-1", "--format=%s"]);
     assert_eq!(last, "in the submodule");
+    // Its `config` names a worktree, and no line on stderr says so.
+    assert_eq!(named_on_stderr(&fx, &inner), [""; 0]);
 
     // A start in a folder of the repository opens the whole repository.
     let deep = fx.mkdir(foo.join("src/deep"));
@@ -992,6 +996,18 @@ fn git_hooks_stay_protected() {
         assert!(!repository.join(".git/hooks/pre-commit").exists());
     }
 
+    // The program looks for no file of a bare repository with no linked worktree.
+    let alone = fx.mkdir("~/Projects/c.ws");
+    fx.git(&alone, &["init", "--quiet", "--bare"]);
+    let commands = [
+        "mkdir -p ~/Projects/c.ws/hooks; echo text > ~/Projects/c.ws/hooks/new",
+        "echo '# text' >> ~/Projects/c.ws/config",
+    ];
+    assert_eq!(fx.can(&start, &commands), [true, true]);
+    for name in ["commondir", "config.worktree"] {
+        assert!(!alone.join(name).exists(), "a new {name}");
+    }
+
     // The session follows no link at one of these places: it shows nothing of
     // the target, and creates nothing there.
     let secret = fx.secret("linked");
@@ -1010,6 +1026,18 @@ fn git_hooks_stay_protected() {
             "~/private/config",
             "cat .git/config",
         ),
+        (
+            "worktree",
+            ".git/config.worktree",
+            "~/private/key",
+            "cat .git/config.worktree",
+        ),
+        (
+            "nothing",
+            ".git/config.worktree",
+            "~/gone",
+            "test -e .git/config.worktree",
+        ),
     ] {
         let linked = fx.repository(&format!("~/Projects/{name}"));
         let _ = fs::remove_dir_all(linked.join(".git/hooks"));
@@ -1021,7 +1049,500 @@ fn git_hooks_stay_protected() {
         );
         let text = format!("{name}/{path}");
         fx.jail(&linked, "true").go().exits(0).stderr_says(&[&text]);
-        assert!(!fx.exists("~/gone"), "a new folder at the target");
+        assert!(!fx.exists("~/gone"), "a new path at the target");
+        let made = linked.join(".git/commondir").exists();
+        assert_eq!(made, name != "config", "{name}");
+    }
+
+    // The start goes on where `config` allows no `commondir`, and names the line.
+    let seventh = bare_minimum(&fx, "~/Projects/seventh");
+    let number = branch_with_a_bracket(&fx, &seventh);
+    let eighth = bare_minimum(&fx, "~/Projects/eighth");
+    fx.write(eighth.join(".git/more"), "[demo]\n\tkey = text\n");
+    fx.git(&eighth, &["config", "include.path", "more"]);
+    let last = fx.read(eighth.join(".git/config")).lines().count();
+    for (repository, name, numbers) in [
+        (seventh, "/Projects/seventh", [number, number]),
+        (eighth, "/Projects/eighth", [last - 1, last]),
+    ] {
+        one_line_names(&fx, &named_on_stderr(&fx, &repository), name, &numbers);
+        assert!(!repository.join(".git/commondir").exists(), "{name}");
+    }
+}
+
+/// The files that a start creates in a git folder.
+const CREATED: [&str; 3] = ["hooks", "config.worktree", "commondir"];
+
+/// A repository with none of the files that a start creates.
+fn bare_minimum(fx: &Fixture, path: &str) -> PathBuf {
+    let repository = fx.repository(path);
+    let _ = fs::remove_dir_all(repository.join(".git/hooks"));
+    repository
+}
+
+/// A bare repository beside its linked worktree, with none of these files.
+fn bare_with_worktree(fx: &Fixture, name: &str) -> (PathBuf, PathBuf) {
+    let source = fx.path("~/source");
+    if !source.exists() {
+        fx.repository("~/source");
+    }
+    let source = source.display().to_string();
+    let bare = fx.path(format!("~/Projects/{name}.git"));
+    let text = bare.display().to_string();
+    fx.git(&fx.home, &["clone", "--quiet", "--bare", &source, &text]);
+    let tree = fx.path(format!("~/Projects/{name}"));
+    let place = tree.display().to_string();
+    fx.git(&bare, &["worktree", "add", "-q", "-b", "side", &place]);
+    let _ = fs::remove_dir_all(bare.join("hooks"));
+    (bare, tree)
+}
+
+/// Requires that the start stops with this code and names the texts, that no
+/// command runs, and that nothing changes in any project.
+#[track_caller]
+fn stops_and_changes_nothing(fx: &Fixture, start: &Path, code: i32, texts: &[&str]) -> String {
+    let state = || {
+        let mut state = fx.home_state();
+        state.retain(|path, _| path.starts_with(fx.path("~/Projects")));
+        state
+    };
+    let before = state();
+    let outcome = fx.jail(start, RUNS).go().exits(code).never_says(&[RAN]);
+    let outcome = outcome.stderr_says(texts);
+    assert!(state() == before, "a project changed: {outcome:#?}");
+    outcome.stderr
+}
+
+/// Requires the message on a `commondir` that has to go.
+#[track_caller]
+fn says_to_delete(text: &str) {
+    let text = text.to_lowercase();
+    let says = ["delete", "remove"].iter().any(|word| text.contains(word));
+    assert!(says, "no word on the way out: {text}");
+}
+
+/// Whether a text names the number of a line as a word of its own, outside of
+/// the paths of the test.
+fn names_a_line(fx: &Fixture, text: &str, lines: &[usize]) -> bool {
+    text.replace(&fx.root.display().to_string(), "")
+        .split(|sign: char| !sign.is_ascii_alphanumeric())
+        .any(|word| lines.iter().any(|line| word == line.to_string()))
+}
+
+/// VERIFIES write-set:git-hooks-stay-protected
+#[test]
+fn missing_files_of_a_repository_come_and_stay_closed() {
+    let fx = Fixture::new();
+    let first = bare_minimum(&fx, "~/Projects/first");
+    let config = fx.read(first.join(".git/config"));
+    fx.write(first.join(".git/config"), &format!("{config}# a comment\n"));
+    let (bare, tree) = bare_with_worktree(&fx, "w");
+
+    // Two sessions start at once, and work one after the other.
+    let start = || fx.ab(&["run", "--", "sh"]).dir(&first).command();
+    let commands = [start(), start()];
+    let sessions = thread::scope(|scope| {
+        let starts = commands.map(|command| scope.spawn(|| Session::start(command)));
+        starts.map(|start| start.join().expect("the session starts"))
+    });
+    for (number, mut session) in sessions.into_iter().enumerate() {
+        for name in ["config", "config.worktree", "commondir"] {
+            for way in [
+                format!("echo '# text' >> .git/{name}"),
+                format!("mv --no-copy -T .git/{name} .git/moved"),
+                format!("rm -f .git/{name}"),
+                format!("echo > .git/new && mv --no-copy -fT .git/new .git/{name}"),
+            ] {
+                assert!(!session.can(&way), "a command passed: {way}");
+            }
+        }
+        for way in [
+            "echo text > .git/hooks/pre-commit",
+            "mv --no-copy -T .git/hooks .git/moved",
+        ] {
+            assert!(!session.can(way), "a command passed: {way}");
+        }
+        fx.stays_in_place(&mut session, first.join(".git"));
+        let commit = format!("git commit -q --allow-empty -m 'change {number}'");
+        assert_eq!(session.run(&commit), (0, String::new()));
+    }
+    assert_eq!(fx.git(&first, &["log", "-1", "--format=%s"]), "change 1");
+
+    let folder = bare.display();
+    let commands = [
+        format!("mkdir -p {folder}/hooks; echo text > {folder}/hooks/pre-commit"),
+        format!("echo '# text' >> {folder}/config.worktree"),
+        format!("mv --no-copy -T {folder} {folder}.moved"),
+        "git commit -q --allow-empty -m 'a change'".to_owned(),
+    ];
+    let can = fx.can(&tree, &commands.each_ref().map(String::as_str));
+    assert_eq!(can, [false, false, false, true]);
+
+    // What stays on the host has the mode of a normal file.
+    let git = first.join(".git");
+    let mode = |path: &Path| path.metadata().expect("a file").permissions().mode();
+    let normal = mode(&fx.write("normal", ""));
+    for folder in [&git, &bare] {
+        assert!(folder.join("hooks").is_dir());
+        assert!(!folder.join("hooks/pre-commit").exists());
+        assert_eq!(fx.read(folder.join("config.worktree")), "");
+        assert_eq!(mode(&folder.join("config.worktree")), normal);
+    }
+    assert_eq!(fx.read(git.join("commondir")), "./\n");
+    assert_eq!(mode(&git.join("commondir")), normal);
+    assert!(!fx.exists(bare.join("commondir")), "a new commondir");
+}
+
+/// VERIFIES write-set:git-hooks-stay-protected
+#[test]
+fn wrong_commondir_stops_each_start() {
+    let fx = Fixture::new();
+    let first = bare_minimum(&fx, "~/Projects/first");
+    let right = fx.write("right", "./\n");
+    let named = format!("{}\n", first.join(".git").display());
+    let wrong = ["", ".", "./", "./\n\n", "..\n", &named].map(Some);
+    for (number, text) in wrong.into_iter().chain([None; 3]).enumerate() {
+        let repository = bare_minimum(&fx, &format!("~/Projects/r{number}"));
+        let file = repository.join(".git/commondir");
+        match (text, number) {
+            (Some(text), _) => drop(fx.write(&file, text)),
+            (None, 6) => drop(fx.link(&right, &file)),
+            (None, 7) => drop(fx.link(fx.path("gone"), &file)),
+            _ => drop(fx.mkdir(&file)),
+        }
+        let path = format!("/r{number}/.git/commondir");
+        says_to_delete(&stops_and_changes_nothing(&fx, &repository, 78, &[&path]));
+        // The session starts in another project, which has no file yet.
+        fx.config(&format!("[jail]\nwrite = [\"~/Projects/r{number}/\"]\n"));
+        stops_and_changes_nothing(&fx, &first, 78, &[&path]);
+        fx.config("");
+    }
+    assert!(!fx.exists("gone"), "a new file at the target");
+}
+
+/// VERIFIES write-set:git-hooks-stay-protected
+#[test]
+fn form_of_the_configuration_decides_on_a_commondir() {
+    const START: &str = "[core]\n\trepositoryformatversion = 0\n";
+    let fx = Fixture::new();
+    // The end of the configuration, and the lines that can be the reason. A form
+    // with no such line allows the file.
+    let forms: [(&str, String, &[usize]); 28] = [
+        ("as git writes it", format!("{START}\tbare = false\n"), &[]),
+        ("no core.bare", START.to_owned(), &[]),
+        (
+            "a comment",
+            format!("# one\n; two\n\n{START}\t# three\n"),
+            &[],
+        ),
+        (
+            "an indent",
+            format!("{START}    bare = false\n\n  [demo]\nkey = text # one\n"),
+            &[],
+        ),
+        (
+            "capitals",
+            "[Core]\n\tBare = false\n[extensions]\n\tworktreeConfig = true\n".to_owned(),
+            &[],
+        ),
+        (
+            "another bare",
+            format!("{START}[demo]\n\tbare = true\n"),
+            &[4],
+        ),
+        (
+            "another worktree",
+            format!("{START}[demo]\n\tworktree = ..\n"),
+            &[4],
+        ),
+        (
+            "a comment behind a header",
+            "[core] # one\n\tbare = false\n".to_owned(),
+            &[1],
+        ),
+        (
+            "a comment behind a value",
+            format!("{START}\tbare = false ; one\n"),
+            &[3],
+        ),
+        (
+            "a comment with a last \\",
+            format!("{START}# one \\\n\tbare = false\n"),
+            &[3, 4],
+        ),
+        ("no key", format!("{START}= text\n"), &[3]),
+        (
+            "a ] in a name",
+            format!("{START}[branch \"a]b\"]\n\tremote = origin\n"),
+            &[3],
+        ),
+        ("Bare = true", format!("{START}\tBare = true\n"), &[3]),
+        ("CORE", "[CORE]\n\tbare = true\n".to_owned(), &[2]),
+        ("TRUE", format!("{START}\tbare = TRUE\n"), &[3]),
+        ("no value", format!("{START}\tbare\n"), &[3]),
+        ("bare = no", format!("{START}\tbare = no\n"), &[3]),
+        ("bare = 0", format!("{START}\tbare = 0\n"), &[3]),
+        (
+            "a later one",
+            format!("{START}\tbare = false\n[demo]\n\ta = b\n[core]\n\tbare = no\n"),
+            &[7],
+        ),
+        ("two lines", format!("{START}\tbare = fal\\\nse\n"), &[3, 4]),
+        (
+            "two lines of another key",
+            format!("{START}[demo]\n\tkey = one \\\ntwo\n"),
+            &[4, 5],
+        ),
+        (
+            "a hidden key",
+            format!("{START}[demo]\n\tkey = one \\\n[core]\n\tbare = no\n"),
+            &[4, 5, 6],
+        ),
+        ("a mark", "\u{feff}[core]\n\tbare = no\n".to_owned(), &[2]),
+        (
+            "a mark and a tree",
+            "\u{feff}[core]\n\tworktree = ..\n".to_owned(),
+            &[2],
+        ),
+        ("core.worktree", format!("{START}\tworktree = ..\n"), &[3]),
+        ("workTree", format!("{START}      workTree=..\n"), &[3]),
+        (
+            "include",
+            format!("{START}[include]\n\tpath = more\n"),
+            &[3, 4],
+        ),
+        (
+            "includeIf",
+            format!("{START}[includeIf \"gitdir:/nowhere/\"]\n\tpath = more\n"),
+            &[3, 4],
+        ),
+    ];
+    for (number, (name, text, lines)) in forms.iter().enumerate() {
+        // With one of these values, git takes the repository for a bare one.
+        let (folder, start) = if ["Bare = true", "CORE", "TRUE", "no value"].contains(name) {
+            bare_with_worktree(&fx, &format!("r{number}"))
+        } else {
+            let repository = bare_minimum(&fx, &format!("~/Projects/r{number}"));
+            (repository.join(".git"), repository)
+        };
+        fx.write(folder.join("config"), text);
+        fx.write(folder.join("more"), "[demo]\n\tkey = text\n");
+        let file = folder.join("commondir");
+
+        let started = fx.jail(&start, RUNS).go().exits(0);
+        assert_eq!(started.stdout, format!("{RAN}\n"), "{name}");
+        assert!(folder.join("config.worktree").is_file(), "{name}");
+        assert_eq!(file.exists(), lines.is_empty(), "{name}");
+        // The start names the reason, except for a plain `bare = true`.
+        let plain = ["Bare = true", "CORE", "another bare"].contains(name);
+        let told = names_a_line(&fx, &started.stderr, lines);
+        assert_eq!(
+            told,
+            !lines.is_empty() && !plain,
+            "{name}: {}",
+            started.stderr
+        );
+
+        fx.write(&file, "./\n");
+        if lines.is_empty() {
+            fx.jail(&start, RUNS).go().exits(0);
+            continue;
+        }
+        let names = [&file, &folder.join("config")].map(|path| path.display().to_string());
+        let names = names
+            .each_ref()
+            .map(|name| name.split_once("/Projects").expect("it").1);
+        let text = stops_and_changes_nothing(&fx, &start, 78, &names);
+        says_to_delete(&text);
+        assert!(names_a_line(&fx, &text, lines), "{name}: no line: {text}");
+    }
+}
+
+/// Makes the branch `a]pelican` in a repository, and returns the line of its
+/// name in `config`, where git writes it.
+fn branch_with_a_bracket(fx: &Fixture, repository: &Path) -> usize {
+    let from = fx.git(repository, &["symbolic-ref", "--short", "HEAD"]);
+    fx.git(repository, &["branch", "-q", "--track", "a]pelican", &from]);
+    let folder = fx.git(repository, &["rev-parse", "--absolute-git-dir"]);
+    let config = fx.read(Path::new(&folder).join("config"));
+    let line = config.lines().position(|line| line.contains("pelican"));
+    line.expect("the branch") + 1
+}
+
+/// The lines on stderr of a start that name a repository.
+#[track_caller]
+fn named_on_stderr(fx: &Fixture, start: &Path) -> Vec<String> {
+    let outcome = fx.jail(start, RUNS).go().exits(0).never_says(&["pelican"]);
+    assert_eq!(outcome.stdout, format!("{RAN}\n"));
+    let lines = outcome.stderr.lines();
+    let lines = lines.filter(|line| line.contains("/Projects/"));
+    lines.map(str::to_owned).collect()
+}
+
+/// Requires one line that names the repository, its `config`, and a line of it.
+#[track_caller]
+fn one_line_names(fx: &Fixture, lines: &[String], repository: &str, numbers: &[usize]) {
+    let [line] = lines else {
+        panic!("not one line: {lines:?}")
+    };
+    assert!(
+        line.contains(repository) && line.contains("config"),
+        "{line}"
+    );
+    assert!(names_a_line(fx, line, numbers), "no {numbers:?}: {line}");
+}
+
+/// VERIFIES write-set:git-hooks-stay-protected
+#[test]
+fn one_line_names_the_first_repository_without_a_commondir() {
+    let fx = Fixture::new();
+    let numbers = ["a", "b", "c"].map(|name| {
+        let repository = bare_minimum(&fx, &format!("~/Projects/{name}"));
+        branch_with_a_bracket(&fx, &repository)
+    });
+    fx.config("[jail]\nwrite = [\"~/Projects/b/\", \"~/Projects/c/\"]\n");
+    let lines = named_on_stderr(&fx, &fx.path("~/Projects/a"));
+    one_line_names(&fx, &lines, "/Projects/a", &numbers[..1]);
+    // The number of the others.
+    one_line_names(&fx, &lines, "/Projects/a", &[2]);
+    fx.config("");
+
+    // A bare repository is no reason for a line, and a second cause is one.
+    let (bare, tree) = bare_with_worktree(&fx, "w");
+    assert_eq!(named_on_stderr(&fx, &tree), [""; 0]);
+    let number = branch_with_a_bracket(&fx, &bare);
+    one_line_names(
+        &fx,
+        &named_on_stderr(&fx, &tree),
+        "/Projects/w.git",
+        &[number],
+    );
+}
+
+/// VERIFIES write-set:git-hooks-stay-protected
+/// VERIFIES jail:failed-start-runs-nothing
+#[test]
+fn file_that_cannot_come_stops_the_start() {
+    let fx = Fixture::new();
+    for missing in CREATED {
+        let repository = bare_minimum(&fx, &format!("~/Projects/{missing}"));
+        let git = repository.join(".git");
+        for (name, text) in [("config.worktree", ""), ("commondir", "./\n")] {
+            if name != missing {
+                fx.write(git.join(name), text);
+            }
+        }
+        if missing != "hooks" {
+            fx.mkdir(git.join("hooks"));
+        }
+        fs::set_permissions(&git, Permissions::from_mode(0o500)).expect("a mode");
+        let outcome = fx.jail(&repository, RUNS).go();
+        fs::set_permissions(&git, Permissions::from_mode(0o700)).expect("a mode");
+        let path = format!("/{missing}/.git/{missing}");
+        outcome.exits(70).never_says(&[RAN]).stderr_says(&[&path]);
+        assert!(!fx.exists(git.join(missing)), "a new {missing}");
+    }
+
+    // The start stops for a reason that the program can find before.
+    let repository = bare_minimum(&fx, "~/Projects/foo");
+    fx.mkdir("~/private");
+    fx.link(fx.path("~/private"), repository.join("deploy"));
+    for (lines, code, name) in [
+        ("write = [\"~/none/\"]", 70, "/none"),
+        ("show = [\"~/Projects/foo/deploy/a\"]", 78, "/foo/deploy"),
+    ] {
+        fx.config(&format!("[jail]\n{lines}\n"));
+        stops_and_changes_nothing(&fx, &repository, code, &[name]);
+    }
+}
+
+/// VERIFIES write-set:git-hooks-stay-protected
+#[test]
+fn git_folder_opens_nothing_that_a_line_closes() {
+    let fx = Fixture::new();
+    let foo = fx.repository("~/Projects/foo");
+    let git = foo.join(".git");
+    fx.mkdir(git.join("hooks"));
+    fx.mkdir(git.join("kept"));
+    fx.write(git.join("a.key"), &fx.secret("key"));
+    let commands = [
+        "echo a > a",
+        "echo a > .git/new",
+        "echo a > .git/kept/new",
+        "grep -q planted- .git/a.key",
+    ];
+    for (lines, can) in [
+        ("", [true, true, true, true]),
+        (
+            "write = [\"!~/Projects/foo/.git/\"]",
+            [true, false, false, true],
+        ),
+        (
+            "protected = [\"~/Projects/foo/.git/\"]",
+            [true, false, false, true],
+        ),
+        (
+            "write = [\"!~/Projects/foo/.git/kept/\"]",
+            [true, true, false, true],
+        ),
+        ("show = [\"!*.key\"]", [true, true, true, false]),
+    ] {
+        fx.config(&format!("[jail]\n{lines}\n"));
+        assert_eq!(fx.can(&foo, &commands), can, "{lines}");
+    }
+}
+
+/// VERIFIES write-set:git-hooks-stay-protected
+#[test]
+fn two_first_starts_at_once_accept_each_other() {
+    // Each start waits at its first call of `bwrap` for the other one, so that both
+    // go on at the same moment. The program gives `bwrap` no variable, so each
+    // start has a script of its own.
+    const GATE: &str = "#!/bin/sh
+PATH='@path@'; : > '@own@'; count=0
+while ! [ -e '@other@' ]; do
+    [ $count -lt 400 ] || { : > '@own@-alone'; exit 1; }
+    count=$((count + 1)); sleep 0.01
+done
+exec bwrap \"$@\"\n";
+    let fx = Fixture::new();
+    for number in 0..10 {
+        let repository = bare_minimum(&fx, &format!("~/Projects/r{number}"));
+        let gate = |turn: &str| fx.path(format!("gate-{number}-{turn}"));
+        let start = |own: &str, other: &str| {
+            let script = GATE
+                .replace("@path@", &fx.search_path())
+                .replace("@own@", &gate(own).display().to_string())
+                .replace("@other@", &gate(other).display().to_string());
+            let folder = format!("bin-{number}-{own}");
+            fx.script(format!("{folder}/bwrap"), &script);
+            let path = format!("{}:{}", fx.path(folder).display(), fx.search_path());
+            fx.jail(&repository, RUNS).env("PATH", path).command()
+        };
+        let run = |mut command: Command| command.output().expect("the program runs");
+        let [one, two] = [start("1", "2"), start("2", "1")];
+        let outputs = thread::scope(|scope| {
+            let other = scope.spawn(|| run(two));
+            [run(one), other.join().expect("the other start")]
+        });
+        for turn in ["1", "2"] {
+            assert!(
+                gate(turn).exists(),
+                "{number}: start {turn} called no bwrap"
+            );
+            let alone = gate(&format!("{turn}-alone")).exists();
+            assert!(
+                !alone,
+                "{number}: the other start did not come to start {turn}: {outputs:#?}"
+            );
+        }
+        for output in outputs {
+            assert_eq!(output.status.code(), Some(0), "{number}: {output:?}");
+            let text = String::from_utf8_lossy(&output.stderr);
+            assert!(!text.contains("commondir"), "{number}: {text}");
+        }
+        assert_eq!(fx.read(repository.join(".git/commondir")), "./\n");
+        assert_eq!(fx.read(repository.join(".git/config.worktree")), "");
     }
 }
 

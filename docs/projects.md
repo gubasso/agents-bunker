@@ -69,9 +69,11 @@ export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.default GIT_CONFIG_VALUE_0=nothi
 
 ## Git on the host is not safe in such a project
 
-The jail keeps `.git/hooks` and `.git/config` read-only in each main checkout that a session can write, and it creates a missing `.git/hooks`. The same holds for `hooks` and `config` of a bare repository with a linked worktree. [A repository inside another checkout](#a-repository-inside-another-checkout) has this protection only in some cases. If a part of such a path is a symbolic link, the start prints the path and does not protect it.
+In each main checkout that a session can write, no command can rename `.git`. The jail keeps `hooks`, `config`, `config.worktree`, and `commondir` in it read-only. The same holds for a bare repository with a linked worktree. [The files that the program creates](#the-files-that-the-program-creates) states which of them come before the start. [A repository inside another checkout](#a-repository-inside-another-checkout) has this protection only in some cases. If a part of such a path is a symbolic link, the start prints the path and does not protect it.
 
-A line of `jail.write` can name only a part of the `.git` folder of another main checkout, such as `.git/hooks/`, `.git/config`, or `.git/*`. It opens that part, and a session can then change what git on the host starts. If a line opens the checkout or its `.git` folder too, the protection wins.
+A line of `jail.write` can name only a part of the `.git` folder of another main checkout, such as `.git/hooks/`, `.git/config`, or `.git/*`. It opens that part, and a session can then change what git on the host starts. So name the whole `.git`, such as `~/Projects/bar/.git/`. The protection then wins.
+
+A line with a wildcard, such as `~/Projects/**/hooks/`, can also match the `hooks` or `config` of a bare repository with another name than `.git`. It opens them where that repository is not among the places that the session writes.
 
 This stops only a direct change of these files. A session has other ways to make git on the host start a command. A plain `git status` on the host can start a command of the session, or bring a private file into the project. The same holds for [git-annex](./tools.md#git-annex). Run git inside the jail in each project that a session can write:
 
@@ -82,16 +84,50 @@ agents-bunker run -- git status
 These are examples of the other ways:
 
 - A command can replace a symbolic link in the path.
-- A command can rename `.git` or a folder above it, and create a new one.
-- A command can create `.git/commondir`, which sends git to the hooks and the configuration of another folder.
+- Where a line of `jail.write` opens a folder above a project, a command can rename the folder of the project and create a new one.
+- [Some repositories get no `commondir`](#the-files-that-the-program-creates), usually a bare one with `bare = true` in its `config` and linked worktrees. A command can then create one, which sends git to another folder. Until the next start stops, git on the host can use the hooks and the configuration of that folder. It can also work in the wrong folder, where `git clean` deletes your files.
 - A linked worktree has no such protection, because git could then not remove it.
-- A repository that comes into an open folder during a session, for example through `git clone`, has no protection until the next session.
-- If a program of the host replaces `.git/config`, the new file is writable until the session ends.
+- A repository that comes into an open folder during a session, for example through `git clone`, has no protection until the next session. [A repository that a session created](#a-repository-that-a-session-created) says what to do.
+- If a program of the host replaces a protected file or folder, such as `.git/config`, the new one is writable until the session ends. Restart the session after such a change.
 - The git folder of a submodule has no protection, also where the session starts in the submodule.
 - [A repository inside another checkout](#a-repository-inside-another-checkout) can have no protection.
-- The file `config.worktree` has none. Git reads it where the repository turned on `extensions.worktreeConfig`, for example through `git sparse-checkout`. A session cannot turn this on where `.git/config` is protected.
 - The search for repositories below a line of `jail.write` enters no `node_modules`, `target`, or `.direnv` folder. A repository in such a folder has no protection. The main checkout of the start folder has it wherever it stands.
 - A session can write `hooks` and `config` of an open bare repository with no linked worktree. Git on the host then uses them.
+
+### The files that the program creates
+
+Before the start, the program creates each of these that is missing. They stay after the session:
+
+- `hooks`, an empty folder.
+- `config.worktree`, an empty file.
+- `commondir`, which holds `./` and names the same folder. Git works as before with it.
+
+The program creates a `commondir` only where `config` has the usual form of git. Git works with these forms too, but the repository then has no protection against a new `commondir`:
+
+- A `]` in the name of a section. Git writes one by itself for a branch with a `]` in its name. Rename the branch on the host. Git keeps the old section, so then change the name in that section of `config` by hand.
+- A comment behind `bare = false` or behind the name of a section. Move the comment to a line of its own.
+- A value that ends in a backslash. Put the value in double quotes. A value over several lines and a comment that ends in a backslash count too.
+- An include, a key `worktree`, or a key `bare` with another value than `false`, in each section.
+- A line that is no section, no key, and no comment.
+- A `config` that the program cannot read. A file of more than 1 MiB counts as one too.
+
+The start then prints one line. It names one of these repositories, the line of `config`, and the number of the others. The repository of the start folder comes first. The start never prints the content of the line.
+
+A bare repository with linked worktrees has no such protection while `bare = true` is in its `config`. `git sparse-checkout` moves this line into `config.worktree`, and the repository then gets a `commondir`. Where `bare = true` is the only cause, the start prints nothing, also where it stands in another section than `core`. A normal clone has the protection, also with linked worktrees: what `git init`, `git clone`, and `git worktree add` write in `config` is the usual form.
+
+If `commondir` is there and `config` allows none, or if `commondir` has other content, the start stops with exit code 78. This also happens where the session starts in another project. The message names the file and the line of `config`. Delete `commondir`, and start again.
+
+Git ignores `core.bare` and `core.worktree` beside a `commondir`. So delete `commondir` too if you set one of them later.
+
+This protection has a price:
+
+- `git count-objects -v` reports the shared folders as garbage.
+- `git sparse-checkout` and `git submodule absorbgitdirs` fail in a session.
+- A plain rename and a hard link between the project and `.git` fail in a session. So git-annex can copy a large file in place of a move.
+
+### A repository that a session created
+
+A repository that a session created is content of the session. Look at its `config`, `config.worktree`, and `commondir`, and at its `hooks` folder, before you use git there on the host. A later protected start keeps what is there already and cleans nothing.
 
 ### A repository inside another checkout
 

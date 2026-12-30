@@ -31,6 +31,8 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
 use tokio::time::{Instant, sleep_until};
 
+use super::git::{content, is_own};
+use crate::domain::commondir::OWN;
 use crate::domain::key_store;
 use crate::domain::layout::{Argument, Layout, Node};
 
@@ -279,6 +281,9 @@ fn command(
     for (path, kind) in &start.layout.create {
         create(path, kind)?;
     }
+    for (path, text) in &start.layout.git {
+        create_in_git(path, *text)?;
+    }
     let missing = || io::Error::from(io::ErrorKind::NotFound);
     let mut command = std::process::Command::new(program().ok_or_else(missing)?);
     command.env_clear();
@@ -383,6 +388,30 @@ pub fn create(place: &Path, kind: &Node) -> Result<(), Failure> {
         // Another session can create the same path.
         Ok(()) | Err(Errno::EXIST) => Ok(()),
         Err(why) => Err(failure(place, why)),
+    }
+}
+
+/// Creates a missing part of a git folder with the mode of a normal file or folder, for
+/// the other users of a shared repository. A failed write can leave a part of the text.
+/// SATISFIES write-set:git-hooks-stay-protected
+fn create_in_git(place: &Path, text: Option<&str>) -> Result<(), Failure> {
+    let made = if let Some(text) = text {
+        let new = OFlags::CREATE | OFlags::EXCL | OFlags::RDWR | OFlags::CLOEXEC;
+        let mode = Mode::from_raw_mode(0o666);
+        openat2(CWD, place, new, mode, ResolveFlags::NO_SYMLINKS).and_then(|file| {
+            let written = File::from(file).write_all(text.as_bytes());
+            written.map_err(|why| Errno::from_io_error(&why).unwrap_or(Errno::IO))
+        })
+    } else {
+        let above = place.parent().unwrap_or(place);
+        let above = open(above, OFlags::PATH | OFlags::CLOEXEC)?;
+        let name = place.file_name().unwrap_or_default();
+        mkdirat(above, name, Mode::from_raw_mode(0o777))
+    };
+    match made {
+        // Another session can create the same path.
+        Err(Errno::EXIST) if text != Some(OWN) || is_own(|| content(place)) => Ok(()),
+        made => made.map_err(|why| failure(place, why)),
     }
 }
 
@@ -578,6 +607,61 @@ mod tests {
             assert_eq!(starts(false, &status), expected, "{status:?}");
             assert!(starts(true, &status), "{status:?}");
         }
+    }
+
+    /// Runs itself again under a usual umask and under a narrow one.
+    /// VERIFIES write-set:git-hooks-stay-protected
+    #[test]
+    fn a_part_of_a_git_folder_is_new_or_right() {
+        const NAME: &str = "adapters::bubblewrap::tests::a_part_of_a_git_folder_is_new_or_right";
+        const MODE: &str = "FOLDER_MODE";
+        let Some(mode) = std::env::var_os(MODE) else {
+            for (mask, mode) in [("022", "755"), ("002", "775"), ("077", "700")] {
+                let output = std::process::Command::new("sh")
+                    .args(["-c", "umask $1 && exec \"$0\" --exact \"$2\""])
+                    .arg(std::env::current_exe().expect("the tests"))
+                    .args([mask, NAME])
+                    .env(MODE, mode)
+                    .output()
+                    .expect("a run");
+                let text = String::from_utf8_lossy(&output.stdout);
+                assert!(output.status.success(), "{mask}: {text}");
+                assert!(text.contains("1 passed"), "{mask}: {text}");
+            }
+            return;
+        };
+        let mode = u32::from_str_radix(mode.to_str().expect("a mode"), 8).expect("a mode");
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = folder.path().canonicalize().expect("a real folder");
+        let mode_of = |path: &Path| fs::metadata(path).expect("a path").permissions().mode();
+        for (name, text, mode) in [
+            ("hooks", None, mode),
+            ("config.worktree", Some(""), mode & 0o666),
+            ("commondir", Some(OWN), mode & 0o666),
+        ] {
+            let path = root.join(name);
+            // The second start meets the path of the first one.
+            for _ in 0..2 {
+                create_in_git(&path, text).expect("a new path");
+            }
+            assert_eq!(mode_of(&path) & 0o777, mode, "{name}");
+        }
+        assert_eq!(
+            content(&root.join("commondir")).expect("a file"),
+            OWN.as_bytes()
+        );
+
+        // A wrong one came after the look.
+        let path = root.join("wrong");
+        for text in ["", "../other\n"] {
+            fs::write(&path, text).expect("a file");
+            let result = create_in_git(&path, Some(OWN));
+            assert!(matches!(result, Err(Failure::Path(found, _)) if found == path));
+            assert_eq!(fs::read_to_string(&path).expect("a file"), text);
+        }
+        let link = root.join("link");
+        symlink(root.join("commondir"), &link).expect("a link");
+        assert!(create_in_git(&link, Some(OWN)).is_err());
     }
 
     /// VERIFIES jail:run-returns-the-status-of-the-command
