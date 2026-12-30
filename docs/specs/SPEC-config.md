@@ -165,13 +165,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=config::gateway_applies_a
 
 ### `config:broken-change-keeps-the-last-good` — A broken change keeps the last good configuration
 
-If a changed configuration holds an error, then the gateway MUST keep the last valid configuration in use.
+If a changed configuration holds an error, then the gateway MUST keep the last valid configuration in use. Once for each change of the file, its log names the file, the number of the line where there is one, and the error, but no value of the file.
 
 #### Scenario: A save in the middle of an edit
 
 - GIVEN the gateway runs with a valid configuration
 - WHEN the user saves a file with an open quote
-- THEN the gateway decides each request as before, and `agents-bunker doctor config` names the file and the line
+- THEN the gateway decides each request as before, one new line in its log names the file, the number of the line, and the error, and `agents-bunker doctor config` names the file and the line
 
 Verify: `cargo nextest run --test acceptance -E 'test(=config::broken_change_keeps_the_last_good)'`
 
