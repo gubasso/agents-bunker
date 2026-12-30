@@ -35,7 +35,7 @@ The program MUST read its configuration from `config.toml` in `$XDG_CONFIG_HOME/
 
 The file can be a link to a file that another tool generated. `AGENTS_BUNKER_CONFIG_FILE` names another file.
 
-A missing `config.toml` counts as an empty configuration of the current version. Where `AGENTS_BUNKER_CONFIG_FILE` names a missing file, or `config.toml`, the configuration folder, a catalog folder, or a catalog file is a link to nothing, the exit code is 78 and stderr names the path. Otherwise a setting such as a `!` line of `jail.show` is lost with no word.
+A missing `config.toml` counts as an empty configuration of the current version. Where `AGENTS_BUNKER_CONFIG_FILE` names a missing file, or `config.toml`, the configuration folder, a catalog folder, or a catalog file is a link to nothing, the exit code is 78 and stderr names the path, except for `agents-bunker gateway run`, which waits for the file, by `setup:gateway-refuses-a-broken-start`. Otherwise a setting such as a `!` line of `jail.show` is lost with no word.
 
 #### Scenario: A configuration manager owns the file
 
@@ -127,7 +127,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=config::most_specific_lev
 
 If the configuration holds an unknown key or a value of a wrong type, then the program MUST reject the whole configuration and name the key, the file, and the line.
 
-Each other error of the configuration, of a catalog file in use, or of an agent file has the same effect, such as a missing key, a value outside its range, or a secret. Each command that needs the configuration, except `agents-bunker doctor`, then stops with exit code 78 and names `agents-bunker doctor config`. For a wrong type, the message names the expected type. It quotes a wrong value only when the value is a path, a pattern, or a name of a catalog file.
+Each other error of the configuration, of a catalog file in use, or of an agent file has the same effect, such as a missing key, a value outside its range, or a secret. Each command that needs the configuration, except `agents-bunker doctor` and `agents-bunker gateway run`, then stops with exit code 78 and names `agents-bunker doctor config`. For a wrong type, the message names the expected type. It quotes a wrong value only when the value is a path, a pattern, or a name of a catalog file.
 
 #### Scenario: A misspelled permission
 
@@ -299,7 +299,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=config::reads_work_on_bot
 
 When the user runs `agents-bunker config migrate`, the program MUST print the configuration in the format of the installed version on stdout and change no file.
 
-If the configuration has an older format, then each other command that reads it stops with exit code 78 and names `config migrate`, except `agents-bunker doctor`, which reports it as an error with `config migrate` as the next step.
+If the configuration has an older format, then each other command that reads it stops with exit code 78 and names `config migrate`, except `agents-bunker doctor`, which reports it as an error with `config migrate` as the next step, and `agents-bunker gateway run`, which opens no port, by `setup:gateway-refuses-a-broken-start`.
 
 #### Scenario: A generated file
 

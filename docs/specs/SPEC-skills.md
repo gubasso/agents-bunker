@@ -64,7 +64,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=skills::skills_land_for_t
 
 ### `skills:skills-match-the-program` — The skills match the version of the program
 
-When the service of the gateway starts, the program MUST replace each old skill, by [the list of the setup](./SPEC-setup/interface-contract.md#file-formats).
+When the gateway starts, the program MUST replace each old skill, by [the list of the setup](./SPEC-setup/interface-contract.md#file-formats).
 
 A skill counts as a whole. It is old where it is not changed and its files are not exactly those of this program. It is changed where the list has no line for it, where a file in its folder has neither the content of its line nor that of this program, where a file is missing that its lines and this program both name, where something in its folder is no plain file and no folder, where its folder is a link, or where a link in a place that a session can write is on its way. So a replacement that broke off goes on at the next start. A skill of which no file is left is missing, and stays missing. The program follows no link in a place that a session can write for this, by `jail:links-stay-links`.
 

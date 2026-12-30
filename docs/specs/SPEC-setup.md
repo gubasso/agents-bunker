@@ -116,7 +116,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::user_decides_where
 
 ### `setup:setup-refuses-in-the-jail` — Setup refuses inside the jail
 
-If `agents-bunker setup`, one of its subcommands, `agents-bunker uninstall`, or `agents-bunker gateway restart` runs inside the jail, then the program MUST exit with 77 and tell the agent to ask the user, except with `--check` or `--print`, which change nothing. The user documentation says that an agent outside the jail of the program can run `setup`, as it can run any other command there.
+If `agents-bunker setup`, one of its subcommands, `agents-bunker uninstall`, or a command of `agents-bunker gateway` runs inside the jail, then the program MUST exit with 77 and tell the agent to ask the user, except with `--check` or `--print`, which change nothing. The user documentation says that an agent outside the jail of the program can run `setup`, as it can run any other command there.
 
 #### Scenario: An agent runs the setup
 
@@ -198,7 +198,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::status_names_each_
 
 When the user runs `agents-bunker uninstall`, the program MUST stop its services, remove the stored tokens and the files that it created, and leave the configuration, the catalog files of the user, and each writable folder and file of the configuration and of the catalog files.
 
-Without `--yes`, it names what it stops and removes, the stored tokens included, and asks. It stops and disables the path unit first, then the service, also where [the list of the setup](./SPEC-setup/interface-contract.md#file-formats) does not name them, and waits for the end of the gateway. A unit that is not there counts as stopped. Where the gateway does not stop, the program removes nothing, says that a gateway still runs and can write a new token, and exits with 69.
+Without `--yes`, it names what it stops and removes, the stored tokens included, and asks. It stops and disables the path unit first, then the service, also where [the list of the setup](./SPEC-setup/interface-contract.md#file-formats) does not name them, and waits for the end of the gateway. A unit that is not there counts as stopped. Where the gateway does not stop, or another one runs, by the check of `gateway:one-local-port-per-service`, the program removes nothing, says that a gateway still runs and can write a new token, and exits with 69.
 
 The program removes each file of the list whose content has the checksum of its line, except the script of the uninstall, and takes the line out of the list. It keeps and names each other file, also in a skill. It removes a folder of a skill that is empty after this. What stays by this rule does not change the exit code, which is 0 where each step passed, also where its files, its tokens, and its services are gone already. It removes the plain files directly in the folder of the stored tokens. It follows no link in a place that a session can write, by `jail:links-stay-links`. It also keeps and names a file that is a link itself, except a unit file, where `systemctl` removes the link and not its target, and each file below a folder of a skill or a folder `agents-bunker` that is a link. Where the folder of the stored tokens or the folder `agents-bunker` above it is a link itself, or such a link is on the way, it removes no token and names the folder. The program itself, the list, and the script stay. The folders of `session.folders` stay too, and the output names them. Where files of the setup are there, and the list is missing or the program cannot read it, the program changes nothing, names the list with its way out, by `setup:never-replace-a-file`, and exits with 69.
 
@@ -210,9 +210,9 @@ The program removes each file of the list whose content has the checksum of its 
 
 #### Scenario: A gateway that does not stop
 
-- GIVEN the gateway runs, and systemd does not stop it
-- WHEN the user runs `agents-bunker uninstall --yes`
-- THEN the exit code is 69, stderr says that a gateway still runs, and each file and each stored token is still there
+- GIVEN the gateway runs, once as the service, which systemd does not stop, and once started by hand
+- WHEN the user runs `agents-bunker uninstall --yes` each time
+- THEN each exit code is 69, stderr says that a gateway still runs, and each file and each stored token is still there
 
 #### Scenario: A token folder and a skill behind a link
 
@@ -225,6 +225,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::uninstall_leaves_t
 ### `setup:gateway-starts-with-the-session` — The gateway starts at login and after a crash
 
 Where the setup is complete, the gateway MUST start at the login of the user and start again after a crash.
+
+The service runs `agents-bunker gateway run`. The user can also start this command by hand or from an own service file, also before a setup. The user documentation says this.
 
 After several failed starts in a short time, systemd does not try again. `agents-bunker gateway restart` then starts the gateway, and so does an update by `setup:update-restarts-the-gateway`.
 
@@ -294,7 +296,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::update_restarts_th
 
 When the user runs the script of the uninstall, the script MUST run `agents-bunker uninstall --yes`, remove what the list of the setup still proves, remove the program where it finds how it was installed, and then remove the list and itself, also where the program is gone.
 
-The script comes with the program, and setup writes it with the name of the program in it. It shows its plan and asks once. The script itself removes no file outside the home folder, also not the list or its own file, and names each one that stays. The user documentation says to end each session first, and to start the script and `agents-bunker uninstall` with the values of the setup for the `XDG` variables, because with another `XDG_STATE_HOME`, the script finds no list and deletes nothing. It says that the yes also removes the stored tokens. Where `agents-bunker setup` names the script, it says this too. The script tries to stop each unit of the list that is there in a folder `systemd/user`, also one whose file it does not delete itself. Where `systemctl` cannot stop one, the script exits with 1 before it deletes anything itself, and the list and the script stay for a second run. Where the program is gone or its command fails, the script leaves the stored tokens and says at its end that login tokens can stay. The way out is to delete their folder by hand.
+The script comes with the program, and setup writes it with the name of the program in it. It shows its plan and asks once. The script itself removes no file outside the home folder, also not the list or its own file, and names each one that stays. The user documentation says to end each session and each gateway that the user started first, and to start the script and `agents-bunker uninstall` with the values of the setup for the `XDG` variables, because with another `XDG_STATE_HOME`, the script finds no list and deletes nothing. It says that the yes also removes the stored tokens. Where `agents-bunker setup` names the script, it says this too. The script tries to stop each unit of the list that is there in a folder `systemd/user`, also one whose file it does not delete itself. Where `systemctl` cannot stop one, the script exits with 1 before it deletes anything itself, and the list and the script stay for a second run. Where the program is gone or its command fails, the script leaves the stored tokens and says at its end that login tokens can stay. The way out is to delete their folder by hand.
 
 #### Scenario: The program file is missing
 
@@ -306,7 +308,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::uninstall_works_wi
 
 ### `setup:gateway-refuses-a-broken-start` — The gateway does not start with a broken configuration
 
-If the configuration holds an error when the gateway starts, then the gateway MUST open no port, name the file and the line in its journal, and start when the file is valid.
+If the configuration holds an error when the gateway starts, then the gateway MUST open no port, name the file and the line in its log, and start when the file is valid.
 
 #### Scenario: A login after a broken edit
 

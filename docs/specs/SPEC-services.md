@@ -132,7 +132,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=services::git_servers_ove
 
 Where the `key` of a service has a passphrase, the gateway MUST use the key through the ssh-agent of the user on the host, and never ask for the passphrase.
 
-When the gateway starts, it takes the path of the ssh-agent from the variable `SSH_AUTH_SOCK` of the systemd user manager. If no ssh-agent answers there, or the ssh-agent does not hold the key, then the gateway answers an allowed request with 503, names the service, says that the key is locked, and names the command `ssh-add <key>` for the user.
+When the gateway starts, it takes the path of the ssh-agent from its variable `SSH_AUTH_SOCK`, which the service gets from the systemd user manager. If no ssh-agent answers there, or the ssh-agent does not hold the key, then the gateway answers an allowed request with 503, names the service, says that the key is locked, and names the command `ssh-add <key>` for the user.
 
 #### Scenario: A key that is not loaded
 

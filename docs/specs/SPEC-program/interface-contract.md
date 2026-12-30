@@ -14,16 +14,16 @@ The shared interface of every command. Each entry serves the rule of `SPEC-progr
 
 ## Exit codes
 
-| Code | Meaning                                                                                                                                                    | Rule                           |
-| ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| `0`  | The command did what it names                                                                                                                              | `program:exit-codes-are-fixed` |
-| `1`  | A soft check warned under `--strict`                                                                                                                       | `program:exit-codes-are-fixed` |
-| `64` | The usage is wrong                                                                                                                                         | `program:exit-codes-are-fixed` |
-| `69` | The system, a program of the host, a service, or the gateway is not available, or the program cannot write a file or a folder, or cannot read its own list | `program:exit-codes-are-fixed` |
-| `70` | The jail cannot start, also where a program that `agents-bunker run` needs is missing                                                                      | `program:exit-codes-are-fixed` |
-| `74` | The program cannot write its output. A closed pipe changes no exit code                                                                                    | `program:exit-codes-are-fixed` |
-| `77` | The program refuses the command here, or the user declined                                                                                                 | `program:exit-codes-are-fixed` |
-| `78` | The configuration or a variable that the program reads holds an error, or a hard check failed                                                              | `program:exit-codes-are-fixed` |
+| Code | Meaning                                                                                                                                                                                     | Rule                           |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `0`  | The command did what it names                                                                                                                                                               | `program:exit-codes-are-fixed` |
+| `1`  | A soft check warned under `--strict`                                                                                                                                                        | `program:exit-codes-are-fixed` |
+| `64` | The usage is wrong                                                                                                                                                                          | `program:exit-codes-are-fixed` |
+| `69` | The system, a program of the host, a service, or the gateway is not available, or the program cannot write a file or a folder, or cannot read its own list, or another gateway runs already | `program:exit-codes-are-fixed` |
+| `70` | The jail cannot start, also where a program that `agents-bunker run` needs is missing                                                                                                       | `program:exit-codes-are-fixed` |
+| `74` | The program cannot write its output. A closed pipe changes no exit code                                                                                                                     | `program:exit-codes-are-fixed` |
+| `77` | The program refuses the command here, or the user declined                                                                                                                                  | `program:exit-codes-are-fixed` |
+| `78` | The configuration or a variable that the program reads holds an error, or a hard check failed                                                                                               | `program:exit-codes-are-fixed` |
 
 ## Machine output
 

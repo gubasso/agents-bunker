@@ -36,13 +36,13 @@ The local server that stands between an agent and each service: where it listens
 
 ### `gateway:one-local-port-per-service` — Each enabled service has one local port
 
-While the gateway runs, the gateway MUST listen on one port of its local address for each enabled service, and on no other network address. The local address is `127.0.0.2`, or `127.0.0.3` where the service file names it under `local_host`, as the file `github` does. The user documentation says that a user whose own network needs a proxy adds `127.0.0.2` and `127.0.0.3` to `NO_PROXY`.
+While the gateway runs, the gateway MUST listen on one port of its local address for each enabled service, and on no other network address. The local address is `127.0.0.2`, or `127.0.0.3` where the service file names it under `local_host`, as the file `github` does. The user documentation says that a user whose own network needs a proxy adds `127.0.0.2` and `127.0.0.3` to `NO_PROXY`. Only one gateway runs for each state folder, because two gateways that renew the same token can end a login. From the start of a gateway to its end, also while it opens no port, each other `agents-bunker gateway run` changes nothing and exits with 69. The message says to use the running gateway or to end it first. It also says that after the end of a gateway that the user started by hand, `agents-bunker gateway restart` starts the service.
 
-#### Scenario: Another machine of the network
+#### Scenario: Another machine and another gateway
 
-- GIVEN GitHub is enabled on its port
-- WHEN another machine opens that port on the network address of the host
-- THEN the connection is refused, and on the host, `127.0.0.3` answers and `127.0.0.1` does not
+- GIVEN GitHub is enabled on its port, and a gateway that the user started by hand runs
+- WHEN another machine opens that port on the network address of the host, and the user runs `agents-bunker gateway run` a second time, and once more after SIGKILL ended the gateway
+- THEN the connection is refused, and on the host, `127.0.0.3` answers and `127.0.0.1` does not. The second command exits with 69, and stderr names both ways out and `agents-bunker gateway restart`. The last one runs
 
 Verify: `cargo nextest run --test acceptance -E 'test(=gateway::one_local_port_per_service)'`
 
