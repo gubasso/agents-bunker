@@ -5,12 +5,12 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 use serde_json::{Value, json};
 
-use crate::support::Fixture;
 use crate::support::fixture::{Outcome, RAN, RUNS, names_the_start};
 use crate::support::forge::Forge;
-use crate::support::process::own_processes;
+use crate::support::process::{LIMIT, own_processes};
 use crate::support::service::{demo, demo_server, token_file};
 use crate::support::terminal::Terminal;
+use crate::support::{Fixture, until};
 
 /// Each command of the program.
 const COMMANDS: [&str; 25] = [
@@ -214,6 +214,56 @@ fn terminal_takes_no_input_from_the_jail() {
     let (code, text) = terminal.end();
     assert!(text.contains("now 41 by 123"), "{text}");
     assert_eq!(code, 0, "{text}");
+}
+
+/// VERIFIES program:terminal-takes-no-input-from-the-jail
+#[test]
+fn ctrl_z_works_behind_a_script() {
+    // Only at `0`, the command keeps the terminal.
+    if fs::read_to_string(SETTING).map_or(true, |setting| setting.trim() != "0") {
+        println!("dev.tty.legacy_tiocsti is not 0");
+        return;
+    }
+    let script = "\"$AB\" run -- ./stops\necho \"it ended\"";
+    // The program gets a child that it did not start.
+    let exec = "sleep 0.1 &\nexec \"$AB\" run -- ./stops";
+    for (form, mode, starts) in [
+        ("script-manage", "manage", script),
+        ("exec-see", "see", exec),
+        ("script-see", "see", script),
+    ] {
+        let fx = Fixture::new();
+        let project = fx.repository("~/Projects/foo");
+        fx.config(&format!("[jail]\nprocesses = \"{mode}\"\n"));
+        // The command reads the key itself and then stops its group, as an
+        // editor does. In a raw terminal, the key stops nothing by itself.
+        let stops = "#!/bin/sh\nsaved=$(stty -g)\nstty raw -echo\necho up > up\n\
+                     key=$(head -c 1)\nstty \"$saved\"\n\
+                     [ \"$key\" = \"$(printf '\\032')\" ] || exit 1\n\
+                     kill -s TSTP 0\necho on > on\n";
+        fx.script(project.join("stops"), stops);
+        fx.script(project.join("starts"), &format!("#!/bin/sh\n{starts}\n"));
+        let shell = "cd ~/Projects/foo && exec bash --noprofile --norc -i";
+        let mut terminal = Terminal::shell(&fx, shell);
+        terminal.type_line("./starts");
+        until(LIMIT, "the command runs and the other child ends", || {
+            let sleeps = fx.processes().iter().any(|(_, line)| line == "sleep 0.1");
+            (project.join("up").exists() && !sleeps).then_some(())
+        });
+
+        // The shell reads the next line only when it has the terminal again.
+        terminal.type_line("\x1a");
+        terminal.type_line(&format!("echo {form}-$((6*7))"));
+        terminal.wait_for(&format!("{form}-42"));
+        assert!(!project.join("on").exists(), "{form}: it did not stop");
+
+        terminal.type_line("fg");
+        until(LIMIT, &format!("{form}: the command goes on"), || {
+            project.join("on").exists().then_some(())
+        });
+        terminal.type_line("exit 0");
+        assert_eq!(terminal.end().0, 0, "{form}");
+    }
 }
 
 /// VERIFIES program:exit-codes-are-fixed

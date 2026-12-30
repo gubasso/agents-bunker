@@ -10,6 +10,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use landlock::{BitFlags, Ruleset, RulesetAttr as _, RulesetError, RulesetStatus, Scope};
@@ -18,7 +19,10 @@ use rustix::fs::{
     CWD, MemfdFlags, Mode, OFlags, ResolveFlags, memfd_create, mkdirat, openat, openat2,
 };
 use rustix::io::{Errno, FdFlags, fcntl_setfd};
-use rustix::process::{Pid, PidfdFlags, Signal, getppid, pidfd_open, pidfd_send_signal};
+use rustix::process::{
+    Pid, PidfdFlags, Signal, WaitId, WaitIdOptions, getppid, kill_current_process_group,
+    pidfd_open, pidfd_send_signal, waitid,
+};
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio::net::unix::pipe;
@@ -142,24 +146,39 @@ impl Bubblewrap for HostBubblewrap {
         Some(String::from_utf8_lossy(&output.ok()?.stdout).into_owned())
     }
 
-    /// The runtime has one thread, the main one. So `bwrap` starts from the main
-    /// thread, and it ends only when the whole program ends.
+    /// A thread of its own enters the scopes and starts `bwrap`. It lives as long as
+    /// `bwrap`, because the jail ends with the thread that started it. During the
+    /// session, the main thread stays outside the scopes, so it can stop the job of
+    /// the program.
     /// SATISFIES jail:jail-ends-with-its-parent
     fn run(&self, start: &Start<'_>) -> Result<End, Failure> {
-        if !starts(start.opens_signals, &close_scopes(start.opens_signals)) {
-            return Ok(End::OpenSignals);
-        }
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        runtime.block_on(run(start))
+        std::thread::scope(|threads| {
+            let (sender, started) = mpsc::channel();
+            let session = threads.spawn(move || {
+                if !starts(start.opens_signals, &close_scopes(start.opens_signals)) {
+                    return Ok(End::OpenSignals);
+                }
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                runtime.block_on(run(start, sender))
+            });
+            // A start that fails sends no number.
+            started.iter().flatten().for_each(stop_with);
+            let ended = session.join();
+            ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
     }
 
     /// `bwrap` tells its error only on the stderr that it shares with the
     /// command. So a second start with the same layout runs a harmless script
-    /// that looks for the command.
+    /// that looks for the command. It enters the same scopes, because a variable of
+    /// the session can load a file of the session into the script. The first start
+    /// already judged their status.
     /// SATISFIES jail:run-returns-the-status-of-the-command
+    /// SATISFIES jail:network-and-processes-are-shared
     fn explain(&self, start: &Start<'_>) -> Result<Cause, Failure> {
+        let _ = close_scopes(start.opens_signals);
         let (mut command, _open) = command(start, None)?;
         let name = start.command.first().cloned().unwrap_or_default();
         command.args(["/bin/sh", "-c", LOOK, "sh"]).arg(name);
@@ -175,6 +194,21 @@ impl Bubblewrap for HostBubblewrap {
                 Cause::NoJail(no_jail(&words, mode))
             }
         })
+    }
+}
+
+/// Stops the job of the program each time that `bwrap` stops, up to the end of
+/// `bwrap`. So a script or a pipe around the program stops with the command. The
+/// status of `bwrap` stays for the thread that started it.
+/// SATISFIES program:terminal-takes-no-input-from-the-jail
+fn stop_with(bwrap: u32) {
+    let wait = |options| waitid(WaitId::Pid(Pid::from_raw(bwrap.cast_signed())?), options).ok()?;
+    let next = WaitIdOptions::STOPPED | WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+    while wait(next).is_some_and(|status| status.stopped()) {
+        // A `bwrap` that goes on again by now has no stop to take.
+        if wait(WaitIdOptions::STOPPED | WaitIdOptions::NOHANG).is_some() {
+            let _ = kill_current_process_group(Signal::TSTP);
+        }
     }
 }
 
@@ -354,7 +388,7 @@ enum Event {
 }
 
 /// SATISFIES jail:stop-signal-reaches-the-command
-async fn run(start: &Start<'_>) -> Result<End, Failure> {
+async fn run(start: &Start<'_>, started: mpsc::Sender<Option<u32>>) -> Result<End, Failure> {
     let mut hangup = signal(SignalKind::hangup())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut resize = signal(SignalKind::window_change())?;
@@ -365,6 +399,7 @@ async fn run(start: &Start<'_>) -> Result<End, Failure> {
     let (mut bwrap, open_files) = command(start, Some(&writer))?;
     bwrap.args(start.command);
     let mut session = Session::new(Command::from(bwrap).spawn()?);
+    let _ = started.send(session.bwrap.id());
     // `bwrap` now holds the only writer, so its end closes the status.
     drop((writer, open_files));
 

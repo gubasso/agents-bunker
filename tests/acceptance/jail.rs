@@ -2646,10 +2646,6 @@ fn signals_reach_the_own_session() {
     ] {
         assert_eq!(session.run(&command), (0, String::new()), "{command}");
     }
-
-    // The shell becomes the program, so its number is the one of the program.
-    let line = "exec \"$AB\" run -- sh -c \"kill -s 0 $$\"";
-    fx.start(&["sh", "-c", line]).dir(&project).go().exits(0);
 }
 
 /// VERIFIES jail:network-and-processes-are-shared

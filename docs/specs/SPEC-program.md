@@ -44,6 +44,8 @@ Where that setting is `0`, the command keeps the terminal in which the session s
 
 This rule does not cover a terminal that takes commands from the output of a program. The user documentation says that a session can start a program on the host through such a terminal. It names kitty, and as the way out `allow_remote_control` set to `no` or `socket-only`, and `allow_cloning` set to `ask` or `no`. With `allow-passthrough` of tmux set to `on` or `all`, the output of a session also reaches a kitty around it, and the way out is `off`. GNU screen with support for several users possibly takes such commands too, and the way out is its access list for the pseudo-user `:window:`. All of this comes from the public documentation and is not measured.
 
+Where the command keeps the terminal, ctrl-z works as with no jail, in both modes of `jail.processes`, also where a script starts the session. Where the command stops its whole process group, the shell of the user shows its prompt, and `fg` continues the command. The user documentation says that a session shares this terminal. So a command can make another job of the terminal the foreground job and end it with the interrupt key.
+
 #### Scenario: A command types for the user
 
 - GIVEN a session runs in a terminal of the host, and `dev.tty.legacy_tiocsti` is `1`
@@ -55,6 +57,12 @@ This rule does not cover a terminal that takes commands from the output of a pro
 - GIVEN a command in the jail runs in a terminal of the host, and `dev.tty.legacy_tiocsti` is `0`
 - WHEN the user changes the size of the window
 - THEN the command receives SIGWINCH, and the terminal gives it the new size
+
+#### Scenario: Ctrl-z behind a script
+
+- GIVEN a script with no `exec` starts a session, `dev.tty.legacy_tiocsti` is `0`, and the command stops its whole process group on ctrl-z
+- WHEN the user presses ctrl-z and then types `fg`, once with `see` and once with `manage`
+- THEN the shell shows its prompt each time, and the command goes on
 
 Verify: `cargo nextest run --test acceptance -E 'test(=program::terminal_takes_no_input_from_the_jail)'`
 

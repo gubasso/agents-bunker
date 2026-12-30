@@ -222,6 +222,10 @@ Ctrl-C can end a command at once, with no time to save. This holds for each comm
 
 When the terminal closes, or when `agents-bunker run` gets SIGTERM or SIGHUP, the command gets the signal and has 5 seconds to end.
 
+### A shared terminal
+
+A session shares your terminal where the command keeps it. So a command can make another job of that terminal the foreground job and end it with the interrupt key.
+
 ### A terminal that takes commands
 
 The jail does not cover a terminal that takes commands from the output of a program. Through such a terminal, a session can start a program on the host. These settings close the way:
@@ -236,7 +240,7 @@ These facts come from the public documentation of the programs and are not measu
 
 A signal tells a program to end, to stop, or to do another action. A session sees each process of the host, and `jail.processes` decides to which ones a command can send a signal:
 
-- `see`, the default: only to the processes of its own session. These include the `agents-bunker` that started the session, so a command can end its own session.
+- `see`, the default: only to the processes of its own session. These can include the `agents-bunker` that started the session, so a command can still end its own session.
 - `manage`: to each process of your user, on the host and in another jail.
 
 `projects."<folder>".processes` replaces this value for one project:
