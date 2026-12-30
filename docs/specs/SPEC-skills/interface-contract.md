@@ -16,10 +16,9 @@ The public interface of `SPEC-skills.md`.
 ### `<skill folder of an agent>/<name>/SKILL.md`
 
 - Encoding and syntax: UTF-8 Markdown with YAML front matter, by the Agent Skills format
-- Rule: `skills:skills-land-for-the-user`
+- Rule: `skills:skills-land-for-the-user`. The version stands in [the list of the setup](../SPEC-setup/interface-contract.md#file-formats), and in no file of a skill
 
-| Field              | Type   | Required | Meaning                                         |
-| ------------------ | ------ | -------- | ----------------------------------------------- |
-| `name`             | string | yes      | `agents-bunker-setup` or `agents-bunker-use`    |
-| `description`      | string | yes      | What the skill does, and when an agent uses it  |
-| `metadata.version` | string | yes      | The version of the program that wrote the skill |
+| Field         | Type   | Required | Meaning                                        |
+| ------------- | ------ | -------- | ---------------------------------------------- |
+| `name`        | string | yes      | `agents-bunker-setup` or `agents-bunker-use`   |
+| `description` | string | yes      | What the skill does, and when an agent uses it |

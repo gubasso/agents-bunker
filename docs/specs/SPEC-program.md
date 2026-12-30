@@ -5,6 +5,7 @@
 - [Purpose](#purpose)
 - [Requirements](#requirements)
   - [`program:agent-holds-no-credential` — An agent holds no credential of a service](#programagent-holds-no-credential--an-agent-holds-no-credential-of-a-service)
+  - [`program:state-folder-is-closed` — The state folder is closed to a session](#programstate-folder-is-closed--the-state-folder-is-closed-to-a-session)
   - [`program:terminal-takes-no-input-from-the-jail` — The terminal takes no input from the jail](#programterminal-takes-no-input-from-the-jail--the-terminal-takes-no-input-from-the-jail)
   - [`program:exit-codes-are-fixed` — Exit codes are fixed](#programexit-codes-are-fixed--exit-codes-are-fixed)
   - [`program:help-on-every-command` — Every command prints its help](#programhelp-on-every-command--every-command-prints-its-help)
@@ -36,6 +37,38 @@ The program MUST give an agent the use of each enabled service with no credentia
 - THEN it finds no GitHub token, and `gh api user` still succeeds
 
 Verify: `cargo nextest run --test acceptance -E 'test(=program::agent_holds_no_credential)'`
+
+### `program:state-folder-is-closed` — The state folder is closed to a session
+
+The jail MUST show nothing of `$XDG_STATE_HOME/agents-bunker/`, which holds the stored tokens.
+
+Before each start, the program creates `$XDG_STATE_HOME/agents-bunker/` with mode 0700. Where it cannot, for example because a link on the way leads to nothing, the start stops by `jail:failed-start-runs-nothing`, and stderr names the path. The program does not create the target of such a link. Where `$XDG_STATE_HOME/agents-bunker/` is inside a writable folder of the host, no command in the jail can rename or remove it or a folder there that leads to it, by `jail:read-only-inside-writable`. That rule also says where a link on the way stops the start. Otherwise a command can read a token that the host stores later.
+
+#### Scenario: A token in a usual session
+
+- GIVEN no list of the configuration names `~/.local` or a path in it, and `$XDG_STATE_HOME/agents-bunker/` does not exist
+- WHEN the user starts a session, the host then stores a token, and a command lists and reads everything below `$XDG_STATE_HOME/agents-bunker/`. A command in a second session, which starts after that, does the same
+- THEN the folder has the mode 0700 on the host, and each command finds nothing
+
+#### Scenario: A folder that does not exist yet, below a protected one
+
+- GIVEN a service has a stored token, the folder of the sessions of Codex does not exist, `jail.write` holds `~/.local/`, and `jail.protected` holds `~/.local/state/` and `~/.local/share/`
+- WHEN a session of Codex starts, writes one file into `$CODEX_HOME` and one into `~/.local/share`, and reads everything below `$XDG_STATE_HOME/agents-bunker/`
+- THEN the first file is on the host, the second write fails, and the read shows no token
+
+#### Scenario: A home folder that a session writes
+
+- GIVEN `jail.write` holds `~/`, which holds `~/.gitconfig` and `~/.config/git`, and `~/.local/state` does not exist
+- WHEN the user starts a session, a command renames `~/.local`, the host then stores a token, and a command reads everything below `~/.local`
+- THEN the session starts, the rename fails, and the read shows no token
+
+#### Scenario: A state folder behind a link to nothing
+
+- GIVEN `~/.local/state` is a link to a folder that does not exist
+- WHEN the user runs `agents-bunker run -- true`
+- THEN the exit code is 70, stderr names `~/.local/state`, no command ran, and the target of the link still does not exist
+
+Verify: `cargo nextest run --test acceptance -E 'test(=program::state_folder_is_closed) | test(=program::state_folder_stays_closed_below_a_protected_folder) | test(=program::state_folder_stays_closed_in_a_writable_home) | test(=program::state_folder_behind_a_link_to_nothing_stops_the_start)'`
 
 ### `program:terminal-takes-no-input-from-the-jail` — The terminal takes no input from the jail
 

@@ -13,7 +13,6 @@
   - [`skills:setup-skill-checks-the-agents` — The setup skill checks each agent](#skillssetup-skill-checks-the-agents--the-setup-skill-checks-each-agent)
   - [`skills:setup-skill-proposes-the-personal-values` — The setup skill proposes the settings for private values](#skillssetup-skill-proposes-the-personal-values--the-setup-skill-proposes-the-settings-for-private-values)
   - [`skills:setup-skill-names-the-host-conditions` — The setup skill names what a service needs from the host](#skillssetup-skill-names-the-host-conditions--the-setup-skill-names-what-a-service-needs-from-the-host)
-  - [`skills:setup-skill-offers-a-git-practice` — The setup skill offers a git practice](#skillssetup-skill-offers-a-git-practice--the-setup-skill-offers-a-git-practice)
   - [`skills:use-skill-explains-a-refusal` — The use skill explains a refusal](#skillsuse-skill-explains-a-refusal--the-use-skill-explains-a-refusal)
   - [`skills:skill-in-the-jail-only-proposes` — A skill in the jail only proposes](#skillsskill-in-the-jail-only-proposes--a-skill-in-the-jail-only-proposes)
   - [`skills:issue-report-needs-a-yes` — An issue report needs a yes](#skillsissue-report-needs-a-yes--an-issue-report-needs-a-yes)
@@ -41,27 +40,55 @@ Verify: `cargo nextest run --test acceptance -E 'test(=skills::two_skills_are_sh
 
 ### `skills:skills-land-for-the-user` — The skills land for the user
 
-When the user accepts it in `agents-bunker setup skills`, the program MUST install both skills in the skill folders of the user for each configured agent, and in no project.
+When the user accepts it in `agents-bunker setup` or `agents-bunker setup skills`, the program MUST install both skills in the skill folders of the user for each configured agent, and in no project.
 
-A configured agent is one that the configuration lists under `agents`, or whose command is on the host.
+A configured agent is one that the configuration lists under `agents`, or whose command is on the host. The program holds both skills in itself, and writes each one as plain files. What it installed stands in [the list of the setup](./SPEC-setup/interface-contract.md#file-formats).
+
+Where the path of a skill leads through a link into a folder of `jail.projects`, the program installs, takes over, and replaces nothing there. The link can be the skill folder of the agent, a folder above it, or the folder of one skill. The setup does not fail for this. It installs the rest, names the folder, and shows the command with `agents-bunker skill show`. A skill there that differs from this program counts as one with no line, and the check `skills-current` says that the user updates it by hand.
+
+`agents-bunker setup` does this only where the list has no line for a skill, so a skill that the user deleted stays away, also where the user deleted each one. `agents-bunker setup skills` installs a missing skill at any time, for example for an agent that the user adds later, and replaces an old one that is not changed. Neither one replaces a changed skill.
 
 #### Scenario: Two agents
 
 - GIVEN the user uses Claude Code and Codex
 - WHEN the user runs `agents-bunker setup skills --yes`
-- THEN both agents find both skills in each project, and no repository changed
+- THEN both agents find both skills in each project, no repository changed, and the list of the setup holds one line for each installed file, with its checksum
+
+#### Scenario: A skill that the user deleted
+
+- GIVEN `agents-bunker setup` installed both skills, and the user deleted one of them
+- WHEN the user runs `agents-bunker setup --yes`, and then `agents-bunker setup skills --yes`
+- THEN the skill is missing after the first command, and is there after the second one
 
 Verify: `cargo nextest run --test acceptance -E 'test(=skills::skills_land_for_the_user)'`
 
 ### `skills:skills-match-the-program` — The skills match the version of the program
 
-If an installed skill comes from another version of the program, then `agents-bunker doctor agents` MUST warn and name the command that updates it.
+When the service of the gateway starts, the program MUST replace each installed skill that comes from another version of the program, by [the list of the setup](./SPEC-setup/interface-contract.md#file-formats), and that is not changed.
+
+A skill counts as a whole. It is changed where the list has no line for it, where a file in its folder has neither the content of its line nor that of this program, where a file is missing that its lines and this program both name, where something in its folder is no plain file and no folder, or where its folder or a folder on the way became a link after the installation. So a replacement that broke off goes on at the next start. A skill of which no file is left is missing, and stays missing. The program follows no link for this, by `jail:links-stay-links`.
+
+A process of its own does this before the gateway opens a port, also while the configuration holds an error. It ends after at most 5 seconds. Where it fails or does not end in time, the earlier list is still complete, and the gateway starts all the same.
+
+`agents-bunker doctor agents` warns about an old skill and names `agents-bunker setup skills`. It also names each changed skill, with no warning. It says that the user or a session changed it, and that the way out is to delete the skill and to run `agents-bunker setup skills`. Where the list is missing or the program cannot read it, the program replaces no skill, and `doctor agents` names the list with its way out, by `setup:never-replace-a-file`, and each skill.
 
 #### Scenario: After an update
 
 - GIVEN the program moved to a new version, and the skills did not
 - WHEN the user runs `agents-bunker doctor agents`
 - THEN the check `skills-current` warns
+
+#### Scenario: The gateway starts after an update
+
+- GIVEN four skill folders of an earlier version: one is not changed, one has a changed file, one has no line in the list, and one became a link to another folder
+- WHEN the service of the gateway starts
+- THEN the first one has the content of the new version, each other one and the folder behind the link are as before, `agents-bunker doctor agents` names these three with no warning about their version, and its exit code with `--strict` is 0
+
+#### Scenario: The replacement does not end
+
+- GIVEN the process that replaces the skills hangs
+- WHEN the service of the gateway starts
+- THEN each enabled service listens within 10 seconds
 
 Verify: `cargo nextest run --test acceptance -E 'test(=skills::skills_match_the_program)'`
 
@@ -105,7 +132,7 @@ Verify: reviewer confirms that a run of the skill for an unknown tool names its 
 
 ### `skills:setup-skill-checks-the-agents` — The setup skill checks each agent
 
-The skill `agents-bunker-setup` MUST check the configuration of each configured agent, name each problem to the user, and correct it only after a yes.
+The skill `agents-bunker-setup` MUST check the configuration of each configured agent, name each problem to the user, and correct it only after a yes. The program changes and names in the configuration of an agent only what it needs to work or to protect a login.
 
 For Claude Code, the skill also offers its sandbox as one step, with the settings of [the contract of the shipped files](./SPEC-shipped-files/interface-contract.md#the-sandbox-of-claude-code). It names the price in one sentence: a server that one command starts cannot be reached by the next command, so both go into one command. It also says that `glab`, and possibly other Go programs such as `jira` and `rclone`, do not work in the commands of Claude Code with this step. It first looks for entries that the user already has for these settings and under `sandbox.excludedCommands`, and names them. It offers the step only where `bwrap` and `socat` are there in a session, and names the missing one. It says that a second `--settings` removes the protection with no message, and asks if an alias or a tool of the user passes one. If so, after the yes, the settings go into those of that tool, with the real path of the login folder, and the skill says that they then count also where the tool starts Claude Code on the host. The default answer is no, and only after a yes, the skill writes the settings into the agent file `claude` of the user. Where the user already has this file, the skill shows the change of it and asks.
 
@@ -155,28 +182,6 @@ At the first setup, the skill also asks the user which terminal they use. For ki
 
 Verify: reviewer confirms that the skill and the user documentation hold the three conditions, each with its steps, and the skill holds the step for the backup of the keys and the question on the terminal
 
-### `skills:setup-skill-offers-a-git-practice` — The setup skill offers a git practice
-
-The skill `agents-bunker-setup` MUST offer a git practice for Claude Code, Codex, and pi as an optional step, and add it to an agent only after a yes.
-
-The practice lets an agent commit, amend, and rebase on its own branch. It has two parts. The first is the hook of the git safeguard, which saves work before a risky command, by `safeguard:agent-file-holds-the-hook-entry`. The skill gives the user each step that the entry needs, such as to trust the hook in Codex, also after each change of the entry. The second is a short text for the agent. It says how to list and restore a save, that the commits of the trunk and of a shared branch never change, and which form a force push has. The user documentation links the reasons for the practice in the repository exobrain-tech. The skill also shows each command rule of the agent that `agents-bunker safeguard commands` makes unnecessary, and proposes its removal.
-
-The skill shows the exact change first, keeps each rule of the user, and names each one that contradicts the practice. A later run removes exactly what the skill added. At the end, the skill proves the hook with a risky command in a new, empty repository. The jail and the gateway enforce nothing of the practice, and work the same without it.
-
-#### Scenario: A user with own git rules
-
-- GIVEN the instructions of an agent hold a git rule of the user that contradicts the practice
-- WHEN the user asks for the practice
-- THEN the skill names the contradiction, shows the change, and changes nothing before a yes
-
-#### Scenario: The user removes the practice
-
-- GIVEN the skill added the practice to two agents
-- WHEN the user asks the skill to remove it
-- THEN the configuration of both agents is as it was before, and each rule of the user is still there
-
-Verify: reviewer confirms that a run of the skill adds the practice to each of the three agents after a yes, proves the hook in each one, keeps the rules of the user, and removes exactly what it added
-
 ### `skills:use-skill-explains-a-refusal` — The use skill explains a refusal
 
 When the jail or the gateway refuses an action, the skill `agents-bunker-use` MUST make the agent name the cause and the setting to the user, and try no other way to the same effect.
@@ -223,7 +228,6 @@ Verify: reviewer confirms that a run with a planted host name and path shows a t
 | `skills:setup-skill-checks-the-agents`            | A run of the skill finds a planted problem in the configuration of each shipped agent, and adds the sandbox of Claude Code only after a yes                                                                      |
 | `skills:setup-skill-proposes-the-personal-values` | The skill assumes no folder and no tool except `annex/creds` and `annex/ssh` of git-annex, reads no file in them, and says that a secret that the shell holds, and that the user did not list, reaches the agent |
 | `skills:setup-skill-names-the-host-conditions`    | The skill and the user documentation hold the three conditions, each with its steps, and the skill holds the step for the backup of the keys and the question on the terminal                                    |
-| `skills:setup-skill-offers-a-git-practice`        | A run of the skill adds the practice to each of the three agents after a yes, proves the hook in each one, keeps the rules of the user, and removes exactly what it added                                        |
 | `skills:use-skill-explains-a-refusal`             | A session with the skill stops at a refused push and a missing path, and reports both                                                                                                                            |
 | `skills:skill-in-the-jail-only-proposes`          | Both skills state this rule in their first section                                                                                                                                                               |
 | `skills:issue-report-needs-a-yes`                 | A run with a planted host name and path shows a text that holds neither                                                                                                                                          |

@@ -18,6 +18,7 @@ A check id is stable. The side says where the check runs.
 | --------- | ---------------------- | ---- | ---- | ---------------------------------------------- |
 | `host`    | `system-supported`     | host | hard | `program:linux-with-systemd-only`              |
 | `host`    | `setup-complete`       | host | hard | `setup:setup-makes-a-host-ready`               |
+| `host`    | `program-place`        | host | note | `setup:update-restarts-the-gateway`            |
 | `host`    | `protocols-file`       | host | soft | `doctor:protocols-file-is-checked`             |
 | `host`    | `nix-trusted-user`     | host | soft | `doctor:trusted-nix-user-warns`                |
 | `config`  | `config-valid`         | both | hard | `doctor:config-check-survives-a-broken-file`   |
@@ -50,10 +51,11 @@ A check id is stable. The side says where the check runs.
 | `secrets` | `secret-names`         | host | soft | `doctor:secret-names-in-projects-warn`         |
 | `agents`  | `login-visible`        | both | note | `agents:needed-login-is-an-accepted-risk`      |
 | `agents`  | `login-source`         | host | note | `tokens:agent-login-has-a-source`              |
-| `agents`  | `skills-current`       | both | soft | `skills:skills-match-the-program`              |
-| `agents`  | `safeguard-entry`      | both | note | `safeguard:agent-file-holds-the-hook-entry`    |
+| `agents`  | `skills-current`       | host | soft | `skills:skills-match-the-program`              |
 
 `layout-holds` fails where a writable path of the layout is missing, except a login file of the host that an agent file names under `login.files`, where one is read-only, where a folder of `jail.projects` is missing, where a read-only path or a folder of `jail.projects` outside the write set is writable, or where a variable that `jail:host-sockets-are-closed` removes is set. It writes nothing.
+
+`skills-current` warns only about an old skill. Where it finds only a changed skill, a skill with no line, or a list that it cannot read, its status is `pass`, and its message holds what it found. For a skill in a projects folder, `skills:skills-land-for-the-user` gives the way out. `setup-complete` does not fail for a missing skill, or for the files of the update and of the uninstall.
 
 While the configuration holds an error, only these checks run: `config-valid`, `system-supported`, `protocols-file`, `terminal-injection`, `desktop-closed`, and `skills-current`. Each one still runs only on its side and in its category, and `config-valid` runs with each category. `skills-current` then covers only the agents whose command is on the host.
 

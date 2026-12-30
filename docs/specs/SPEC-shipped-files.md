@@ -9,7 +9,6 @@
   - [`shipped-files:server-tools-are-limited` — A gitolite server gives its list and no change](#shipped-filesserver-tools-are-limited--a-gitolite-server-gives-its-list-and-no-change)
   - [`shipped-files:four-agents-are-shipped` — The catalog covers four agents](#shipped-filesfour-agents-are-shipped--the-catalog-covers-four-agents)
   - [`shipped-files:codex-commands-cannot-read-the-login` — The commands of Codex cannot read its login](#shipped-filescodex-commands-cannot-read-the-login--the-commands-of-codex-cannot-read-its-login)
-  - [`shipped-files:safeguard-hook-works-in-each-agent` — The hook of the git safeguard works in each of the three agents](#shipped-filessafeguard-hook-works-in-each-agent--the-hook-of-the-git-safeguard-works-in-each-of-the-three-agents)
   - [`shipped-files:starting-set-of-tools` — The catalog has a starting set of tools](#shipped-filesstarting-set-of-tools--the-catalog-has-a-starting-set-of-tools)
   - [`shipped-files:direnv-trust-stays-in-the-jail` — direnv loads inside the jail with no change of the trust of the host](#shipped-filesdirenv-trust-stays-in-the-jail--direnv-loads-inside-the-jail-with-no-change-of-the-trust-of-the-host)
   - [`shipped-files:shipped-tool-file-is-proven` — A shipped large file tool works through the gateway](#shipped-filesshipped-tool-file-is-proven--a-shipped-large-file-tool-works-through-the-gateway)
@@ -113,18 +112,6 @@ With this setting, a command of Codex sees only its own processes. Codex sets no
 - THEN both reads fail
 
 Verify: reviewer confirms that the scenario passed with the real Codex and a real login for the release
-
-### `shipped-files:safeguard-hook-works-in-each-agent` — The hook of the git safeguard works in each of the three agents
-
-The project MUST prove the entry of the git safeguard in each shipped agent file that holds one with a real session of that agent, in the jail and without it.
-
-#### Scenario: A real session
-
-- GIVEN the entry of an agent is in place, and a repository has a changed file
-- WHEN the agent runs `git reset --hard`, and then `git gc --prune=now`
-- THEN the first runs after a save, and the agent shows the reason of the refusal for the second
-
-Verify: reviewer confirms that the scenario passed with Claude Code, Codex, and pi for the release, in the jail and without it
 
 ### `shipped-files:starting-set-of-tools` — The catalog has a starting set of tools
 
@@ -316,8 +303,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::gitlab_tok
 
 ## Unenforced
 
-| Rule                                                 | Reviewer confirms                                                                               |
-| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `shipped-files:codex-commands-cannot-read-the-login` | The scenario passed with the real Codex and a real login for the release                        |
-| `shipped-files:safeguard-hook-works-in-each-agent`   | The scenario passed with Claude Code, Codex, and pi for the release, in the jail and without it |
-| `shipped-files:shipped-tool-file-is-proven`          | The test of each shipped large file tool ran against a real storage service for the release     |
+| Rule                                                 | Reviewer confirms                                                                           |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `shipped-files:codex-commands-cannot-read-the-login` | The scenario passed with the real Codex and a real login for the release                    |
+| `shipped-files:shipped-tool-file-is-proven`          | The test of each shipped large file tool ran against a real storage service for the release |
