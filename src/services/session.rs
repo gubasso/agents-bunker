@@ -105,8 +105,12 @@ pub fn start(
     let mut new = Vec::new();
     let entries = paths.all(&folder, &mut new)?;
     let values = loaded.values(&project);
-    let mut variables = variables_of(&loaded, &values, variables);
-    variables.extend(agents.variables(&values));
+    let token = agents.started.as_ref().and_then(Agent::token_env);
+    let mut variables = variables_of(&loaded, &values, variables, token);
+    // An empty login variable of the command counts as not set.
+    let of_agent = agents.variables(&values).into_iter();
+    let of_agent = of_agent.filter(|(name, value)| !value.is_empty() || name.to_str() != token);
+    variables.extend(of_agent);
     variables.extend(folders.variables.clone());
     add_git_settings(&loaded, &mut variables);
     let token = agents.take_token(&mut variables);
@@ -428,20 +432,13 @@ impl<'a> Agents<'a> {
             .collect()
     }
 
-    /// Takes the login token of each agent out of the variables, and returns the
-    /// one of the command.
+    /// Takes the login token of the command out of the variables, and returns it.
     /// SATISFIES agents:token-variable-is-handed-over
     fn take_token(&self, variables: &mut Variables) -> Option<Token> {
-        let started = self.started.as_ref();
-        let own = started.and_then(Agent::token_env);
-        let value = own.and_then(|name| variables.get(&OsString::from(name)).cloned());
-        for name in self.all().filter_map(Agent::token_env) {
-            variables.remove(&OsString::from(name));
-        }
-        Some(Token {
-            variable: started?.pipe_env().filter(|name| *name != JAIL)?.to_owned(),
-            value: value.filter(|value| !value.is_empty())?,
-        })
+        let started = self.started.as_ref()?;
+        let value = variables.remove(&OsString::from(started.token_env()?))?;
+        let variable = started.pipe_env().filter(|name| *name != JAIL)?.to_owned();
+        (!value.is_empty()).then_some(Token { variable, value })
     }
 }
 
@@ -472,7 +469,14 @@ fn own_folders(context: &Context<'_>, loaded: &Loaded) -> Result<[PathBuf; 2], A
         let (real, node, link) = open.real(&path, &|it| context.files.node(it));
         // SATISFIES jail:links-stay-links
         if let Some(link) = link {
-            return Err(AppError::ChangeableLink { path, link });
+            return Err(AppError::Refused {
+                message: AppError::ChangeableLink { path, link }.to_string(),
+                next: format!(
+                    "find out who made the link. If you made it, end the sessions, stop the \
+                     gateway, and move the real folder to the place of the link, so that no copy \
+                     stays at the old place. {COUNTS}"
+                ),
+            });
         }
         if node != Node::Folder && !context.files.is_missing(&path) {
             return Err(AppError::Jail {
@@ -502,19 +506,31 @@ fn project(context: &Context<'_>, loaded: &Loaded, folder: &Path) -> Result<Scop
 /// SATISFIES jail:variables-of-the-caller-pass
 /// SATISFIES jail:configuration-sets-variables
 /// SATISFIES jail:host-sockets-are-closed
-fn variables_of(loaded: &Loaded, values: &Values, mut variables: Variables) -> Variables {
+fn variables_of(
+    loaded: &Loaded,
+    values: &Values,
+    mut variables: Variables,
+    own_token: Option<&str>,
+) -> Variables {
     let removed = loaded
         .config
         .jail
         .remove_env
         .iter()
         .map(VariableName::as_str);
-    for name in removed.chain(socket::VARIABLES) {
+    // Only the command itself gets a login token of the caller.
+    // SATISFIES agents:token-variable-is-handed-over
+    let agents = loaded.used.every_agent.values();
+    let tokens = agents.filter_map(|file| Some(file.login.token_env.as_ref()?.as_str()));
+    let tokens = tokens.filter(|name| Some(*name) != own_token);
+    for name in removed.chain(tokens).chain(socket::VARIABLES) {
         variables.remove(&OsString::from(name));
     }
     for entry in &values.variables {
-        let name = entry.key.0.last();
-        let value = entry.places.first().and_then(|place| place.value.as_str());
+        let name = entry.key.0.last().map(String::as_str);
+        let mut given = entry.places.iter().filter_map(|place| place.value.as_str());
+        // Here too, an empty login variable of the command counts as not set.
+        let value = given.find(|value| !value.is_empty() || name != own_token);
         if let (Some(name), Some(value)) = (name, value) {
             variables.insert(name.into(), value.into());
         }
@@ -610,9 +626,12 @@ fn is_entry(place: &Path, host: &Host<'_>) -> bool {
     is_listed && host(&place.join("gitdir")) != Node::Missing
 }
 
-/// The other way out for a login file that an agent file hides.
-const LOGIN: &str =
-    ", or use an agent file that shows the login with its reason in `login.visible_reason`";
+/// The other way out for a login file whose agent file names a variable for a token.
+const TOKEN: &str = ", or use a login token and delete the login file";
+
+/// What each line of `write` counts for, where a link must stay as it is.
+const COUNTS: &str = "A line of write with a wildcard counts for the whole folder before it, and \
+    one with no folder in front for each folder that matches.";
 
 /// Each path that the default layout, the configuration, and the agents name.
 struct Paths<'a> {
@@ -689,6 +708,22 @@ impl<'a> Paths<'a> {
             paths.lines(&lists.collect::<Vec<_>>(), hidden)?;
         }
         paths.agents(agents)?;
+        // A login with no reason comes again below, with the name of its own file.
+        let shown = agents.all().filter(|it| it.visible_reason().is_some());
+        let shown = shown.flat_map(Agent::login_files);
+        let shown = shown.filter_map(|login| place(own, login.as_str()).ok().flatten());
+        let shown: BTreeSet<PathBuf> = shown.map(|path| end_of(context, &path)).collect();
+        // Each session hides the logins of each agent, at the places of the caller.
+        // SATISFIES agents:login-is-hidden-where-possible
+        for (name, file) in &loaded.used.every_agent {
+            for login in &file.login.files {
+                // A wrong variable stops nothing.
+                let path = place(context, login.as_str()).ok().flatten();
+                if let Some(path) = path.filter(|it| !shown.contains(&end_of(context, it))) {
+                    paths.conceal_login(name, path, file.login.token_env.is_some());
+                }
+            }
+        }
         // Another session can turn a link on the way, so each place that some session
         // writes counts. A line that shows only a link to the file counts too, and a
         // missing file.
@@ -837,6 +872,22 @@ impl<'a> Paths<'a> {
         self.hiding.push(Named { list, text, path });
     }
 
+    /// Hides a login file of an agent. A missing one stops no start, and it stays
+    /// absent where the session only reads its folder.
+    /// SATISFIES tokens:secret-file-is-hidden-in-the-jail
+    fn conceal_login(&mut self, agent: &str, path: PathBuf, has_token: bool) {
+        // A folder of the sessions can stand at this place.
+        let on_host = real(&path, false, &|it| self.context.files.node(it)).1;
+        if on_host != Node::Missing || real(&path, false, &|it| self.node(it)).1 != Node::Missing {
+            let owner = format!("`agents/{}`", printable(agent));
+            return self.conceal(&owner, path, if has_token { TOKEN } else { "" });
+        }
+        let folder = end_of(self.context, path.parent().unwrap_or(&path));
+        let names = self.beside(&folder).into_iter();
+        let names = names.filter_map(|it| Some(it.file_name()?.into()));
+        self.add(folder, Role::Covered(names.collect()));
+    }
+
     /// Shows the client files of each agent and of each tool.
     /// SATISFIES tools:listed-tool-opens-in-each-session
     fn clients(
@@ -875,13 +926,6 @@ impl<'a> Paths<'a> {
             let (mut found, mut missing) = (false, None);
             let name = agent.files().next().map_or("", |(name, _)| name);
             let owner = format!("`agents/{}`", printable(name));
-            // SATISFIES tokens:secret-file-is-hidden-in-the-jail
-            let mut logins = agent.files().flat_map(|(_, file)| &file.login.files);
-            let is_own = logins.any(|login| {
-                let path = place(self.context, login.as_str()).ok().flatten();
-                path.is_some_and(|path| self.folders.around(&path).is_some())
-            });
-            let way_out = if is_own { "" } else { LOGIN };
             for (_, file) in agent.files() {
                 for login in &file.login.files {
                     let Some(path) = place(self.context, login.as_str())? else {
@@ -889,7 +933,7 @@ impl<'a> Paths<'a> {
                     };
                     // SATISFIES agents:login-is-hidden-where-possible
                     if agent.visible_reason().is_none() {
-                        self.conceal(&owner, path, way_out);
+                        self.conceal_login(name, path, agent.token_env().is_some());
                     // SATISFIES jail:links-stay-links
                     } else if let Some(link) =
                         link_below(&path, &self.projects, &|it| self.node(it))
@@ -898,7 +942,7 @@ impl<'a> Paths<'a> {
                         self.lists.add_behind(&path, &link, &place, List::Write);
                     // SATISFIES agents:needed-login-is-an-accepted-risk
                     } else if self.behind_links(&path) != Node::Missing {
-                        let list = format!("`login.files` of {owner}");
+                        let list = format!("the login of {owner}");
                         self.text(&list, login.as_str(), Role::Writable)?;
                         found = true;
                     } else {
@@ -938,7 +982,8 @@ impl<'a> Paths<'a> {
 
     /// SATISFIES jail:read-only-inside-writable
     fn changeable(&self, path: PathBuf, link: PathBuf) -> AppError {
-        let mut lists = self.all_named().chain(&self.hiding);
+        // The file that names a login comes after an agent that extends it.
+        let mut lists = self.all_named().chain(self.hiding.iter().rev());
         let Some(named) = lists.find(|named| named.path == path) else {
             return AppError::ChangeableLink { path, link };
         };
@@ -957,8 +1002,8 @@ impl<'a> Paths<'a> {
             let is_agent = named.list.starts_with("`agents/");
             let copy = if is_agent { "an own agent file " } else { "" };
             format!(
-                "write the real place {} in {copy}{}, or move the link to a place that no \
-                         session can write",
+                "write the real place {} in {copy}{}, or move the link to a place that does \
+                         not count for this stop. {COUNTS}",
                 real(&path),
                 named.list
             )
@@ -993,12 +1038,19 @@ impl<'a> Paths<'a> {
         let hides = self.named(path, self.hiding.iter());
         let (given, owner) =
             hides.map_or((path, "an agent file"), |file| (&file.path, &*file.list));
+        // Nobody can take a login out of the list of a shipped file.
+        let next = if list.starts_with("the login of") {
+            "take one of the two agents out of `agents`, and not the one that the session starts"
+                .to_owned()
+        } else {
+            format!("take `{text}` out of {list}")
+        };
         AppError::Refused {
             message: format!(
                 "{} is a secret file that {owner} hides, and {list} opens it with `{text}`",
                 shown(given)
             ),
-            next: format!("take `{text}` out of {list}"),
+            next,
         }
     }
 
@@ -1025,6 +1077,13 @@ impl<'a> Paths<'a> {
                 let (given, owner, way_out) = hides.map_or((&path, "an agent file", ""), |file| {
                     (&file.path, &*file.list, &*file.text)
                 });
+                let is_login = owner.starts_with("`agents/");
+                let example = if is_login && what == "repository" {
+                    ", for example with a real folder at the place of the link, and link only the \
+                     other files in it"
+                } else {
+                    ""
+                };
                 AppError::Refused {
                     message: format!(
                         "the secret file {} of {owner} is at {}, and a session can write in its \
@@ -1033,7 +1092,7 @@ impl<'a> Paths<'a> {
                         shown(&path),
                         shown(&place)
                     ),
-                    next: format!("move the file out of this {what}{way_out}"),
+                    next: format!("move the file out of this {what}{example}{way_out}"),
                 }
             }
             Refusal::Client { path, folder } => AppError::Refused {
@@ -1959,6 +2018,49 @@ mod tests {
             let name = OsString::from(token_env);
             assert!(!given.variables.contains_key(&name), "{command} {value:?}");
         }
+
+        // An empty value under `env` counts as not set for the command itself only.
+        let empty = "ONE_TOKEN = \"\"\n";
+        let env = format!("command = \"one\"\nenv = {{ {} }}\n", empty.trim());
+        let of_file = login.replace("command = \"one\"\n", &env);
+        let of_jail = format!("[jail.env]\n{empty}");
+        let of_project = format!("[projects.\"{FOO}\".env]\n{empty}");
+        for (config, file, other) in [
+            (&*of_jail, login, Some("")),
+            (&*of_project, login, Some("")),
+            ("", &*of_file, None),
+        ] {
+            let files = with_agent(user(config), "one", file);
+            for (command, token, variable) in
+                [("one", pipe("planted"), None), ("other", None, other)]
+            {
+                let caller = [("ONE_TOKEN", "planted")];
+                let given = start_command(&files, FOO, &caller, None, &[command]);
+                let given = given.expect("a start");
+                assert_eq!(given.token, token, "{command} {config:?}");
+                let found = given.variables.get(&OsString::from("ONE_TOKEN"));
+                assert_eq!(found, variable.map(OsString::from).as_ref());
+            }
+        }
+
+        // The value of the caller leaves each other session, and the one of the
+        // configuration stays, whether the agent is listed or not.
+        let set = "[jail.env]\nONE_TOKEN = \"set\"\n";
+        for config in ["", "agents = [\"one\"]\n"] {
+            for (command, set, token, variable) in [
+                ("other", "", None, None),
+                ("other", set, None, Some("set")),
+                ("one", set, pipe("set"), None),
+            ] {
+                let files = with_agent(user(&format!("{config}{set}")), "one", login);
+                let caller = [("ONE_TOKEN", "planted")];
+                let given = start_command(&files, FOO, &caller, None, &[command]);
+                let given = given.expect("a start");
+                assert_eq!(given.token, token, "{command} {config:?} {set:?}");
+                let found = given.variables.get(&OsString::from("ONE_TOKEN"));
+                assert_eq!(found, variable.map(OsString::from).as_ref());
+            }
+        }
     }
 
     /// VERIFIES agents:login-is-hidden-where-possible
@@ -1997,7 +2099,7 @@ mod tests {
         let why = why.err().expect("an error");
         assert_eq!(why.exit().code(), 78);
         let text = format!("{why} {}", why.next());
-        for part in ["/h/.one/login", "login.visible_reason"] {
+        for part in ["/h/.one/login", "move the file out of this folder"] {
             assert!(text.contains(part), "{text}");
         }
         assert!(!text.contains("token"), "{text}");
@@ -2090,10 +2192,21 @@ mod tests {
             visible_reason = \"needed\"\n";
         let opens = "command = \"two\"\nwrite = [\"~/.one/login\"]\n";
         let of_user = "[jail]\nwrite = [\"~/.one/login\"]\n";
-        for (config, other, list) in [
-            ("", shows, "`login.files` of `agents/two`"),
-            ("", opens, "`write` of `agents/two`"),
-            (of_user, "command = \"two\"\n", "`jail.write`"),
+        let of_two = "`write` of `agents/two`";
+        for (config, other, list, way_out) in [
+            (
+                "",
+                shows,
+                "the login of `agents/two`",
+                "one of the two agents out of `agents`",
+            ),
+            ("", opens, of_two, of_two),
+            (
+                of_user,
+                "command = \"two\"\n",
+                "`jail.write`",
+                "`jail.write`",
+            ),
         ] {
             let config = format!("agents = [\"two\"]\n{config}");
             let files = user(&config).with("/h/.one/login", "planted");
@@ -2104,8 +2217,28 @@ mod tests {
             for part in ["/h/.one/login", "`agents/one` hides", list] {
                 assert!(why.to_string().contains(part), "{why}");
             }
-            assert!(why.next().contains(list), "{}", why.next());
+            assert!(why.next().contains(way_out), "{}", why.next());
         }
+
+        // The way out for a wrapper is the wrapper itself in `agents`, and the file that
+        // it extends where a link counts.
+        let wrapper = "extends = \"one\"\ncommand = \"mine\"\n";
+        let files = user("agents = [\"two\"]\n").with("/h/.one/login", "planted");
+        let files = with_agent(with_agent(files, "one", hides), "mine", wrapper);
+        let files = with_agent(files, "two", shows);
+        let why = start_command(&files, FOO, &[], None, &["mine"]);
+        let why = why.err().expect("an error").to_string();
+        assert!(why.contains("`agents/mine` hides"), "{why}");
+        let files = user("[jail]\nwrite = [\"~/work/\"]\n")
+            .with("/h/private/login", "planted")
+            .with("/h/work/other", "")
+            .with_link("/h/work/way", "/h/private")
+            .with_link("/h/.one", "/h/work/way");
+        let files = with_agent(with_agent(files, "one", hides), "mine", wrapper);
+        let why = start_command(&files, FOO, &[], None, &["mine"]);
+        let why = why.err().expect("an error");
+        let copy = "/h/private/login in an own agent file `agents/one`";
+        assert!(why.next().contains(copy), "{}", why.next());
 
         // The file with the reason extends the one that hides the login.
         let shows = "extends = \"one\"\ncommand = \"two\"\nlogin.visible_reason = \"needed\"\n";
@@ -2132,25 +2265,6 @@ mod tests {
 
     /// VERIFIES tokens:secret-file-is-hidden-in-the-jail
     #[test]
-    fn an_agent_with_a_folder_of_its_own_has_no_visible_login_as_a_way_out() {
-        let shows = "login.visible_reason";
-        for (login, is_named) in [("~/w/other", true), ("$ONE_HOME/login", false)] {
-            let one = format!(
-                "command = \"one\"\nwrite = [\"~/w\"]\n\
-                 session.folders = {{ ONE_HOME = \"own\" }}\n\
-                 login.files = [\"~/w/login\", \"{login}\"]\n"
-            );
-            let home = Home::new("", &[("one", &one)]);
-            home.write("w/login", "");
-            let why = home.start(&[], "one").err().expect("an error");
-            assert_eq!(why.exit().code(), 78);
-            assert!(why.next().contains("move the file out"), "{}", why.next());
-            assert_eq!(why.next().contains(shows), is_named, "{}", why.next());
-        }
-    }
-
-    /// VERIFIES tokens:secret-file-is-hidden-in-the-jail
-    #[test]
     fn a_login_counts_for_the_repository_of_its_worktree() {
         // Two linked worktrees and one submodule of the repository `r`.
         let mut files = user("").with("/h/r/.git/config", "");
@@ -2169,7 +2283,6 @@ mod tests {
             ("r/login", "\"~/w2\", \"~/r/.git\"", Some("/h/r")),
             ("w1/login", "\"~/w2\", \"~/r/.git\"", Some("/h/r/.git")),
             ("r/sub/login", "\"~/r/.git\"", Some("/h/r/.git/modules/sub")),
-            // The session can create the file itself.
             ("w2/login", "\"~/w2\"", Some("/h/w2")),
             // No commit of a session reaches the repository.
             ("w2/closed/login", "\"~/w2\"", None),
@@ -2180,7 +2293,8 @@ mod tests {
                 "command = \"one\"\nwrite = [{writable}, \"!~/w2/closed\"]\n\
                  [login]\nfiles = [\"~/{login}\"]\n"
             );
-            let files = with_agent(files.clone(), "one", &file);
+            let files = files.clone().with(&format!("/h/{login}"), "");
+            let files = with_agent(files, "one", &file);
             let result = start_command(&files, FOO, &[], None, &["one"]);
             let case = format!("{login} with {writable}");
             let Some(repository) = repository else {
@@ -2221,6 +2335,7 @@ mod tests {
         let files = user("")
             .with("/h/w/.git", "gitdir: /h/r/.git/worktrees/w\n")
             .with("/h/r/.git/config", "")
+            .with("/h/w/login", "")
             .with_link("/h/r/.git/worktrees", "/h/other");
         let file = "command = \"one\"\nwrite = [\"~/r/.git\"]\n\
             [login]\nfiles = [\"~/w/login\"]\n";
@@ -2690,6 +2805,32 @@ mod tests {
         let of_host = format!("fd:{place}");
         assert!(!given.arguments.iter().any(|it| it.starts_with(&of_host)));
         assert!(!given.variables.values().any(|it| it == own.as_str()));
+    }
+
+    /// VERIFIES agents:login-is-hidden-where-possible
+    #[test]
+    fn a_login_counts_on_the_host_and_in_the_folder_of_the_sessions() {
+        let file = "command = \"placed\"\nsession.folders = { \"~/placed\" = \"data\" }\n\
+            login.files = [\"~/placed/login\"]\n";
+        let start = |prepare: &dyn Fn(&Home)| {
+            let home = Home::new("[jail]\nshow = [\"~/keys/\"]\n", &[("placed", file)]);
+            home.write("keys/login", "of the host");
+            home.write("placed/other", "");
+            prepare(&home);
+            let given = home.start(&[], "placed");
+            let keys = home.text("keys");
+            let whole = ["--ro-bind-fd", &format!("fd:{keys}"), &keys];
+            let shows = given.map(|given| holds(&given, &whole));
+            shows.map_err(|why| why.exit().code())
+        };
+        assert_eq!(start(&|_| {}), Ok(true));
+        let own = |home: &Home| home.write(&format!("{CLIENTS}/placed/data/login"), "");
+        assert_eq!(start(&own), Err(78));
+        // The list does not open the login of the host behind the link.
+        let host = |home: &Home| {
+            symlink(home.path("keys/login"), home.path("placed/login")).expect("a link");
+        };
+        assert_ne!(start(&host), Ok(true));
     }
 
     /// VERIFIES agents:sessions-have-a-folder-of-their-own

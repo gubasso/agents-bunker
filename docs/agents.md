@@ -80,16 +80,16 @@ If your shell sets `CODEX_HOME` or `PI_CODING_AGENT_DIR`, the start stops with e
 write = ["$CODEX_HOME/"]
 ```
 
-A session can then write in that folder. If you also use the folder outside the jail, a session can put a command there that the agent starts on the host.
+A session can then write in that folder. If the folder holds a login, each session that does not use this agent stops with exit code 78. If you also use the folder outside the jail, a session can put a command there that the agent starts on the host.
 
-If you open a folder above your own folder, a session of another agent sees it with its login, and for Codex also the socket of its server. Open no folder above it, or name the place under `hidden_folders` of an agent file of your own.
+If you open a folder above your own folder, a session of another agent sees its other files, and for Codex also the socket of its server. The login stays hidden. Open no folder above it, or name the place under `hidden_folders` of an agent file of your own.
 
 No line opens `~/.codex` or `~/.pi` for the variable, because each session hides them. Unset the variable, or set another folder. The third way is a copy of the agent file in `~/.config/agents-bunker/agents/`, with a smaller list:
 
 - For Codex, name only `~/.codex/app-server-control` under `hidden_folders`.
 - For pi, take the field out.
 
-After that, a session of another agent sees the login in this folder if you open the folder for it.
+After that, if your shell does not set the variable, a session of another agent sees the login in this folder where a line opens the folder, or where the folder stands in a project.
 
 The option `--agent-dir` of pi picks another folder. The jail still shows only the opened folders.
 
@@ -121,24 +121,41 @@ If a link that a session can change leads to such a folder, the start stops with
 
 ### A hidden login
 
-The jail hides each file of `login.files`. If a session reads the folder of a login file, the jail shows a private folder with the other entries. If a session can write in that folder, the start stops with exit code 78. Use one of these ways out:
+Each session hides each file of `login.files`, of each agent file, in use or not. The exception is [a visible login](#a-visible-login). If a session reads the folder of a login file, the jail shows a private folder with the other entries.
 
-- Move the login file out of the folder.
-- State a reason in `login.visible_reason`. The login is then visible. The message does not name this way where a login file of the agent is in a folder of `session.folders`.
+If a session can write the folder of the login file, or the repository around it, the start stops with exit code 78. A login file that does not exist stops no start. Use one of these ways out:
 
-If a link leads to the login file, [the cases of a link to a secret](./jail.md#a-link-to-a-secret) hold. The real place then belongs in an own agent file.
+- Move the login file out of the repository or the folder. For example, make `~/.claude` a real folder, and link only the other files in it. To move only the file behind a link is not enough, because Claude Code writes its login at the same place again.
+- If the agent file has `login.token_env`, use [a login token](#a-token-from-your-shell) and delete the login file.
 
-Only an agent file in use hides its login file, except in a folder under `hidden_folders`. If you open a folder above another login file, each session sees that login. The same holds where `~/.claude` leads into a folder of `jail.projects`, because each session reads the projects by default. Keep `~/.claude` out of the projects, or use [a login token](#a-token-from-your-shell) and delete the login file.
+If a link leads to the login file, [the rules for a link to a secret](./jail.md#a-link-to-a-secret) hold. The real place then belongs in an own agent file.
+
+If you need such a login in a session, write an own agent file with a reason in `login.visible_reason`. Start the agent with it, or list it under `agents`. If the file extends `claude`, also add `show = ["~/.claude/.credentials.json"]` to it, because `claude` closes `~/.claude`. The session can then read this login, but it cannot renew it. A line of `jail.show` for the login stops the start. If one of two agent files in use or listed under `agents` hides a login that the other one shows, the start stops too. Take one of the two agents out of `agents`, and not the one that the session starts.
+
+Two risks stay:
+
+- A session that can write the folder of a login file can read a login that comes there while it runs. If the settings of an agent stand in a repository, end the sessions there before a login on the host, or use a login token and delete the login file.
+- The program reads a variable such as `CODEX_HOME` from the shell that starts the session. It does not know a folder that only another shell names, so it does not hide the login there.
 
 ### A token from your shell
 
-Claude Code takes its login token from the variable `CLAUDE_CODE_OAUTH_TOKEN`. The program gives the token to the command through a pipe. The variable is then absent from each process in the jail, also from those of a named agent that another command starts. So a Claude Code that another agent starts is not logged in.
+Claude Code takes its login token from the variable `CLAUDE_CODE_OAUTH_TOKEN`. If you start the agent itself, the program gives the token to the command through a pipe. The variable is then absent from each process in the jail.
+
+Each other session gets no token from your shell. The program removes the login variable of each agent file, also where `agents` does not name the file. So a script or a shell in a plain session that calls `claude` gets no token, and a Claude Code that another agent starts is not logged in. On the host, start the agent itself with `agents-bunker run -- claude`, or start the script with the agent file:
+
+```bash
+agents-bunker run --profile claude -- ./my-script
+```
+
+Inside a running session, `agents-bunker run` gives no token either.
+
+A token that you set under `jail.env` or `projects."<folder>".env` stays in the environment of each other session, and each process there can read it.
 
 The agent itself holds the token. A command that the agent starts can possibly read it from the pipe, if the agent leaves the pipe open.
 
 ### A visible login
 
-An agent that renews its login needs the file itself. Its agent file then states the reason in `login.visible_reason`, and the jail shows the file itself. It is never a copy, because a copy is out of date after the renewal. For an agent with a folder for the sessions, it is the file in that folder. Each command of a session can read that login and send it away. To see each such file with its reason, run this command:
+An agent that renews its login needs the file itself. Its agent file then states the reason in `login.visible_reason`, and the jail shows the file itself. The reason counts only where the agent file is in use or listed under `agents`. The file is never a copy, because a copy is out of date after the renewal. For an agent with a folder for the sessions, it is the file in that folder. Each command of a session can read that login and send it away. To see each such file with its reason, run this command:
 
 ```bash
 agents-bunker doctor agents

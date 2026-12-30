@@ -324,6 +324,11 @@ fn secret_file_is_hidden_in_the_jail() {
     fx.jail(&project, RUNS).go().exits(0).says(&[RAN]);
 
     link_that_a_session_can_change();
+    link_that_a_pattern_covers();
+    link_in_a_folder_of_another_agent();
+    login_in_a_hidden_folder();
+    login_in_the_folder_of_the_sessions();
+    missing_login_file();
     link_that_a_session_of_another_project_can_change();
 }
 
@@ -346,6 +351,12 @@ fn names_the_link(fx: &Fixture, outcome: &Outcome, path: &str, links: &[&str], r
     let looks = first.iter().any(|word| text.contains(word));
     assert!(looks, "no look at the link: {outcome:#?}");
     assert!(text.contains("move"), "no move of the link: {outcome:#?}");
+    assert!(text.contains("wildcard"), "no word on lines: {outcome:#?}");
+}
+
+/// Takes the agent file of `hide_a_login` away, which counts in each session.
+fn hide_no_login(fx: &Fixture) {
+    let _ = fs::remove_file(fx.path("~/.config/agents-bunker/agents/demo.toml"));
 }
 
 /// An agent file that hides a login file.
@@ -371,18 +382,21 @@ fn link_that_a_session_can_change() {
     fx.link(fx.path("~/.tool/a/s/jira"), "~/t");
     let lists = "[jail]\nwrite = [\"~/.tool/\"]\nshow = [\"~/secrets/\"]\n";
     let port = service(&fx, "one", "http://127.0.0.1:1", "", DEMO).port;
-    let configure = |kind: &str, path: &str| match kind {
-        "token" => fx.config(&format!(
-            "{lists}[services.one]\nport = {port}\ntoken = {{ file = \"{path}\" }}\n"
-        )),
-        "rclone" => {
-            let more = format!("rclone_config = \"{path}\"\n");
-            let (_, table) = storage_table(&fx, "store", "vault:", &more);
-            fx.config(&format!("{lists}{table}"))
-        }
-        _ => {
-            hide_a_login(&fx, path);
-            fx.config(&format!("agents = [\"demo\"]\n{lists}"))
+    let configure = |kind: &str, path: &str| {
+        hide_no_login(&fx);
+        match kind {
+            "token" => fx.config(&format!(
+                "{lists}[services.one]\nport = {port}\ntoken = {{ file = \"{path}\" }}\n"
+            )),
+            "rclone" => {
+                let more = format!("rclone_config = \"{path}\"\n");
+                let (_, table) = storage_table(&fx, "store", "vault:", &more);
+                fx.config(&format!("{lists}{table}"))
+            }
+            _ => {
+                hide_a_login(&fx, path);
+                fx.config(&format!("agents = [\"demo\"]\n{lists}"))
+            }
         }
     };
     for (kind, path, real) in [
@@ -402,6 +416,182 @@ fn link_that_a_session_can_change() {
         let reads = [name, "rclone.conf"].map(|name| format!("grep -q . ~/secrets/{name}"));
         let reads = reads.each_ref().map(String::as_str);
         assert_eq!(fx.can(&project, &reads), [false, true], "{name}");
+    }
+}
+
+fn link_that_a_pattern_covers() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fs::remove_file(fx.path("~/.config/git/credentials")).expect("no login of git");
+    let target = fx.mkdir("~/secrets");
+    fx.write(target.join("jira"), &format!("{}\n", fx.secret("jira")));
+    let port = service(&fx, "one", "http://127.0.0.1:1", "", DEMO).port;
+    let configure = |line: &str, link: &str| {
+        fx.link(&target, link);
+        fx.config(&format!(
+            "[jail]\nshow = [\"~/\"]\nwrite = [{line}]\n[services.one]\nport = {port}\ntoken = {{ file = \"{link}/jira\" }}\n"
+        ));
+    };
+    let stops = |link: &str| {
+        let outcome = fx.jail(&project, RUNS).go();
+        assert_eq!(outcome.code, 78, "{link}: {outcome:#?}");
+        let path = format!("{link}/jira");
+        names_the_link(&fx, &outcome, &path, &[link], "~/secrets/jira");
+        outcome.never_says(&[RAN])
+    };
+    for (line, link) in [
+        ("*.log", "~/x/a.log/s"),
+        ("target/", "~/x/target/s"),
+        ("**/logs/", "~/x/logs/s"),
+        ("~/*.log", "~/s"),
+        // The link stands deeper in the folder.
+        ("*.log", "~/x/a.log/in/s"),
+    ] {
+        configure(&format!("\"{line}\""), link);
+        stops(link);
+    }
+    for (line, link) in [
+        ("*.log", "~/s"),
+        ("target/", "~/x/other/s"),
+        ("~/logs/*.log", "~/s"),
+        // Only the name of the link itself matches.
+        ("target/", "~/target"),
+    ] {
+        configure(&format!("\"{line}\""), link);
+        let outcome = fx.jail(&project, RUNS).go();
+        assert_eq!(outcome.code, 0, "{line}, {link}: {outcome:#?}");
+        assert_eq!(outcome.stderr, "", "{line}, {link}");
+        let read = ["grep -q . ~/secrets/jira"];
+        assert_eq!(fx.can(&project, &read), [false], "{line}, {link}");
+    }
+
+    // The line stands in a tool file that is not in use.
+    configure("", "~/x/a.log/s");
+    fx.catalog(
+        "tools/idle",
+        "description = \"Not in use\"\nkind = \"tool\"\nshow = [\"~/\"]\nwrite = [\"*.log\"]\n",
+    );
+    stops("~/x/a.log/s");
+}
+
+fn link_in_a_folder_of_another_agent() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/bar");
+    fx.write("~/secrets/jira", &format!("{}\n", fx.secret("jira")));
+    fx.catalog(
+        "agents/foo",
+        "description = \"Not in use\"\ncommand = \"foo\"\nsession.folders = { FOO_HOME = \"data\" }\n",
+    );
+    let link = "~/.local/share/agents-bunker/clients/foo/data/s";
+    fx.link(fx.path("~/secrets"), link);
+    let port = service(&fx, "one", "http://127.0.0.1:1", "", DEMO).port;
+    fx.config(&format!(
+        "[jail]\nshow = [\"~/secrets/\"]\n[services.one]\nport = {port}\ntoken = {{ file = \"{link}/jira\" }}\n"
+    ));
+    let outcome = fx.jail(&project, RUNS).go().exits(78).never_says(&[RAN]);
+    let path = format!("{link}/jira");
+    names_the_link(&fx, &outcome, &path, &[link], "~/secrets/jira");
+}
+
+/// The folder of the login stands in a folder that the session can write, with a
+/// git repository around it or not, or in the repository of the session.
+fn login_in_a_hidden_folder() {
+    for place in ["folder", "home repository", "own repository"] {
+        let fx = Fixture::new();
+        let project = fx.repository("~/Projects/foo");
+        fx.catalog(
+            "agents/hides",
+            "description = \"Not in use\"\ncommand = \"hides\"\nhidden_folders = [\"~/.foo/state\"]\n\
+             login.files = [\"~/.foo/state/login\"]\n",
+        );
+        if place == "own repository" {
+            fx.link(fx.mkdir(project.join("state")), "~/.foo/state");
+        } else {
+            fx.config("[jail]\nwrite = [\"~/.foo/\"]\n");
+        }
+        if place == "home repository" {
+            fx.git(&fx.home, &["init", "--quiet"]);
+        }
+        fx.write("~/.foo/state/login", &format!("{}\n", fx.secret("login")));
+        let outcome = fx.jail(&project, RUNS).go();
+        if place == "own repository" {
+            let outcome = outcome.exits(78).never_says(&[RAN]);
+            outcome.stderr_says(&["state/login", "move"]);
+        } else {
+            assert_eq!(outcome.code, 0, "{place}: {outcome:#?}");
+        }
+    }
+}
+
+/// A session can write the folder of its agent, so a login there stops the start.
+fn login_in_the_folder_of_the_sessions() {
+    for (key, folder) in [("~/.own", "~/.own"), ("OWN_HOME", "$OWN_HOME")] {
+        let fx = Fixture::new();
+        let project = fx.repository("~/Projects/foo");
+        fx.catalog(
+            "agents/own",
+            &format!(
+                "description = \"An agent\"\ncommand = \"own\"\n\
+                 session.folders = {{ \"{key}\" = \"data\" }}\nlogin.files = [\"{folder}/login\"]\n"
+            ),
+        );
+        fx.config("[jail]\nshow = [\"~/other/\"]\n");
+        let login = format!("{}\n", fx.secret("login"));
+        let start = |script: &str| {
+            let args = ["run", "--profile", "own", "--", "sh", "-c", script];
+            fx.ab(&args).dir(&project).go()
+        };
+        // Neither the host nor the folder of the sessions holds a login.
+        start(RUNS).exits(0).says(&[RAN]);
+
+        if key.starts_with('~') {
+            // The login of the host stands behind a link that no session can change.
+            fx.write("~/other/login", &login);
+            fx.write("~/other/open", "open\n");
+            fx.link(fx.path("~/other"), key);
+            let reads = ["grep -q . ~/other/open", "grep -q . ~/other/login"];
+            assert_eq!(fx.can(&project, &reads), [true, false]);
+            let hidden = format!("! grep -qs . ~/other/login ~/.own/login && {RUNS}");
+            start(&hidden).exits(0).says(&[RAN]);
+            fs::remove_file(fx.path(key)).expect("the link goes");
+        }
+
+        fx.write(
+            "~/.local/share/agents-bunker/clients/own/data/login",
+            &login,
+        );
+        let outcome = start(RUNS);
+        assert_eq!(outcome.code, 78, "{key}: {outcome:#?}");
+        let outcome = outcome.never_says(&[RAN]);
+        let named = ["/.own/login", "/own/data/login"];
+        let found = named.iter().any(|name| outcome.stderr.contains(name));
+        assert!(found, "no file: {outcome:#?}");
+    }
+}
+
+/// A login file stops a start only where something stands at its path, in a place
+/// that a session can write.
+fn missing_login_file() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.mkdir("~/secrets");
+    fx.link(fx.path("~/secrets"), "~/work/way");
+    fx.link(fx.path("~/nothing"), "~/.foo/login");
+    fx.link(fx.path("~/nothing"), "~/work/login");
+    for (path, code) in [
+        ("~/work/none", 0),
+        ("~/work/way/none", 0),
+        ("~/.foo/login", 0),
+        ("~/work/login", 78),
+    ] {
+        hide_a_login(&fx, path);
+        for list in ["", "agents = [\"demo\"]\n"] {
+            fx.config(&format!(
+                "{list}[jail]\nshow = [\"~/.foo/\"]\nwrite = [\"~/work/\"]\n"
+            ));
+            let outcome = fx.jail(&project, RUNS).go();
+            assert_eq!(outcome.code, code, "{path}, {list}: {outcome:#?}");
+        }
     }
 }
 
@@ -452,13 +642,11 @@ fn link_that_a_session_of_another_project_can_change() {
     let outcome = fx.jail(&bar, RUNS).go().exits(78).never_says(&[RAN]);
     names_the_link(&fx, &outcome, "~/.foo/s/jira", &links, "~/other/jira");
 
-    // No session with a plain command uses the agent file.
     fx.link(fx.path("~/secrets"), &s);
-    hide_a_login(&fx, "~/.foo/s/login");
     fx.config(lists);
     turn();
-    let args = ["run", "--profile", "demo", "--", "sh", "-c", RUNS];
-    let outcome = fx.ab(&args).dir(&bar).go().exits(78).never_says(&[RAN]);
+    hide_a_login(&fx, "~/.foo/s/login");
+    let outcome = fx.jail(&bar, RUNS).go().exits(78).never_says(&[RAN]);
     names_the_link(&fx, &outcome, "~/.foo/s/login", &links, "~/other/login");
 }
 
@@ -480,13 +668,13 @@ fn hold_a_secret(fx: &Fixture, holder: &str, path: &str, open: bool) {
     );
     fx.catalog(
         "agents/idle",
-        "description = \"Not in use\"\ncommand = \"idle\"\nwrite = [\"~/idle/\"]\n\
-         session.folders = { IDLE_HOME = \"data\" }\n",
+        "description = \"Not in use\"\ncommand = \"idle\"\nwrite = [\"~/idle/\"]\n",
     );
     let show = if open { "\"~/secrets/\"" } else { "" };
     let lists = format!(
         "tools = [\"open\"]\n[jail]\nshow = [{show}]\nwrite = [\"~/work/\", \"!~/Projects/shut/\"]\n"
     );
+    hide_no_login(fx);
     if holder == "service" {
         let table = service(fx, "one", "http://127.0.0.1:1", "", DEMO).table;
         let own = format!("{}/secrets/one", fx.root.display());
@@ -508,7 +696,7 @@ fn secret_behind_a_link_that_a_session_can_change_stops_the_start() {
     fx.write(target.join("one"), &format!("{}\n", fx.secret("one")));
     // A session can write the first four places by a list. The next three are below
     // the folder of the projects, where another session can write, and a `!` line
-    // changes nothing there. The program opens the last two for its sessions.
+    // changes nothing there. The program opens the last one for its sessions.
     let places = [
         "~/work",
         "~/tool",
@@ -518,7 +706,6 @@ fn secret_behind_a_link_that_a_session_can_change_stops_the_start() {
         "~/Projects/plain",
         "~/Projects/shut",
         "~/.local/state/agents-bunker/saves",
-        "~/.local/share/agents-bunker/clients/idle/data",
     ];
     for (number, place) in places.iter().enumerate() {
         let folder = format!("{place}/deep");
@@ -566,83 +753,6 @@ fn secret_behind_a_link_that_a_session_can_change_stops_the_start() {
 
 /// VERIFIES tokens:secret-file-is-hidden-in-the-jail
 #[test]
-fn secret_behind_a_link_in_a_folder_that_a_pattern_opens() {
-    let fx = Fixture::new();
-    let project = fx.repository("~/Projects/foo");
-    fs::remove_file(fx.path("~/.config/git/credentials")).expect("no login of git");
-    let target = fx.mkdir("~/secrets");
-    fx.write(target.join("one"), &format!("{}\n", fx.secret("one")));
-    fx.write(target.join("open"), "open\n");
-    fx.mkdir("~/other");
-    let port = service(&fx, "one", "http://127.0.0.1:1", "", DEMO).port;
-    let configure = |lists: &str, path: &str| {
-        fx.config(&format!(
-            "[jail]\n{lists}\n[services.one]\nport = {port}\ntoken = {{ file = \"{path}\" }}\n"
-        ));
-    };
-    // A session that starts would turn the link.
-    let stops = |link: &str| {
-        let turn = format!("ln -sfn ~/other {link}; {RUNS}");
-        let outcome = fx.jail(&project, &turn).go();
-        assert_eq!(outcome.code, 78, "{link}: {outcome:#?}");
-        let outcome = outcome.never_says(&[RAN]);
-        assert_eq!(fs::read_link(fx.path(link)).expect("the link"), target);
-        names_the_link(
-            &fx,
-            &outcome,
-            &format!("{link}/one"),
-            &[link],
-            "~/secrets/one",
-        );
-        outcome
-    };
-
-    // A line with no folder in front counts for each folder that it matches.
-    let home = |line: &str| format!("show = [\"~/\"]\nwrite = [\"{line}\"]");
-    for (line, links) in [
-        ("*.log", ["~/a.log/s", "~/deep/b.log/in/s"]),
-        ("target/", ["~/target/s", "~/deep/target/in/s"]),
-        ("**/logs/", ["~/logs/s", "~/deep/logs/in/s"]),
-    ] {
-        for link in links {
-            fx.link(&target, link);
-            configure(&home(line), &format!("{link}/one"));
-            stops(link);
-        }
-    }
-    hide_a_login(&fx, "~/a.log/s/one");
-    fx.config(&format!("agents = [\"demo\"]\n[jail]\n{}\n", home("*.log")));
-    stops("~/a.log/s").stderr_says(&["agent file"]);
-
-    // The same line in a tool file that is not in use.
-    let idle = "description = \"Not in use\"\nkind = \"tool\"\n";
-    let file = fx.catalog("tools/idle", &format!("{idle}{}\n", home("*.log")));
-    configure("", "~/a.log/s/one");
-    stops("~/a.log/s");
-    fs::remove_file(file).expect("the file goes");
-
-    // The line does not match the folder of this link.
-    let passes = |lists: &str, link: &str| {
-        fx.link(&target, link);
-        configure(lists, &format!("{link}/one"));
-        let outcome = fx.jail(&project, RUNS).go().exits(0).says(&[RAN]);
-        assert_eq!(outcome.stderr, "", "{lists}");
-        let read = ["grep -q . ~/secrets/one"];
-        assert_eq!(fx.can(&project, &read), [false], "{lists}");
-    };
-    passes(&home("target/"), "~/plain/s");
-    let read = ["grep -q . ~/secrets/open"];
-    assert_eq!(fx.can(&project, &read), [true]);
-
-    // A line with a folder in front counts for that folder, also where it matches
-    // nothing.
-    passes("write = [\"~/logs/*.log\"]", "~/s");
-    configure("write = [\"~/*.log\"]", "~/s/one");
-    stops("~/s");
-}
-
-/// VERIFIES tokens:secret-file-is-hidden-in-the-jail
-#[test]
 fn secret_behind_a_link_that_stays_is_hidden_at_its_real_place() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -653,8 +763,9 @@ fn secret_behind_a_link_that_stays_is_hidden_at_its_real_place() {
     fx.link(fx.path("~/secrets"), "~/safe");
     // The shipped agent file, which is not in use, names this login file, and the
     // link to its folder stands in the home folder.
-    fx.write(project.join("dot/.credentials.json"), &secret());
-    fx.link(project.join("dot"), "~/.claude");
+    let dotfiles = fx.repository("~/Projects/dotfiles");
+    fx.write(dotfiles.join("dot/.credentials.json"), &secret());
+    fx.link(dotfiles.join("dot"), "~/.claude");
     // A broken tool file that nobody uses stops nothing.
     fx.write("~/.config/agents-bunker/tools/broken.toml", "write = [\n");
     // The same holds for one that names a variable with a wrong value.

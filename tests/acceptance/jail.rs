@@ -1531,6 +1531,24 @@ fn protected_folder_shows_no_hidden_place() {
 
 /// VERIFIES jail:read-only-inside-writable
 #[test]
+fn link_to_a_folder_of_the_program_stops_the_start() {
+    for link in ["~/.local/share", "~/.local/state"] {
+        let fx = Fixture::new();
+        let project = fx.repository("~/Projects/foo");
+        fx.mkdir("~/.local");
+        fx.link(fx.mkdir("~/other-disk"), link);
+        fx.config("[jail]\nwrite = [\"~/*.log\"]\n");
+        let outcome = fx.jail(&project, RUNS).go().exits(78).never_says(&[RAN]);
+        let outcome = outcome.names_file_and_folder(&link[1..], "agents-bunker");
+        // The user moves the real folder to the place of the link.
+        outcome.stderr_says(&["who made", "session", "gateway", "move", "wildcard"]);
+        fx.config("[jail]\nwrite = [\"~/logs/*.log\"]\n");
+        fx.jail(&project, RUNS).go().exits(0).says(&[RAN]);
+    }
+}
+
+/// VERIFIES jail:read-only-inside-writable
+#[test]
 fn message_on_a_changed_link_names_the_way_out() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -1579,6 +1597,27 @@ fn message_on_a_changed_link_names_the_way_out() {
     lists(&format!(
         "write = [\"~/.local/state/foo/part/\"]\nshow = [\"{run}/\"]"
     ));
+    start().go().exits(0).says(&[RAN]);
+
+    // For a login file, the way out is the agent file that names it, and not the
+    // one that extends this file.
+    fx.config("[jail]\nwrite = [\"~/.local/state/foo/\"]\n");
+    let holder = |login: &str| {
+        let text = "description = \"A demo\"\ncommand = \"holder\"\n";
+        fx.catalog(
+            "agents/holder",
+            &format!("{text}login.files = [\"{login}\"]\n"),
+        );
+    };
+    fx.catalog("agents/mine", "extends = \"holder\"\n");
+    let start = || {
+        let args = ["run", "--profile", "mine", "--", "sh", "-c", RUNS];
+        fx.ab(&args).dir(&project)
+    };
+    holder(&format!("{run}/key"));
+    let outcome = stops(start()).stderr_says(&["agents/holder", "/private/key"]);
+    outcome.never_says(&["agents/mine"]);
+    holder("~/private/key");
     start().go().exits(0).says(&[RAN]);
 }
 

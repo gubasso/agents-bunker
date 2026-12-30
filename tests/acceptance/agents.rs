@@ -599,9 +599,49 @@ fn login_of_a_profile_is_hidden() {
     }
 }
 
+fn login_of_an_agent_in_a_repository() {
+    let fx = Fixture::new();
+    let [a, b] = ["~/Projects/a", "~/Projects/b"].map(|path| fx.repository(path));
+    Agent::install(&fx, "codex");
+    fx.config(BIN);
+    fx.setup();
+    let file = a.join("claude/.credentials.json");
+    fx.write(&file, &format!("{}\n", fx.secret("login")));
+    fx.write(a.join("claude/other"), "other\n");
+    fx.link(a.join("claude"), "~/.claude");
+    let read = |name: &str| format!("grep -qs . {}", a.join("claude").join(name).display());
+    let reads = [read("other"), read(".credentials.json")];
+    let reads = reads.each_ref().map(String::as_str);
+    assert_eq!(fx.can(&b, &reads), [true, false]);
+    let script = format!("!{} && {} || echo closed", reads[0], reads[1]);
+    let outcome = prompt(&fx, &b, "codex", &script).exits(0);
+    assert!(outcome.stdout.ends_with("closed\n"), "{outcome:#?}");
+
+    let stops = || {
+        let outcome = fx.jail(&a, RUNS).go().exits(78).never_says(&[RAN]);
+        outcome.stderr_says(&[".credentials.json", "move"])
+    };
+    // Claude Code can take a token in place of the file.
+    let outcome = stops().stderr_says(&["repository", "token", "delete"]);
+    // The way out is a real folder with a link for each other file.
+    outcome.stderr_says(&["real folder", "link", "other"]);
+    fx.link(fx.path("~/nothing"), &file);
+    stops().stderr_says(&["agent file", "wildcard"]);
+    std::fs::remove_file(&file).expect("the link goes");
+    fx.jail(&a, RUNS).go().exits(0).says(&[RAN]);
+    std::fs::remove_file(fx.path("~/.claude")).expect("the link goes");
+    fx.write(
+        "~/.claude/.credentials.json",
+        &format!("{}\n", fx.secret("login")),
+    );
+    fx.link(a.join("claude/other"), "~/.claude/other");
+    fx.jail(&a, RUNS).go().exits(0).says(&[RAN]);
+}
+
 /// VERIFIES agents:login-is-hidden-where-possible
 #[test]
 fn login_is_hidden_where_possible() {
+    login_of_an_agent_in_a_repository();
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
     let agents = AGENTS.map(|name| Agent::install(&fx, name));
@@ -700,6 +740,94 @@ fn login_is_hidden_where_possible() {
 
 /// VERIFIES agents:login-is-hidden-where-possible
 #[test]
+fn login_is_hidden_for_an_agent_file_that_nobody_uses() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.write("~/.foo/login", &format!("{}\n", fx.secret("login")));
+    fx.write("~/.foo/open", "open\n");
+    let agent = |name: &str, more: &str| {
+        fx.catalog(
+            &format!("agents/{name}"),
+            &format!("description = \"An agent\"\ncommand = \"{name}\"\nlogin.files = [\"~/.foo/login\"]\n{more}"),
+        );
+    };
+    let reads = ["grep -q . ~/.foo/open", "grep -q . ~/.foo/login"];
+    let lists = bin_and(&["~/.foo/"]);
+
+    // The reason counts only where the file is in use or listed.
+    agent(
+        "first-one",
+        "login.visible_reason = \"The agent renews it\"\n",
+    );
+    fx.config(&lists);
+    assert_eq!(fx.can(&project, &reads), [true, false]);
+    // There, no agent file that nobody uses hides the login.
+    agent("second-one", "");
+    for (config, args) in sessions("first-one") {
+        fx.config(&config.replace(BIN, &lists));
+        let mut session = keep(&fx, &project, &args);
+        assert!(session.can(reads[1]), "{args:?}");
+    }
+    // The agent that hides the login starts, and the listed one shows it.
+    // An agent file that extends the hiding one counts under its own name.
+    fx.catalog("agents/wrapper", "extends = \"second-one\"\n");
+    for name in ["second-one", "wrapper"] {
+        let run = |lists: &str| {
+            fx.config(lists);
+            let read = format!("{RUNS}; ! {}", reads[1]);
+            let args = ["run", "--profile", name, "--", "sh", "-c", &read];
+            fx.ab(&args).dir(&project).go()
+        };
+        let outcome = run(&format!("agents = [\"first-one\"]\n{lists}"));
+        let outcome = outcome.exits(78).never_says(&[RAN, "login.files"]);
+        // The way out leaves the agent that the session starts.
+        let outcome = outcome.stderr_says(&["first-one", name, "/.foo/login", "start"]);
+        // The key `agents` is the place for the change, and no part of a path.
+        let text = outcome
+            .stderr
+            .replace("agents/", "")
+            .replace("agents-bunker", "");
+        assert!(text.contains("agents"), "{outcome:#?}");
+        run(&lists).exits(0).says(&[RAN]);
+    }
+}
+
+/// VERIFIES agents:login-is-hidden-where-possible
+#[test]
+fn variable_of_the_caller_names_a_login_of_each_agent() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    // A wrong value or a missing folder of a file that nobody uses stops nothing.
+    fx.catalog(
+        "agents/odd",
+        "description = \"Not in use\"\ncommand = \"odd\"\nlogin.files = [\"$ODD_DIR/auth\", \"~/none/auth\"]\n",
+    );
+    fx.config(BIN);
+    let start = || fx.jail(&project, RUNS);
+    start().go().exits(0).says(&[RAN]);
+    for value in ["", "relative", "/srv/a/../b", "/no/such/folder"] {
+        start().env("ODD_DIR", value).go().exits(0).says(&[RAN]);
+    }
+
+    let folder = fx.mkdir("~/state");
+    fx.write(
+        folder.join("auth.json"),
+        &format!("{}\n", fx.secret("login")),
+    );
+    fx.write(folder.join("open"), "open\n");
+    fx.set_env("CODEX_HOME", folder);
+    let reads = ["grep -q . ~/state/open", "grep -q . ~/state/auth.json"];
+    fx.config(&bin_and(&["~/state/"]));
+    assert_eq!(fx.can(&project, &reads), [true, false]);
+    // A session of Codex that uses the folder shows its login.
+    fx.config(&format!("{BIN}write = [\"$CODEX_HOME/\"]\n"));
+    let args = ["run", "--profile", "codex", "--", "keep"].map(str::to_owned);
+    let mut session = keep(&fx, &project, &args);
+    assert!(session.can(reads[1]));
+}
+
+/// VERIFIES agents:login-is-hidden-where-possible
+#[test]
 fn login_that_comes_later_stays_hidden() {
     // The default places of the logins of each agent on the host.
     for (name, folder, logins) in [
@@ -754,6 +882,27 @@ fn login_that_comes_later_stays_hidden() {
                 assert_eq!(session.run(search), nothing, "{name}, {host}: {args:?}");
             }
         }
+    }
+
+    // A list opens the folder of an agent that is neither in use nor listed.
+    for args in [
+        &["run", "--", "keep"][..],
+        &["run", "--profile", "codex", "--", "keep"],
+    ] {
+        let fx = Fixture::new();
+        let project = fx.repository("~/Projects/foo");
+        fx.write("~/.claude/settings.json", "{}\n");
+        fx.config(&bin_and(&["~/.claude/"]));
+        let args: Vec<String> = args.iter().map(|&arg| arg.to_owned()).collect();
+        let mut session = keep(&fx, &project, &args);
+        fx.replace(
+            "~/.claude/.credentials.json",
+            &format!("{}\n", fx.secret("login")),
+        );
+        fx.follow(&project, &mut session);
+        assert!(session.can("grep -q . ~/.claude/settings.json"), "{args:?}");
+        let read = "grep -qs . ~/.claude/.credentials.json";
+        assert!(!session.can(read), "{args:?}: the login shows");
     }
 }
 
@@ -836,7 +985,7 @@ fn hidden_login_behind_a_link_stays_hidden() {
                 named.iter().any(|name| outcome.stderr.contains(name)),
                 "no file: {outcome:#?}"
             );
-            outcome.stderr_says(&[&folder[1..], "visible_reason"]);
+            outcome.stderr_says(&[&folder[1..], "move"]);
         }
     }
 }
@@ -870,6 +1019,61 @@ fn token_variable_is_handed_over() {
 
     outcome.says(&["answer 1\nremoved\n", "AGENTS_BUNKER_JAIL=1"]);
     assert_eq!(fx.read(format!("{}/login", claude.state)).trim_end(), token);
+
+    // Codex and a plain command get neither this token nor the one of an agent file
+    // that nobody uses. The search prints a word in place of what it finds, and no
+    // pattern matches itself, because the search also reads its own text.
+    let codex = Agent::install(&fx, "codex");
+    fx.catalog(
+        "agents/odd",
+        "description = \"Not in use\"\ncommand = \"odd\"\nlogin.token_env = \"ODD_TOKEN\"\n",
+    );
+    let [other, own] = ["odd", "own"].map(|label| fx.secret(label));
+    for (file, value) in [("one", &token), ("two", &other), ("three", &own)] {
+        fx.write(project.join(file), value);
+    }
+    let (first, rest) = variable.split_at(1);
+    let search = format!(
+        "all=$({}); has() {{ printf '%s\\n' \"$all\" | grep -q \"$@\"; }}; \
+         has '^[A]GENTS_BUNKER_JAIL=1' && echo searched; \
+         has '^[{first}]{rest}=.' && echo name one; has '^[O]DD_TOKEN=' && echo name two; \
+         for file in one two three; do has -F -f $file && echo value $file; done; true",
+        own_processes()
+    );
+    let found = [
+        vec!["run", "--", &codex.command, &format!("!{search}")],
+        vec!["run", "--", "sh", "-c", &search],
+    ]
+    .map(|args| {
+        let start = fx.ab(&args).dir(&project);
+        let start = start.env(&variable, &token).env("ODD_TOKEN", &other);
+        start.go().exits(0).stdout.replace("answer 1\n", "")
+    });
+    assert_eq!(found, ["searched\n", "searched\n"]);
+
+    // Only the value of the caller leaves, and not one of the configuration.
+    let set = |value: &str| fx.config(&format!("{BIN}env = {{ {variable} = \"{value}\" }}\n"));
+    set(&own);
+    let script = format!(
+        "for file in one three; do [ \"${variable}\" = \"$(cat $file)\" ] && echo value $file; done; true"
+    );
+    let start = fx.jail(&project, &script).env(&variable, &token);
+    assert_eq!(start.go().exits(0).stdout, "value three\n");
+
+    // The agent gets the value of the configuration through the pipe. An empty one
+    // counts as not set, so the one of the caller goes there.
+    let file = format!("{}/login", claude.state);
+    let script = format!("!cat /dev/fd/\"${pipe}\" > {file}; {search}");
+    for (value, expected) in [(own.as_str(), &own), ("", &token)] {
+        set(value);
+        let start = fx
+            .ab(&["run", "--", &claude.command, &script])
+            .dir(&project);
+        let outcome = start.env(&variable, &token).go().exits(0);
+        assert!(outcome.stdout.ends_with("\nsearched\n"), "{outcome:#?}");
+        let same = fx.read(&file).trim_end() == expected;
+        assert!(same, "another token, empty: {}", value.is_empty());
+    }
 }
 
 /// VERIFIES agents:needed-login-is-an-accepted-risk

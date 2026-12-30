@@ -161,6 +161,12 @@ Below a folder of `jail.projects`, a session can make such a link itself. So a l
 
 If `~/Projects` is a link, `jail.projects` holds its real place, and a line of `jail.write` goes through a second link below it, the start stops with exit code 78 where the session can change the second link. Put `~/Projects` itself into `jail.projects`, or take the line out.
 
+If `~/.local/share` or `~/.local/state` is a link, a line of `write` such as `~/*.log` stops each start with exit code 78, because the folders of the program stand behind the link. Write the line with a folder in front of the wildcard, such as `~/logs/*.log`. The other way out is to move the folder:
+
+1. End each open session.
+2. Stop the gateway and each other program that uses the folder.
+3. Move the real folder to the place of the link.
+
 ### A closed path in a writable folder
 
 A writable folder can hold a closed path, which is a path that is read-only or hidden. A folder of `jail.projects` in it is closed too. The folders that lead to it stay in place, with these effects:
@@ -205,21 +211,26 @@ Where the folder of the file does not exist at the start, a command can read the
 
 ### A link to a secret
 
-Name the real place of a secret. Open no folder that holds one. The cases below count for the secret file of a service and for each login file that an agent file hides.
+Name the real place of a secret. Open no folder that holds one. This holds for the secret file of a service and for each login file that an agent file hides.
 
-- If some session can write the place of a link on the way, each start stops with exit code 78. First make sure that the link leads to the right place. Then write the real place, or move the link to a place that no session can write. The message names both places.
-- For this stop, a line of `write` with a wildcard counts from the folder before its first wildcard. So `~/*.log` counts for the whole home folder, and a link there stops the start, also where no session can write that link. Name the real place of the secret, or write the line with a folder in front of the wildcard, such as `~/logs/*.log`.
-- A line of `write` with no folder in front, such as `target/` or `*.log`, counts for each folder that matches it, at any depth, also where the line does not open it.
+If a link on the way to the file stands in a place that a session can write, each start stops with exit code 78, wherever it starts. First make sure that the link leads to the right place. Then write the real place, or move the link to a place that does not count for this stop. Such a place is outside each project, each folder that a line of `write` opens or counts for, `saves/`, and each folder of the sessions. The message names the link and the place to which it leads.
+
+The cases below are rare.
+
 - A link that stands in a project, such as a repository of dotfiles, or beside one stops each session in each project.
+- A line of `write` with a wildcard counts for the whole folder before it, also where it matches nothing. With `~/*.log`, a link such as `~/.config` or `~/.claude` on the way to a secret stops each start. A `!` line makes the counted folder no smaller. Write the line with a folder in front of the wildcard, such as `~/logs/*.log`. That line does not open what `~/*.log` opened, so move the files too.
+- A line of `write` with no folder in front, such as `target/` or `*.log`, counts for each folder that matches it, at any depth, also where the line does not open it. This covers the folders above the home folder too, so `home/` counts for each link in it.
+- The program does not look at what a line matched for an earlier session.
 - If you did not make the link, a session possibly made it. End the open sessions, look where the link leads, and remove it. Do not write its target as the real place.
-- Until you correct the path and end the open sessions, a session can turn the link, or put a real folder in its place. In the second case, no message comes. The sign is a service or an agent that gets a wrong login. Keep the secret outside each folder that a session can write.
+- A session can turn the link, or put a real folder in its place, until you correct the path and end the open sessions. In the second case, no message comes. The sign is a service or an agent that gets a wrong login. Keep the secret outside each folder that a session can write.
+- A session can also turn the link to an empty place. The next starts then find no login file of an agent and go on with no message, and the login stays readable at its real place. Correct the path, look where the login file stands now, and then end the open sessions.
 - If the host points the link to a new place during a session, the new file stays hidden in the same folder. In another folder that the session sees, a command can read it until the next start.
 - An earlier version that nothing names any more is not hidden where a list opens its folder. Make a leaked secret invalid at its service, because a new link does not do that.
 - If you need a folder above the versions of a secret open, add a `!` line of `jail.show` for each folder that holds a version, also an earlier one. Put it below the line that opens the folder above. Name the real folder, and never a link.
 
 ## Variables
 
-The command gets the variables of your shell, except the ones that name a closed socket.
+The command gets the variables of your shell, except the ones that name a closed socket and [the login token of an agent](./agents.md#a-token-from-your-shell).
 
 - `jail.remove_env` lists variables that do not reach the command.
 - `jail.env` sets variables for each session.
@@ -237,7 +248,7 @@ A variable of the configuration wins over the same variable of your shell.
 
 The variables of your shell still count for `agents-bunker` itself, and it finds its programs, such as `bwrap` and `git`, by your `PATH`. Name no folder there that a session can write. A session could put a program into it that then runs outside the jail.
 
-A secret that your shell holds reaches the agent. If a variable holds a secret, name it in `jail.remove_env`:
+Each other secret that your shell holds reaches the agent. If a variable holds a secret, name it in `jail.remove_env`:
 
 ```toml
 [jail]
