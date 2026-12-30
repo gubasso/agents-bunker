@@ -269,8 +269,8 @@ In each other case, such as no `nix`, an error, no answer in 5 seconds, or no cl
 
 #### Scenario: A clear yes and no Nix
 
-- GIVEN the command `nix` answers that the daemon trusts the user
+- GIVEN the command `nix` answers that the daemon trusts the user, and writes its current folder to a file
 - WHEN the user runs `agents-bunker doctor host`, and then again with no `nix` on the host
-- THEN the check `nix-trusted-user` warns and names `trusted-users`, and then it passes
+- THEN the check `nix-trusted-user` warns and names `trusted-users`, and then it passes. The folder in the file is `/`
 
 Verify: `cargo nextest run --test acceptance -E 'test(=doctor::trusted_nix_user_warns)'`
