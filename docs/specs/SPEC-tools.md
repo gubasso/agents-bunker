@@ -49,7 +49,7 @@ It gives the tool the address and the fixed login of the service where the tool 
 
 #### Scenario: Two projects, two tools
 
-- GIVEN `~/Projects/photos` names `git-annex` and `~/Projects/model` names `dvc`, both with the service `nextcloud`
+- GIVEN `~/Projects/photos` names `git-annex` and `~/Projects/model` names `foo`, a large file tool with a tool file of the user, both with the service `nextcloud`
 - WHEN a session in each project copies a file to the storage
 - THEN each uses its own tool, both reach `nextcloud`, and neither session has the variables of the other tool
 

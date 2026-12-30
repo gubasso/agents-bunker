@@ -93,7 +93,7 @@ Verify: reviewer confirms that a run of the skill on a host with plain files and
 
 When a project uses a tool that the catalog does not have, the skill `agents-bunker-setup` MUST read the documentation of the tool, ask the user, and write a user file only after a yes.
 
-For the tools of the catalog, the skill reads `agents-bunker catalog list tools`, looks for their signs in the projects, and proposes the names under `tools`, or under `large_files` of the project for a tool of the kind `large-files`. It starts no git for this. Where no sign fits, it asks the user which tools the project uses. The signs are `.envrc` (`direnv`), `flake.nix`, `shell.nix`, or `default.nix` (`nix`), `uv.lock` (`uv`), `Cargo.toml` (`cargo`), `.pre-commit-config.yaml` or `prek.toml` (`prek`), `justfile`, `Justfile`, or `.justfile` (`just`), `.git/annex/` (`git-annex`), and `.dvc/` (`dvc`).
+For the tools of the catalog, the skill reads `agents-bunker catalog list tools`, looks for their signs in the projects, and proposes the names under `tools`, or under `large_files` of the project for a tool of the kind `large-files`. It starts no git for this. Where no sign fits, it asks the user which tools the project uses. The signs are `.envrc` (`direnv`), `flake.nix`, `shell.nix`, or `default.nix` (`nix`), `uv.lock` (`uv`), `Cargo.toml` (`cargo`), `.pre-commit-config.yaml` or `prek.toml` (`prek`), `justfile`, `Justfile`, or `.justfile` (`just`), and `.git/annex/` (`git-annex`).
 
 #### Scenario: A tool with no entry
 

@@ -128,7 +128,7 @@ Verify: reviewer confirms that the scenario passed with Claude Code, Codex, and 
 
 ### `shipped-files:starting-set-of-tools` — The catalog has a starting set of tools
 
-The program MUST ship a tool file for each of direnv, Nix, uv, cargo, prek, just, git-annex, DVC, and rclone.
+The program MUST ship a tool file for each of direnv, Nix, uv, cargo, prek, just, git-annex, and rclone.
 
 A shipped tool file opens only caches and data for writing, and never the settings or the programs that the host uses. The toolchains are read-only. Where the cache of a tool holds a program that the host starts, the file gives the sessions a cache of their own. A shipped tool file never shows a whole folder that can hold a login, so a login that the host creates during a session stays hidden.
 
@@ -136,7 +136,7 @@ A shipped tool file opens only caches and data for writing, and never the settin
 
 - GIVEN a fresh installation
 - WHEN the user runs `agents-bunker catalog list tools`
-- THEN each of the nine names is in the output
+- THEN each of the eight names is in the output
 
 #### Scenario: A cache with programs, and a login that comes later
 

@@ -182,7 +182,6 @@ These files serve `shipped-files:starting-set-of-tools`.
 | `prek`      | `tool`        |
 | `just`      | `tool`        |
 | `git-annex` | `large-files` |
-| `dvc`       | `large-files` |
 | `rclone`    | `large-files` |
 
 The file `git-annex` sets two git settings of the session. `annex.security.allowed-ip-addresses` is `127.0.0.2 127.0.0.3`, because git-annex refuses a local server without it. `annex.cachecreds` is `false`, so git-annex stores no login in the clone. The user documentation says that git-annex in the shell of the user refuses the local address until the user sets the first one there. It says that `git annex initremote` and `git annex enableremote` fail in a session, because `.git/config` is read-only, so the user runs them outside. It also says that git-annex makes the `.git` of a linked worktree a symbolic link, so a session in the worktree cannot write the git folder by itself, and a session in the main checkout cannot write the worktree. A line of `jail.write` that names the main checkout opens the first one, and a line that names the worktree opens the second one.
@@ -190,8 +189,6 @@ The file `git-annex` sets two git settings of the session. `annex.security.allow
 git-annex on the host keeps the logins of its remotes in `.git/annex/creds`, and a session can read them there. The user documentation says so, and names two ways out. The better one is to store no login in the repository: the user sets `annex.cachecreds` to `false`, deletes the stored files, and gives the login in variables that `jail.remove_env` lists, or uses a storage service of agents-bunker. The other one is the line `!**/.git/annex/creds/` under `jail.show`, with its limits. Each start then searches for such folders. A folder that comes during a session is open until the next one. The line covers a linked worktree whose main checkout is in a projects folder. It does not cover a submodule or a bare repository, which needs a line with the path of its folder. No line closes a login that a remote with `embedcreds=yes` keeps in the branch `git-annex`. Each session and each person with the repository can read such a login, unless it is encrypted to a GPG key.
 
 While git-annex on the host runs, its open SSH connections have their sockets in `.git/annex/ssh`. A session that sees the folder can use such a connection to run commands on that server, also in a project that it can only read. A command of git-annex closes its connections at its end, but the assistant of git-annex can hold one open for as long as it runs. The user documentation says so, and names two ways out. The first is `git config --global annex.sshcaching false` on the host, which disables the cache of these connections. The price is that git-annex makes more connections, is slower, and can ask for a password more than once. A command or an assistant that already runs keeps its socket, so the user starts it again after the change. A value in the `.git/config` of a repository wins over this setting. The second is the line `!**/.git/annex/ssh/` under `jail.show`, with the same limits as the line for `creds`. So a folder that git-annex makes after the start of a session stays open until the next one. The setting has no such gap, so it stands first. The use of such a connection and the effect of the setting are not measured.
-
-The user documentation says that a session reads a password in `.dvc/config.local` of a project and in `/etc/xdg/dvc/config`. It says that the lines `!**/.dvc/config.local` and `!/etc/xdg/dvc/config` of `jail.show` hide these files with each other setting in them, with the limits of a hidden file, and that a storage service of agents-bunker needs no secret there.
 
 The files `uv`, `cargo`, `prek`, and `nix` give the sessions folders of their own below `$XDG_CACHE_HOME/agents-bunker/`, which stay for the next session. The folders of the host are read-only where a session needs them.
 
@@ -333,15 +330,3 @@ These facts serve `shipped-files:forges-and-services-are-shipped`. They come fro
 - Without a configuration file, `jira` stops with exit code 1. `JIRA_CONFIG_FILE` names the file.
 - With `installation: Local`, `jira` sends its requests to `/rest/api/2/`. With each other value, such as `local` or `Cloud`, or with no value, it sends them to `/rest/api/3/`.
 - `jira` reads the token from `JIRA_API_TOKEN`. With `auth_type: bearer`, it sends the token as `Authorization: Bearer <token>`.
-
-## Facts about DVC
-
-These facts serve `shipped-files:starting-set-of-tools` and `tools:large-files-tool-is-per-project`. They come from a measurement with DVC 3.67.1.
-
-- An address `webdav://<host>:<port>` uses plain HTTP. With an address `http://`, DVC does not send `user` and `password` in a form that a WebDAV server accepts.
-- The folder that the address names must exist, because DVC does not create it. The root of the server works.
-- A remote in the global configuration of DVC works with no change in the project.
-- DVC reads neither the address nor the login of a remote from a variable. They stand in the remote that the user adds.
-- DVC writes to `/var/tmp/dvc` and stops when it cannot. With `DVC_SITE_CACHE_DIR` set to a writable folder, it works.
-- By the public documentation, the global configuration is `$XDG_CONFIG_HOME/dvc/config`, or stands in the folder that `DVC_GLOBAL_CONFIG_DIR` names. The one of the system is `/etc/xdg/dvc/config`, or stands in the folder that `DVC_SYSTEM_CONFIG_DIR` names. Where `XDG_CONFIG_DIRS` is set, its first folder counts in place of `/etc/xdg`. A remote in each of them can hold a password.
-- By the public documentation, DVC keeps the login of a remote on Google Drive in `~/.cache/pydrive2fs/<client id>/default.json`. The remote can name another file with `profile` or `gdrive_user_credentials_file`.
