@@ -13,16 +13,22 @@ use rustix::fs::OFlags;
 
 use super::bubblewrap::open;
 use super::files::{Files as _, HostFiles};
-use crate::domain::layout::{Node, real_place};
+use crate::domain::layout::{self, Node, real_place};
 
 /// What the program needs to know about a repository.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Repository {
     /// The main checkout, or the folder of a bare repository.
     pub main: PathBuf,
     /// The address of `origin` as the repository holds it, before a rule of git
     /// changes it. It can hold a login, so no output shows it.
     pub origin: Option<String>,
+    /// The main checkout, the git folder, and each linked worktree. A place outside the
+    /// checkout is one of them only where both sides name each other.
+    pub places: Vec<PathBuf>,
+    /// The `.git` of the checkout, and the place outside that it leads to, where that
+    /// place does not name it back.
+    pub one_sided: Option<(PathBuf, PathBuf)>,
 }
 
 /// The host has no git.
@@ -73,9 +79,15 @@ fn read(folder: &Path, projects: &[PathBuf]) -> io::Result<Option<Repository>> {
     let Some((top, link)) = found else {
         return Ok(None);
     };
+    let place = leads_to(&link).filter(|place| !place.starts_with(top));
+    let alone = Repository {
+        main: top.to_owned(),
+        origin: None,
+        places: vec![top.to_owned()],
+        one_sided: place.map(|place| (link.clone(), place)),
+    };
     let Some(entry) = git_folder(&link, projects) else {
-        let (main, origin) = (top.to_owned(), None);
-        return Ok(Some(Repository { main, origin }));
+        return Ok(Some(alone));
     };
 
     // The entry of a linked worktree is in `worktrees` of the git folder, and it
@@ -86,7 +98,8 @@ fn read(folder: &Path, projects: &[PathBuf]) -> io::Result<Option<Repository>> {
     let git = git.unwrap_or(&entry);
     let back = back.and_then(|back| real(&entry.join(back), projects));
     let Some(settings) = settings(git)? else {
-        return Ok(None);
+        // Git works in none of these folders.
+        return Ok(alone.one_sided.is_some().then_some(alone));
     };
     let counts = link == top || back.as_ref() == Some(&link);
     let checkout = || {
@@ -94,11 +107,14 @@ fn read(folder: &Path, projects: &[PathBuf]) -> io::Result<Option<Repository>> {
         (git_folder(&checkout.join(".git"), projects)? == git).then_some(checkout)
     };
     let is_bare = settings.get("core.bare").is_some_and(|bare| bare == "true");
-    let main = if is_bare && (counts || git.starts_with(top)) {
+    let checkout = checkout();
+    let is_inside = git.starts_with(top);
+    let is_named = counts || is_inside || checkout.as_deref() == Some(top);
+    let main = if is_bare && (counts || is_inside) {
         git.to_owned()
     } else if !counts {
         top.to_owned()
-    } else if let Some(checkout) = checkout() {
+    } else if let Some(checkout) = checkout {
         checkout
     } else {
         let above = git.parent().filter(|_| git.ends_with(".git"));
@@ -107,7 +123,48 @@ fn read(folder: &Path, projects: &[PathBuf]) -> io::Result<Option<Repository>> {
     let main = Some(main).filter(|main| !is_around(main));
     let main = main.unwrap_or_else(|| top.to_owned());
     let origin = settings.get("remote.origin.url").cloned();
-    Ok(Some(Repository { main, origin }))
+    if !is_named {
+        return Ok(Some(Repository {
+            main,
+            origin,
+            ..alone
+        }));
+    }
+    let mut places = worktrees(git, projects);
+    // SATISFIES write-set:session-writes-its-repository
+    places.retain(|tree| !main.starts_with(tree));
+    places.extend([main.clone(), git.to_owned()]);
+    Ok(Some(Repository {
+        main,
+        origin,
+        places,
+        one_sided: None,
+    }))
+}
+
+/// Each linked worktree of a git folder. Its entry there names its `.git` file, and the
+/// file names the entry.
+fn worktrees(git: &Path, projects: &[PathBuf]) -> Vec<PathBuf> {
+    let folder = git.join("worktrees");
+    let entries = HostFiles.entries(&folder).unwrap_or_default().into_iter();
+    let tree = |(name, _)| {
+        let entry = folder.join(name);
+        let link = real(&entry.join(text(&entry.join("gitdir"))?), projects)?;
+        let is_named = link.ends_with(".git") && git_folder(&link, projects)? == entry;
+        is_named.then(|| link.parent().map(Path::to_owned))?
+    };
+    entries.filter_map(tree).collect()
+}
+
+/// The place behind a `.git` that is a file or a link, wherever it is.
+fn leads_to(link: &Path) -> Option<PathBuf> {
+    let name = match HostFiles.node(link) {
+        Node::Link(target) => target,
+        Node::File => text(link)?.strip_prefix("gitdir:")?.trim_start().into(),
+        Node::Folder | Node::Missing => return None,
+    };
+    let host = |path: &Path| HostFiles.node(path);
+    Some(layout::real(&link.parent()?.join(name), true, &host).0)
 }
 
 /// The folder that `.git` is, or that the file `.git` names.
@@ -138,9 +195,9 @@ pub fn text(path: &Path) -> Option<String> {
 }
 
 /// The first value of each setting of a git folder, or nothing where git cannot read
-/// them. Git fetches from the first address too. It gets
-/// the open file and no variable of the caller, and it follows no include. It starts a pager only for a terminal,
-/// and its output is a pipe here.
+/// them. Git fetches from the first address too. It gets the open file and no variable of
+/// the caller, and it follows no include. It starts a pager only for a terminal, and its
+/// output is a pipe here.
 /// SATISFIES write-set:git-hooks-stay-protected
 fn settings(git: &Path) -> io::Result<Option<BTreeMap<String, String>>> {
     let Some(config) = file(&git.join("config")) else {
@@ -243,12 +300,10 @@ mod tests {
             ("bare@fix", "bare.git", Some(&*foo)),
             ("hidden", "hidden/.bare", Some(&*foo)),
         ] {
-            let expected = Repository {
-                main: path(main),
-                origin: origin.map(str::to_owned),
-            };
             let found = HostGit.repository(&path(folder), &[]);
-            assert_eq!(found, Ok(Some(expected)), "{folder}");
+            let found = found.expect("git").expect("a repository");
+            let expected = (path(main), origin.map(str::to_owned));
+            assert_eq!((found.main, found.origin), expected, "{folder}");
         }
         assert_eq!(HostGit.repository(&root, &[]), Ok(None));
     }
@@ -284,7 +339,48 @@ mod tests {
         made(root, &[&head, &part("objects/"), &part("refs/"), &config]);
     }
 
+    /// The checkouts of the next test, and the files that name them.
+    const CHECKOUTS: &[&str] = &[
+        "P/foo/inside/",
+        "P/foo@fix/.git = gitdir: ROOT/P/foo/.git/worktrees/fix\n",
+        "P/foo/.git/worktrees/fix/gitdir = ROOT/P/foo@fix/.git\n",
+        // Git can write relative names.
+        "P/foo@two/.git = gitdir: ../foo/.git/worktrees/two\n",
+        "P/foo/.git/worktrees/two/gitdir = ../../../../foo@two/.git\n",
+        "P/h/.git = gitdir: ./.bare\n",
+        "P/h/main/.git = gitdir: ROOT/P/h/.bare/worktrees/main\n",
+        "P/h/.bare/worktrees/main/gitdir = ROOT/P/h/main/.git\n",
+        "P/foo/lib/.git = gitdir: ../.git/modules/lib\n",
+        "P/lib@fix/.git = gitdir: ROOT/P/foo/.git/modules/lib/worktrees/fix\n",
+        "P/foo/.git/modules/lib/worktrees/fix/gitdir = ROOT/P/lib@fix/.git\n",
+        "P/apart/.git = gitdir: ROOT/P/data\n",
+        "P/apart@fix/.git = gitdir: ROOT/P/data/worktrees/fix\n",
+        "P/data/worktrees/fix/gitdir = ROOT/P/apart@fix/.git\n",
+        "P/evil@fix/.git = gitdir: ROOT/P/evil/.git/worktrees/fix\n",
+        "P/evil/.git/worktrees/fix/gitdir = ROOT/P/evil@fix/.git\n",
+        // Each of these leads to `bar`, which does not name it back.
+        "P/folder/.git = gitdir: ROOT/P/bar/.git\n",
+        "P/entry/.git = gitdir: ROOT/P/bar/.git/worktrees/old\n",
+        "P/stale/.git = gitdir: ROOT/P/bar/.git/worktrees/gone\n",
+        "P/bar/.git/worktrees/old/gitdir = ROOT/P/bar@old/.git\n",
+        "P/bar/.git/worktrees/gone/gitdir = ROOT/P/bar@gone/.git\n",
+        "P/bar@gone -> stale",
+        "P/link/.git -> ../bar/.git",
+        "P/common/.git = gitdir: ROOT/P/foo/.git/worktrees/common\n",
+        "P/foo/.git/worktrees/common/gitdir = ROOT/P/common/.git\n",
+        "P/foo/.git/worktrees/common/commondir = ../../../../bar/.git\n",
+        // The folder of the projects moved, and a link leads to it.
+        "old -> P",
+        "P/moved/.git = gitdir: ROOT/old/foo/.git/worktrees/moved\n",
+        "P/foo/.git/worktrees/moved/gitdir = ROOT/old/moved/.git\n",
+        // Another link does not count.
+        "other -> P",
+        "P/other/.git = gitdir: ROOT/other/foo/.git/worktrees/other\n",
+        "P/foo/.git/worktrees/other/gitdir = ROOT/P/other/.git\n",
+    ];
+
     /// VERIFIES config:context-comes-from-the-folder
+    /// VERIFIES write-set:session-writes-its-repository
     /// VERIFIES write-set:git-hooks-stay-protected
     /// VERIFIES jail:links-stay-links
     #[test]
@@ -307,77 +403,76 @@ mod tests {
         ] {
             git_folder(root, name, &config);
         }
-        made(
-            root,
-            &[
-                "P/foo/inside/",
-                "P/foo@fix/.git = gitdir: ROOT/P/foo/.git/worktrees/fix\n",
-                "P/foo/.git/worktrees/fix/gitdir = ROOT/P/foo@fix/.git\n",
-                // Git can write relative names.
-                "P/foo@two/.git = gitdir: ../foo/.git/worktrees/two\n",
-                "P/foo/.git/worktrees/two/gitdir = ../../../../foo@two/.git\n",
-                "P/h/.git = gitdir: ./.bare\n",
-                "P/h/main/.git = gitdir: ROOT/P/h/.bare/worktrees/main\n",
-                "P/h/.bare/worktrees/main/gitdir = ROOT/P/h/main/.git\n",
-                "P/foo/lib/.git = gitdir: ../.git/modules/lib\n",
-                "P/lib@fix/.git = gitdir: ROOT/P/foo/.git/modules/lib/worktrees/fix\n",
-                "P/foo/.git/modules/lib/worktrees/fix/gitdir = ROOT/P/lib@fix/.git\n",
-                "P/apart/.git = gitdir: ROOT/P/data\n",
-                "P/apart@fix/.git = gitdir: ROOT/P/data/worktrees/fix\n",
-                "P/data/worktrees/fix/gitdir = ROOT/P/apart@fix/.git\n",
-                "P/evil@fix/.git = gitdir: ROOT/P/evil/.git/worktrees/fix\n",
-                "P/evil/.git/worktrees/fix/gitdir = ROOT/P/evil@fix/.git\n",
-                // Each of these leads to `bar`, which does not name it back.
-                "P/folder/.git = gitdir: ROOT/P/bar/.git\n",
-                "P/entry/.git = gitdir: ROOT/P/bar/.git/worktrees/old\n",
-                "P/stale/.git = gitdir: ROOT/P/bar/.git/worktrees/gone\n",
-                "P/bar/.git/worktrees/old/gitdir = ROOT/P/bar@old/.git\n",
-                "P/bar/.git/worktrees/gone/gitdir = ROOT/P/bar@gone/.git\n",
-                "P/bar@gone -> stale",
-                "P/link/.git -> ../bar/.git",
-                "P/common/.git = gitdir: ROOT/P/foo/.git/worktrees/common\n",
-                "P/foo/.git/worktrees/common/gitdir = ROOT/P/common/.git\n",
-                "P/foo/.git/worktrees/common/commondir = ../../../../bar/.git\n",
-                // The folder of the projects moved, and a link leads to it.
-                "old -> P",
-                "P/moved/.git = gitdir: ROOT/old/foo/.git/worktrees/moved\n",
-                "P/foo/.git/worktrees/moved/gitdir = ROOT/old/moved/.git\n",
-                // Another link does not count.
-                "other -> P",
-                "P/other/.git = gitdir: ROOT/other/foo/.git/worktrees/other\n",
-                "P/foo/.git/worktrees/other/gitdir = ROOT/P/other/.git\n",
-            ],
-        );
+        made(root, CHECKOUTS);
         let projects = [root.join("old")];
-        for (folder, main, origin) in [
-            ("foo", "foo", Some("foo")),
-            ("foo/inside", "foo", Some("foo")),
-            ("foo@fix", "foo", Some("foo")),
-            ("foo@two", "foo", Some("foo")),
-            ("moved", "foo", Some("foo")),
-            ("common", "foo", Some("foo")),
-            ("h", "h/.bare", None),
-            ("h/.bare", "h/.bare", None),
-            ("h/main", "h/.bare", None),
-            ("foo/lib", "foo/lib", None),
-            ("lib@fix", "foo/lib", None),
-            ("apart", "apart", Some("data")),
-            ("apart@fix", "apart@fix", Some("data")),
-            ("evil", "evil", None),
-            ("evil@fix", "evil", None),
-            ("folder", "folder", Some("bar")),
-            ("entry", "entry", Some("bar")),
-            ("stale", "stale", Some("bar")),
+        let of_foo = &["common", "foo", "foo/.git", "foo@fix", "foo@two", "moved"][..];
+        let of_h = &["h/.bare", "h/.bare", "h/main"][..];
+        let of_lib = &["foo/.git/modules/lib", "foo/lib", "lib@fix"][..];
+        let of_evil = &["evil", "evil/.git", "evil@fix"][..];
+        for (folder, main, origin, places, away) in [
+            ("foo", "foo", Some("foo"), of_foo, None),
+            ("foo/inside", "foo", Some("foo"), of_foo, None),
+            ("foo@fix", "foo", Some("foo"), of_foo, None),
+            ("foo@two", "foo", Some("foo"), of_foo, None),
+            ("moved", "foo", Some("foo"), of_foo, None),
+            ("common", "foo", Some("foo"), of_foo, None),
+            ("h", "h/.bare", None, of_h, None),
+            ("h/.bare", "h/.bare", None, of_h, None),
+            ("h/main", "h/.bare", None, of_h, None),
+            ("foo/lib", "foo/lib", None, of_lib, None),
+            ("lib@fix", "foo/lib", None, of_lib, None),
+            ("apart", "apart", Some("data"), &["apart"], Some("data")),
+            (
+                "apart@fix",
+                "apart@fix",
+                Some("data"),
+                &["apart@fix", "data"],
+                None,
+            ),
+            ("evil", "evil", None, of_evil, None),
+            ("evil@fix", "evil", None, of_evil, None),
+            (
+                "folder",
+                "folder",
+                Some("bar"),
+                &["folder"],
+                Some("bar/.git"),
+            ),
+            (
+                "entry",
+                "entry",
+                Some("bar"),
+                &["entry"],
+                Some("bar/.git/worktrees/old"),
+            ),
+            (
+                "stale",
+                "stale",
+                Some("bar"),
+                &["stale"],
+                Some("bar/.git/worktrees/gone"),
+            ),
             // No name leads through a link of a session.
-            ("link", "link", None),
-            ("other", "other", None),
+            ("link", "link", None, &["link"], Some("bar/.git")),
+            (
+                "other",
+                "other",
+                None,
+                &["other"],
+                Some("foo/.git/worktrees/other"),
+            ),
         ] {
+            let inside = |name: &str| root.join("P").join(name);
+            let found = HostGit.repository(&inside(folder), &projects);
+            let mut found = found.expect("git").expect("a repository");
+            found.places.sort();
             let expected = Repository {
-                main: root.join("P").join(main),
+                main: inside(main),
                 origin: origin.map(str::to_owned),
+                places: places.iter().map(|it| inside(it)).collect(),
+                one_sided: away.map(|it| (inside(folder).join(".git"), inside(it))),
             };
-            let found = HostGit.repository(&root.join("P").join(folder), &projects);
-            assert_eq!(found, Ok(Some(expected)), "{folder}");
+            assert_eq!(found, expected, "{folder}");
         }
     }
 
@@ -451,7 +546,7 @@ mod tests {
 
     /// VERIFIES config:context-comes-from-the-folder
     #[test]
-    fn a_repository_that_git_cannot_read_is_none() {
+    fn a_repository_that_git_cannot_read_has_no_values() {
         let folder = tempfile::tempdir().expect("a folder");
         run(folder.path(), "init --quiet broken");
         for (name, text) in [
@@ -462,10 +557,14 @@ mod tests {
             fs::create_dir_all(file.parent().expect("a folder")).expect("a folder");
             fs::write(file, text).expect("a file");
         }
-        for name in ["broken", "lost"] {
-            let found = HostGit.repository(&folder.path().join(name), &[]);
-            assert_eq!(found, Ok(None), "{name}");
-        }
+        let root = folder.path().canonicalize().expect("a real folder");
+        let find = |name| HostGit.repository(&root.join(name), &[]).expect("git");
+        assert_eq!(find("broken"), None);
+        // The user moved the repository of this worktree.
+        let lost = find("lost").expect("a checkout");
+        assert_eq!(lost.main, root.join("lost"));
+        let away = (root.join("lost/.git"), root.join("nothing"));
+        assert_eq!(lost.one_sided, Some(away));
     }
 
     /// Runs itself again, once for each `PATH`.

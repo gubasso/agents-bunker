@@ -4,9 +4,10 @@
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
+use crate::config::types::Jail;
 use crate::context::{Context, set};
 use crate::domain::key::printable;
-use crate::domain::layout::{Entry, Node, Role, behind_links, real, real_place};
+use crate::domain::layout::{Entry, Node, Role, behind_links, link_below, real, real_place};
 use crate::domain::lines::{Decision, Line, List, Listing, Rule, Rules};
 use crate::domain::text::ListLine;
 use crate::error::AppError;
@@ -33,6 +34,8 @@ pub struct OnePlace {
     place: PathBuf,
     /// A link at the path itself counts.
     follows: bool,
+    /// It is behind a link below a projects folder.
+    is_behind: bool,
     of_user: bool,
 }
 
@@ -65,6 +68,19 @@ pub fn variable_of<'t>(context: &Context<'_>, text: &'t str) -> Option<(&'t str,
     let first = text.split('/').next()?;
     let name = first.trim_start_matches('!').strip_prefix('$')?;
     Some((name, set(context.variable, name)?.into()))
+}
+
+/// The folders of `jail.projects`.
+pub fn projects_of(context: &Context<'_>, jail: &Jail) -> Result<Vec<PathBuf>, AppError> {
+    let projects = jail.projects.iter();
+    let projects = projects.map(|text| place(context, text.as_str()));
+    projects.filter_map(Result::transpose).collect()
+}
+
+/// Tells whether a path is in one of these folders, by its name or by its real place.
+pub fn is_project(path: &Path, projects: &[PathBuf], host: &dyn Fn(&Path) -> Node) -> bool {
+    let mut projects = projects.iter();
+    projects.any(|it| path.starts_with(it) || path.starts_with(real(it, true, host).0))
 }
 
 impl Places {
@@ -123,29 +139,33 @@ impl Places {
                     next: format!("create the folder, or change the variable `${name}`"),
                 });
             }
-            let in_projects = real_place(&path, projects, host);
             if line.rest.is_some() {
                 // A line with a wildcard follows no link.
                 // SATISFIES jail:links-stay-links
-                let place = Some(in_projects.unwrap_or(path));
+                let place = real_place(&path, projects, host);
+                let place = Some(place.unwrap_or(path));
                 rules.push(Rule { list, line, place });
                 continue;
-            }
-            // SATISFIES write-set:patterns-open-more-folders
-            let is_project = |path: &Path| {
-                let mut projects = projects.iter();
-                projects.any(|it| path.starts_with(it) || path.starts_with(real(it, true, host).0))
-            };
-            if of_user && list == List::Write && line.opens && is_project(&path) {
-                let is_there = |place: &PathBuf| host(place) != Node::Missing;
-                if !in_projects.as_ref().is_some_and(is_there) {
-                    continue;
-                }
             }
             // The jail shows a link and opens nothing through it. A line that is only a
             // variable names the folder behind a link.
             let is_variable = line.fixed.starts_with('$') && !line.fixed.contains('/');
             let follows = list == List::Write || !line.opens || is_variable;
+            // SATISFIES jail:links-stay-links
+            let mut way = path.ancestors().skip((!follows).into());
+            let is_behind = line.opens
+                && way
+                    .next()
+                    .and_then(|it| link_below(it, projects, host))
+                    .is_some();
+            // The program creates a missing path of a catalog file, and none behind a link.
+            // SATISFIES write-set:patterns-open-more-folders
+            // SATISFIES jail:missing-path-is-handled-by-its-kind
+            let is_missing = of_user && behind_links(&path, host) == Node::Missing;
+            let is_skipped = (is_behind || is_missing) && is_project(&path, projects, host);
+            if list == List::Write && line.opens && is_skipped {
+                continue;
+            }
             let place = real(&path, follows, host).0;
             if line.is_folder && behind_links(&place, host) == Node::File {
                 continue;
@@ -155,7 +175,8 @@ impl Places {
                 line,
                 place: Some(place.clone()),
             };
-            rules.push(rule.clone());
+            // This line stays in the check of the links, and opens nothing.
+            rules.extend((!is_behind).then(|| rule.clone()));
             let key = if list == List::Show { "show" } else { "write" };
             let list = file.as_ref().map_or_else(
                 || format!("`jail.{key}`"),
@@ -167,15 +188,20 @@ impl Places {
                 rule,
                 place,
                 follows,
+                is_behind,
                 of_user,
             });
         }
-        let scope = projects.iter().filter(|_| of_user);
-        let scope = scope.map(|folder| real(folder, true, host).0).collect();
+        let projects = projects.iter().map(|folder| real(folder, true, host).0);
         // A line with a wildcard follows no link.
         let is_start = |start: &Path| real(start, true, host) == (start.to_owned(), Node::Folder);
-        self.files
-            .push(Rules::new(of_user, scope, rules, list_of, &is_start));
+        self.files.push(Rules::new(
+            of_user,
+            projects.collect(),
+            rules,
+            list_of,
+            &is_start,
+        ));
         Ok(())
     }
 
@@ -202,7 +228,13 @@ impl Places {
                 rule.line.is_folder,
             );
             let kind = if is_folder { Node::Folder } else { Node::File };
-            let Some(mut role) = self.decide(place).role else {
+            let behind = if writes {
+                Role::Unopened
+            } else {
+                Role::Unwritable
+            };
+            let behind = named.is_behind.then_some(behind);
+            let Some(mut role) = behind.or_else(|| self.decide(place).role) else {
                 continue;
             };
             match &mut role {

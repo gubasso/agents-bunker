@@ -12,14 +12,16 @@ use crate::config::values::{Scope, Values};
 use crate::context::{Context, JAIL};
 use crate::domain::key::printable;
 use crate::domain::layout::{
-    self, Argument, Entry, Node, Open, Refusal, Role, behind_links, layout, places, real,
+    Argument, Entry, Host, Node, Open, Refusal, Role, behind_links, broken_link, layout,
+    link_below, places, real, real_place,
 };
+use crate::domain::lines::SKIPPED;
 use crate::domain::socket;
 use crate::domain::text::{PathText, VariableName};
 use crate::error::AppError;
 use crate::output;
 use crate::services::folders::{DATA, Folders};
-use crate::services::lists::{Lists, Named, Places, place, variable_of};
+use crate::services::lists::{Lists, Named, Places, place, projects_of, variable_of};
 use crate::services::load::{Loaded, load};
 use crate::services::project::Project;
 
@@ -97,17 +99,9 @@ pub fn start(
         }
     }
     let node = |path: &Path| context.files.node(&folders.real(path));
-    let is_main = |it: &Path| context.files.node(&it.join(".git")) != Node::Missing;
-    let is_project = |it: &PathBuf| main != it && main.starts_with(it);
-    let begin = layout::Start {
-        folder: &folder,
-        beside: main
-            .parent()
-            .filter(|_| is_main(main) && paths.projects.iter().any(is_project)),
-    };
     let mut new = Vec::new();
     let entries = paths.all(&folder, &mut new)?;
-    let layout = layout(&entries, &begin, forwards_size, &node);
+    let layout = layout(&entries, &folder, forwards_size, &node);
     let mut layout = match (layout, paths.lists.wrong.take()) {
         (Err(why @ Refusal::ChangeableLink { .. }), _) | (Err(why), None) => {
             return Err(paths.refused(why));
@@ -518,6 +512,45 @@ pub fn open_places(context: &Context<'_>, loaded: &Loaded) -> Result<Open, AppEr
     Ok(Open::new(&places, &|it| context.files.node(it)))
 }
 
+/// What a session writes because of its start folder.
+#[derive(Default)]
+struct WriteSet {
+    /// The start folder and the places of its repository.
+    places: Vec<PathBuf>,
+    /// The folder around the main checkout, which takes new entries.
+    beside: Option<PathBuf>,
+    /// Each entry of that folder that stays read-only.
+    closed: Vec<PathBuf>,
+    notes: Vec<String>,
+}
+
+impl WriteSet {
+    fn entries(&self) -> impl Iterator<Item = Entry> {
+        let entry = |role: Role| {
+            move |path: &PathBuf| Entry {
+                path: path.clone(),
+                role: role.clone(),
+            }
+        };
+        let open = self.places.iter().chain(&self.beside);
+        let open = open.map(entry(Role::Writable));
+        open.chain(self.closed.iter().map(entry(Role::ReadOnly)))
+    }
+}
+
+/// The path of each entry of a folder.
+pub fn joined(folder: &Path, entries: Vec<(OsString, bool)>) -> Vec<(PathBuf, bool)> {
+    let entries = entries.into_iter();
+    let entries = entries.map(|(name, is_folder)| (folder.join(name), is_folder));
+    entries.collect()
+}
+
+/// Tells whether a place is the entry of a linked worktree in its git folder.
+fn is_entry(place: &Path, host: &Host<'_>) -> bool {
+    let is_listed = place.parent().is_some_and(|it| it.ends_with("worktrees"));
+    is_listed && host(&place.join("gitdir")) != Node::Missing
+}
+
 /// Each path that the default layout, the configuration, and the agents name.
 struct Paths<'a> {
     context: &'a Context<'a>,
@@ -534,6 +567,8 @@ struct Paths<'a> {
     projects: Vec<PathBuf>,
     /// The configuration sets `jail.projects`.
     has_projects: bool,
+    /// Each file and folder of a main checkout that the session only reads.
+    guarded: Vec<String>,
 }
 
 impl<'a> Paths<'a> {
@@ -556,7 +591,13 @@ impl<'a> Paths<'a> {
             lists: Places::default(),
             projects: Vec::new(),
             has_projects: loaded.document.line(&["jail", "projects"]).is_some(),
+            guarded: Vec::new(),
         };
+        // SATISFIES agents:agent-project-files-are-protected
+        let of_agents = loaded.used.every_agent.values();
+        let guarded = of_agents.flat_map(|file| &file.protected_project_files);
+        let guarded = guarded.chain(&loaded.config.jail.protected_project_files);
+        paths.guarded = guarded.map(|name| name.as_str().to_owned()).collect();
         paths.defaults(program);
         paths.configuration(loaded);
         paths.sockets();
@@ -875,8 +916,19 @@ impl<'a> Paths<'a> {
             },
             // SATISFIES jail:user-extends-the-layout
             Refusal::TooMany => AppError::Refused {
-                message: "the lists hide too many files".to_owned(),
-                next: "hide a folder in place of its files".to_owned(),
+                message: "the session hides or protects too many files".to_owned(),
+                next: "hide a folder in place of its files, or use a narrower line of `write`"
+                    .to_owned(),
+            },
+            Refusal::BrokenLink { path, link, place } => AppError::Jail {
+                message: format!(
+                    "the way to the writable path {} has the link {}, which leads to {}, and \
+                     nothing is there",
+                    shown(&path),
+                    shown(&link),
+                    shown(&place)
+                ),
+                next: "create what the link leads to, or correct the link".to_owned(),
             },
             Refusal::Missing(path) => {
                 let named = self.all_named().find(|named| named.path == path);
@@ -933,13 +985,14 @@ impl<'a> Paths<'a> {
         let jail = &loaded.config.jail;
         self.folders("jail.projects", &jail.projects, &Role::Projects)?;
         self.folders("jail.protected", &jail.protected, &Role::Protected)?;
-        let projects = jail
-            .projects
-            .iter()
-            .map(|text| place(self.context, text.as_str()));
-        self.projects = projects
-            .filter_map(Result::transpose)
-            .collect::<Result<_, _>>()?;
+        self.projects = projects_of(self.context, jail)?;
+        // A session can lead such a folder to another place, so the start stops.
+        // SATISFIES jail:read-only-inside-writable
+        for path in &self.projects {
+            if let Some(link) = link_below(path, &self.projects, &|it| self.node(it)) {
+                return Err(self.changeable(path.clone(), link));
+            }
+        }
         self.lines(&[(None, &jail.show, &jail.write)], Vec::new())?;
         for (name, file) in &loaded.used.tools {
             let name = format!("`tools/{}`", printable(name));
@@ -953,10 +1006,8 @@ impl<'a> Paths<'a> {
         let (files, folders) = (self.context.files, self.folders);
         let node = |path: &Path| files.node(&folders.real(path));
         let list_of = |folder: &Path| {
-            let entries = files.entries(&folders.real(folder))?.into_iter();
-            Ok(entries
-                .map(|(name, is_folder)| (folder.join(name), is_folder))
-                .collect())
+            let entries = files.entries(&folders.real(folder))?;
+            Ok(joined(folder, entries))
         };
         self.lists
             .add(self.context, lists, hidden, &self.projects, &node, &list_of)
@@ -987,7 +1038,12 @@ impl<'a> Paths<'a> {
     /// gets each path that the program creates and the session only reads.
     /// SATISFIES jail:missing-path-is-handled-by-its-kind
     /// SATISFIES jail:user-extends-the-layout
-    fn all(&self, start: &Path, new: &mut Vec<(PathBuf, Node)>) -> Result<Vec<Entry>, AppError> {
+    fn all(
+        &mut self,
+        start: &Path,
+        new: &mut Vec<(PathBuf, Node)>,
+    ) -> Result<Vec<Entry>, AppError> {
+        self.judge_start(start)?;
         let node = |path: &Path| self.node(path);
         let end = |entry: &Entry| real(&entry.path, true, &node).0;
         let stays = |entry: &&Entry| {
@@ -1007,35 +1063,58 @@ impl<'a> Paths<'a> {
             !is_shown || !self.lists.hides(&end(entry))
         };
         let mut entries: Vec<Entry> = self.entries.iter().filter(stays).cloned().collect();
+        let own = [
+            &self.context.folder,
+            &self.context.folder.with_file_name("git"),
+        ];
+        let mut kept: BTreeSet<PathBuf> = own.map(|it| real(it, true, &node).0).into();
         let protected = self.entries.iter().filter(|it| it.role == Role::Protected);
-        let mut kept: BTreeSet<PathBuf> = protected.map(&end).collect();
-        kept.insert(real(&self.context.folder, true, &node).0);
+        kept.extend(protected.map(&end));
+        let mut set = self.write_set(start, &kept);
+        // An agent file opens a login that no agent can hide.
+        let logins = entries.iter_mut().filter(|it| it.role == Role::Writable);
+        logins
+            .filter(|it| self.is_kept(&end(it), &kept))
+            .for_each(|it| it.role = Role::Followed);
         let is_secret = |entry: &&Entry| matches!(entry.role, Role::Secret | Role::Login);
         let secrets = self.entries.iter().filter(is_secret).map(&end).collect();
         for mut entry in self.lists.entries(&secrets, &node) {
             let (place, found) = real(&entry.path, true, &node);
+            let is_missing = found == Node::Missing;
             let is_open = match entry.role {
                 // A path that is needed and missing stops the start, also here.
-                Role::Writable => found != Node::Missing,
-                Role::State(_) => found != Node::Missing || place == entry.path,
+                Role::Writable => !is_missing,
+                Role::State(_) => !is_missing || broken_link(&entry.path, &node).is_none(),
                 _ => false,
             };
-            // The closest folder of these two kinds decides.
-            let is_own = |it: &Path| self.folders.places.contains_key(it);
-            let mut above = place.ancestors();
-            let above = above.find(|it| kept.contains(*it) || is_own(it));
-            if is_open && above.is_some_and(|it| kept.contains(it)) {
-                if let (Role::State(kind), Node::Missing) = (entry.role, found) {
+            if is_open && self.is_kept(&place, &kept) {
+                if let (Role::State(kind), true) = (entry.role, is_missing) {
                     new.push((place, kind));
                 }
                 entry.role = Role::Followed;
             }
             entries.push(entry);
         }
-        if self.lists.decide(start).is_closed {
-            let (path, role) = (start.to_owned(), Role::Unwritable);
-            entries.push(Entry { path, role });
-        }
+        // SATISFIES write-set:patterns-open-more-folders
+        let is_open = |it: &PathBuf| self.opens(it) && self.is_free(it, &kept);
+        let of_projects = entries.iter_mut().filter(|it| it.role == Role::Projects);
+        of_projects
+            .filter(|it| set.beside.as_ref() == Some(&end(it)) || is_open(&end(it)))
+            .for_each(|it| it.role = Role::Writable);
+        // A guarded path comes last, so each other reason to close it counts first.
+        let projects = self.projects.iter().map(|it| end_of(self.context, it));
+        let projects: Vec<PathBuf> = projects.collect();
+        let is_project =
+            |it: &PathBuf| projects.iter().any(|top| it.starts_with(top)) && self.opens(it);
+        let is_open = |it: &&Entry| matches!(it.role, Role::Writable | Role::State(_));
+        let open = entries.iter().filter(is_open);
+        let open = open.map(&end).filter(is_project);
+        // Inside a checkout, only a line opens a nested repository.
+        let top = set.places.iter().filter(|it| start.starts_with(it)).min();
+        let open = open.chain(top.filter(|it| *it == start).cloned());
+        let checkouts = self.checkouts(open.collect(), &set.places, &kept);
+        entries.extend(set.entries());
+        entries.extend(self.guards(checkouts, &mut set.notes));
         for text in [STATE, DATA] {
             let own = place(self.context, text)?.unwrap_or_default();
             let own = real(&own, true, &node).0;
@@ -1045,7 +1124,194 @@ impl<'a> Paths<'a> {
             new.retain(|(path, _)| stays(path));
             entries.retain(|entry| stays(&end(entry)));
         }
+        self.notes.extend(set.notes);
         Ok(entries)
+    }
+
+    /// Tells whether one of the folders `kept` keeps a place read-only. A place of the
+    /// program itself below such a folder is the exception, so the closest one decides.
+    /// SATISFIES jail:read-only-inside-writable
+    fn is_kept(&self, place: &Path, kept: &BTreeSet<PathBuf>) -> bool {
+        let is_own = |it: &Path| self.folders.places.contains_key(it);
+        let mut above = place.ancestors();
+        let above = above.find(|it| kept.contains(*it) || is_own(it));
+        above.is_some_and(|it| kept.contains(it))
+    }
+
+    /// Tells whether no line and no folder of `kept` closes a place.
+    fn is_free(&self, place: &Path, kept: &BTreeSet<PathBuf>) -> bool {
+        let decision = self.lists.decide(place);
+        let is_hidden = matches!(decision.role, Some(Role::Masked { .. }));
+        !(decision.is_closed || is_hidden || self.is_kept(place, kept))
+    }
+
+    /// Tells whether a line opens a real place for writing.
+    fn opens(&self, place: &Path) -> bool {
+        self.lists.decide(place).role == Some(Role::Writable)
+    }
+
+    /// Tells whether a real place is strictly inside the projects.
+    /// SATISFIES write-set:git-folders-stay-inside-the-projects
+    fn is_in_projects(&self, place: &Path) -> bool {
+        let projects = self.projects.iter().map(|it| end_of(self.context, it));
+        let mut around = projects.filter(|it| place.starts_with(it)).peekable();
+        around.peek().is_some() && around.all(|it| it != place)
+    }
+
+    /// Refuses a start in a folder that neither the projects nor a list shows.
+    /// SATISFIES write-set:start-folder-is-inside-the-projects
+    fn judge_start(&self, start: &Path) -> Result<(), AppError> {
+        let mut projects = self.projects.iter().map(|it| end_of(self.context, it));
+        let is_shown = match self.lists.decide(start).role {
+            Some(Role::Masked { .. }) => false,
+            Some(Role::Shown | Role::ReadOnly | Role::Writable) => true,
+            _ => projects.any(|it| start.starts_with(it)),
+        };
+        if is_shown {
+            return Ok(());
+        }
+        Err(AppError::Jail {
+            message: format!(
+                "a session does not see its start folder {}, because the folder is outside \
+                 `jail.projects` or a `!` line hides it",
+                shown(start)
+            ),
+            next: "start in a folder of the projects, or open this folder in the configuration \
+                with `jail.show` or `jail.write`"
+                .to_owned(),
+        })
+    }
+
+    /// The places that this session writes because of its start folder. None of them is
+    /// in a folder of `kept`.
+    /// SATISFIES write-set:session-writes-its-repository
+    /// SATISFIES write-set:session-writes-its-folder
+    fn write_set(&self, start: &Path, kept: &BTreeSet<PathBuf>) -> WriteSet {
+        let mut set = WriteSet::default();
+        if !self.is_in_projects(start) {
+            return set;
+        }
+        let is_free = |place: &Path| self.is_free(place, kept);
+        // The start stopped already where the host has no git.
+        let repository = self.context.git.repository(start, &self.projects);
+        let repository = repository.unwrap_or_default().unwrap_or_default();
+        set.places = repository.places;
+        set.places.push(start.to_owned());
+        set.places
+            .retain(|place| self.is_in_projects(place) && is_free(place));
+        set.notes.extend(repository.one_sided.map(|(link, place)| {
+            format!(
+                "{} leads to {}, which does not name it back, so the session can write there only \
+                 where a line of `jail.write` opens it. \
+                 If you moved a worktree, make sure that this is the right repository, and then \
+                 run `git worktree repair` in the worktree",
+                shown(&link),
+                shown(&place)
+            )
+        }));
+
+        // SATISFIES write-set:sibling-worktree-can-be-created
+        let main = repository.main;
+        let is_main = self.node(&main.join(".git")) != Node::Missing && self.is_in_projects(&main);
+        let beside = main.parent().filter(|it| is_main && is_free(it));
+        // Where the entries are not known, none of them can stay closed.
+        let entries = beside.and_then(|it| Some((it, self.context.files.entries(it).ok()?)));
+        if let Some((beside, entries)) = entries {
+            let paths = joined(beside, entries).into_iter().map(|(path, _)| path);
+            let is_closed = |path: &PathBuf| {
+                let is_link = matches!(self.node(path), Node::Link(_));
+                !(is_link || self.opens(path) || set.places.contains(path))
+            };
+            set.closed = paths.filter(is_closed).collect();
+            set.beside = Some(beside.to_owned());
+        }
+        set
+    }
+
+    /// These places, and each first checkout or bare repository with a linked worktree
+    /// below an open folder.
+    /// The session cannot write in a closed folder, so the search skips it.
+    /// SATISFIES write-set:git-hooks-stay-protected
+    fn checkouts(
+        &self,
+        mut open: Vec<PathBuf>,
+        places: &[PathBuf],
+        kept: &BTreeSet<PathBuf>,
+    ) -> BTreeSet<PathBuf> {
+        // An open `.git` belongs to the checkout around it.
+        let git = open.iter().filter(|it| it.ends_with(".git"));
+        let git = git.filter_map(|it| it.parent()).map(Path::to_owned);
+        let mut found: BTreeSet<PathBuf> = places.iter().cloned().chain(git).collect();
+        let mut seen = BTreeSet::new();
+        while let Some(folder) = open.pop() {
+            if !seen.insert(folder.clone()) || !self.is_free(&folder, kept) {
+                continue;
+            }
+            let mut entries = self.context.files.entries(&folder).unwrap_or_default();
+            let holds = |it: &str| entries.iter().any(|(name, _)| name == it);
+            if holds(".git") || holds("HEAD") && holds("worktrees") {
+                found.insert(folder.clone());
+                // The other projects are in a folder of the projects, also where it is a
+                // repository itself.
+                if self.is_in_projects(&folder) {
+                    continue;
+                }
+            }
+            entries.retain(|(name, is_folder)| *is_folder && !SKIPPED.iter().any(|it| name == it));
+            open.extend(joined(&folder, entries).into_iter().map(|(path, _)| path));
+        }
+        found
+    }
+
+    /// The hooks, the configuration, and the listed files of these checkouts. `notes` gets
+    /// each one that a link leads away.
+    /// SATISFIES write-set:git-hooks-stay-protected
+    /// SATISFIES write-set:protected-files-join-the-guard
+    fn guards(&self, checkouts: BTreeSet<PathBuf>, notes: &mut Vec<String>) -> Vec<Entry> {
+        let node = |path: &Path| self.node(path);
+        let mut paths = BTreeSet::new();
+        for top in checkouts {
+            let link = top.join(".git");
+            let git = match node(&link) {
+                Node::File => {
+                    let text = self.context.files.line(&link);
+                    let name = text.as_deref().and_then(|it| it.strip_prefix("gitdir:"));
+                    let place = name.map(|it| top.join(it.trim_start()));
+                    place.and_then(|it| real_place(&it, &self.projects, &node))
+                }
+                Node::Missing => {
+                    let is_bare = ["HEAD", "worktrees"].map(|it| node(&top.join(it)));
+                    (!is_bare.contains(&Node::Missing)).then(|| top.clone())
+                }
+                _ => Some(link.clone()),
+            };
+            let entry = git.as_deref().filter(|it| is_entry(it, &node));
+            // Git could not remove a linked worktree with a closed file.
+            if entry.is_none() && node(&link) != Node::Missing {
+                paths.extend(self.guarded.iter().map(|name| (top.join(name), false)));
+            }
+            let git = entry
+                .and_then(|it| it.ancestors().nth(2))
+                .or(git.as_deref());
+            if let Some(git) = git.filter(|it| node(it) != Node::Missing) {
+                paths.extend([(git.join("hooks"), true), (git.join("config"), false)]);
+            }
+        }
+        let mut entries = Vec::new();
+        for (path, is_created) in paths {
+            let (end, found) = real(&path, false, &node);
+            if end != path || matches!(found, Node::Link(_)) {
+                notes.push(format!(
+                    "the path {} has a symbolic link in it, so the session can change what \
+                     stands there",
+                    shown(&path)
+                ));
+            } else if is_created || found != Node::Missing {
+                let role = Role::Guarded;
+                entries.push(Entry { path, role });
+            }
+        }
+        entries
     }
 
     /// Adds a path of a list. A variable that is not set adds nothing.
@@ -1087,6 +1353,7 @@ impl<'a> Paths<'a> {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::io;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 
     use proptest::prelude::*;
@@ -1095,7 +1362,7 @@ mod tests {
     use crate::adapters::files::fake::FakeFiles;
     use crate::adapters::files::{Files, HostFiles};
     use crate::adapters::git::fake::FakeGit;
-    use crate::adapters::git::{Git, NoGit, Repository};
+    use crate::adapters::git::{Git, HostGit, NoGit, Repository};
     use crate::domain::layout::{Argument, Layout};
     use crate::domain::lines::Line;
     use crate::services::folders::login_file;
@@ -1175,7 +1442,38 @@ mod tests {
     fn user(config: &str) -> FakeFiles {
         let config = format!("version = 1\n{config}");
         let files = FakeFiles::default().with(&format!("{FOLDER}/config.toml"), config);
-        files.with("/h/Projects/file", "")
+        let files = files.with("/h/Projects/foo/file", "");
+        files.with("/h/Projects/bar/file", "")
+    }
+
+    /// Files with this start folder.
+    struct From<'a>(&'a dyn Files, PathBuf);
+
+    impl Files for From<'_> {
+        fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+            self.0.read(path)
+        }
+        fn line(&self, path: &Path) -> Option<String> {
+            self.0.line(path)
+        }
+        fn names(&self, folder: &Path) -> io::Result<Vec<OsString>> {
+            self.0.names(folder)
+        }
+        fn entries(&self, folder: &Path) -> io::Result<Vec<(OsString, bool)>> {
+            self.0.entries(folder)
+        }
+        fn is_missing(&self, path: &Path) -> bool {
+            self.0.is_missing(path)
+        }
+        fn real_folder(&self, path: &Path) -> io::Result<PathBuf> {
+            if path == Path::new(".") {
+                return Ok(self.1.clone());
+            }
+            self.0.real_folder(path)
+        }
+        fn node(&self, path: &Path) -> Node {
+            self.0.node(path)
+        }
     }
 
     /// Starts a command for a caller with these variables, in the repository
@@ -1194,7 +1492,8 @@ mod tests {
     ) -> Result<Given, AppError> {
         let git = FakeGit(Some(Repository {
             main: main.into(),
-            origin: None,
+            places: vec![main.into()],
+            ..Repository::default()
         }));
         let caller = std::iter::once(&("HOME", "/h")).chain(caller);
         let caller: Variables = caller
@@ -1653,7 +1952,7 @@ mod tests {
                 &format!("{settings}/config.toml"),
                 &format!("version = 1\n{config}"),
             );
-            home.write("Projects/file", "");
+            home.write("Projects/foo/file", "");
             for (name, text) in agents {
                 let text = format!("version = 1\ndescription = \"made up\"\n{text}");
                 home.write(&format!("{settings}/agents/{name}.toml"), &text);
@@ -1680,7 +1979,8 @@ mod tests {
             let home = self.text("");
             let mut all = vec![("HOME", home.trim_end_matches('/'))];
             all.extend(caller);
-            start_command(&HostFiles, FOO, &all, None, &[command])
+            let files = From(&HostFiles, self.path("Projects/foo"));
+            start_command(&files, FOO, &all, None, &[command])
         }
     }
 
@@ -1975,15 +2275,27 @@ mod tests {
             ("", "'~/w/hooks/sub/f'"),
         ] {
             let config = format!(
-                "[jail]\nprotected = ['~/w/hooks/']\nshow = [{show}]\nwrite = ['~/w/', {write}]\n"
+                "agents = ['one']\n[jail]\nprotected = ['~/w/hooks/']\nshow = [{show}]\n\
+                 write = ['~/w/', {write}]\n"
             );
-            let files = user(&config)
+            // The agent needs its login, which the session can otherwise write.
+            let one = "command = 'one'\n\
+                login = { files = ['~/w/hooks/login', '~/w/login'], visible_reason = 'needed' }\n";
+            let files = with_agent(user(&config), "one", one)
+                .with("/h/w/hooks/login", "")
+                .with("/h/w/login", "")
                 .with("/h/w/hooks/sub/f", "")
                 .with("/h/w/sub/f", "");
             let given = start_in(&files, FOO, &[]).expect("a start");
             let place = |path| mount(&given, path);
-            assert_eq!(place("/h/w/hooks/sub/f"), Some("--ro-bind-fd"), "{config}");
-            assert_eq!(place("/h/w/sub/f"), Some("--bind-fd"), "{config}");
+            for (path, option) in [
+                ("/h/w/hooks/sub/f", "--ro-bind-fd"),
+                ("/h/w/hooks/login", "--ro-bind-fd"),
+                ("/h/w/sub/f", "--bind-fd"),
+                ("/h/w/login", "--bind-fd"),
+            ] {
+                assert_eq!(place(path), Some(option), "{config} {path}");
+            }
         }
     }
 
@@ -2141,7 +2453,7 @@ mod tests {
     fn the_message_names_the_line_of_a_link() {
         for (config, list) in [
             (
-                "projects = [\"~/x/ext/deep\"]\nwrite = [\"~/x\"]\n",
+                "projects = [\"~/Projects\", \"~/x/ext/deep\"]\nwrite = [\"~/x\"]\n",
                 "jail.projects",
             ),
             ("write = [\"~/x\", \"~/x/ext/deep\"]\n", "`jail.write`"),
@@ -2398,7 +2710,7 @@ mod tests {
     fn a_client_file_names_the_main_checkout() {
         let file = "command = \"one\"\n[[session_files]]\npath = \"~/.one.json\"\n\
             content = \"trusts {main_checkout}\"\n";
-        let files = with_agent(user(""), "one", file);
+        let files = with_agent(user(""), "one", file).with("/h/Projects/b\"r/file", "");
         let given = start_command(&files, "/h/Projects/b\"r", &[], None, &["one"]);
         let given = given.expect("a start");
         let data = r#"data:trusts /h/Projects/b\"r"#;
@@ -2470,25 +2782,631 @@ mod tests {
 
     /// The layout for a session in the folder `start` of a real home folder.
     fn on_the_host(home: &Path, start: &Path) -> Result<Layout, Refusal> {
+        laid_out(&HostFiles, &FakeGit(None), home, start).0
+    }
+
+    /// The layout for a session in the folder `start`, and what the user must know.
+    fn laid_out(
+        files: &dyn Files,
+        git: &dyn Git,
+        home: &Path,
+        start: &Path,
+    ) -> (Result<Layout, Refusal>, Vec<String>) {
         let variable = |name: &str| (name == "HOME").then(|| home.into());
-        let context = Context::new(&HostFiles, &FakeGit(None), &variable).expect("a context");
+        let context = Context::new(files, git, &variable).expect("a context");
         let loaded = load(&context).expect("a valid configuration");
         let agents = Agents::new(&loaded, None);
         let folders = Folders::default();
         let main = Path::new(FOO);
         let paths = Paths::new(&context, &context, &loaded, &agents, &folders, main, None);
-        let paths = paths.expect("the paths");
+        let mut paths = paths.expect("the paths");
         let node = |path: &Path| context.files.node(path);
-        let begin = layout::Start {
-            folder: start,
-            beside: None,
-        };
-        layout(
-            &paths.all(start, &mut Vec::new()).expect("the paths"),
-            &begin,
-            false,
-            &node,
-        )
+        let entries = paths.all(start, &mut Vec::new()).expect("the paths");
+        (layout(&entries, start, false, &node), paths.notes)
+    }
+
+    /// The option of the closest bind mount around a path.
+    fn bound<'l>(layout: &'l Layout, path: &str) -> Option<&'l str> {
+        let binds = layout.arguments.windows(3).filter_map(|it| match it {
+            [
+                Argument::Text(option),
+                Argument::Open(_),
+                Argument::Text(place),
+            ] => Path::new(path)
+                .starts_with(place)
+                .then_some((place.len(), option.to_str()?)),
+            _ => None,
+        });
+        Some(binds.max_by_key(|(depth, _)| *depth)?.1)
+    }
+
+    /// VERIFIES write-set:git-hooks-stay-protected
+    #[test]
+    fn each_main_checkout_keeps_its_hooks() {
+        let opens = "[jail]\nwrite = [\"~/Projects/*.ws/\"]\n";
+        // The start folder, the other places of its repository, and the git folder.
+        for (config, start, places, git) in [
+            ("", "target/foo", &[][..], "target/foo/.git"),
+            ("", "a@fix", &["a", "a/.git"], "a/.git"),
+            ("", "h", &["h/.bare", "h/main"], "h/.bare"),
+            ("", "h/main", &["h/.bare"], "h/.bare"),
+            (opens, "a", &["a/.git"], "b.ws/deep/er/b/.git"),
+            (opens, "a", &["a/.git"], "b.ws/shared.git"),
+        ] {
+            let inside = |path: &str| format!("/h/Projects/{path}");
+            let files = user(config)
+                .with(&inside("target/foo/.git/config"), "")
+                .with(&inside("a/.git/config"), "")
+                .with(&inside("a/.git/worktrees/fix/gitdir"), "")
+                .with(&inside("a@fix/.git"), "gitdir: ../a/.git/worktrees/fix")
+                .with(&inside("h/.git"), "gitdir: ./.bare")
+                .with(&inside("h/.bare/config"), "")
+                .with(&inside("h/.bare/worktrees/main/gitdir"), "")
+                .with(&inside("h/main/.git"), "gitdir: ../.bare/worktrees/main")
+                .with(&inside("b.ws/deep/er/b/.git/config"), "")
+                .with(&inside("b.ws/shared.git/HEAD"), "")
+                .with(&inside("b.ws/shared.git/config"), "")
+                .with(&inside("b.ws/shared.git/worktrees/x/gitdir"), "");
+            let repository = Repository {
+                main: inside(places.first().unwrap_or(&start)).into(),
+                places: places.iter().map(|it| inside(it).into()).collect(),
+                ..Repository::default()
+            };
+            let start = PathBuf::from(inside(start));
+            let git_of = FakeGit(Some(repository));
+            let (layout, notes) = laid_out(&files, &git_of, Path::new("/h"), &start);
+            let layout = layout.expect("a layout");
+            for (name, option) in [
+                ("hooks/new", "--ro-bind-fd"),
+                ("config", "--ro-bind-fd"),
+                ("index", "--bind-fd"),
+            ] {
+                let path = inside(&format!("{git}/{name}"));
+                assert_eq!(bound(&layout, &path), Some(option), "{start:?} {path}");
+            }
+            let hooks = PathBuf::from(inside(&format!("{git}/hooks")));
+            assert!(layout.create.contains(&(hooks, Node::Folder)), "{start:?}");
+            assert!(notes.is_empty(), "{notes:?}");
+        }
+    }
+
+    /// VERIFIES write-set:git-hooks-stay-protected
+    #[test]
+    fn a_nested_repository_is_guarded_where_a_line_opens_it() {
+        let (inner, below) = ("~/Projects/foo/in/", "~/Projects/foo/sub/");
+        let git = "~/Projects/foo/in/.git/";
+        // The line, the start, a repository, and whether its hooks are closed.
+        for (line, start, repository, is_guarded) in [
+            ("", "foo", "foo/in", false),
+            ("", "foo/sub", "foo/sub/in", false),
+            ("", "foo@fix", "foo/in", false),
+            (inner, "foo", "foo/in", true),
+            (inner, "foo/sub", "foo/in", true),
+            (inner, "foo", "foo/sub/in", false),
+            (inner, "foo@fix", "foo/in", true),
+            (git, "foo", "foo/in", true),
+            (below, "foo", "foo/sub/in", true),
+            (below, "foo@fix", "foo/sub/in", true),
+            // The start folder is in no repository itself.
+            ("", "ws", "ws/deep/b", true),
+        ] {
+            let inside = |path: &str| format!("/h/Projects/{path}");
+            let files = user(&format!("[jail]\nwrite = [\"{line}\"]\n").replace("\"\"", ""))
+                .with(&inside("foo/.git/config"), "")
+                .with(&inside("foo/.git/worktrees/fix/gitdir"), "")
+                .with(&inside("foo@fix/.git"), "gitdir: ../foo/.git/worktrees/fix")
+                .with(&inside("foo/in/.git/config"), "")
+                .with(&inside("foo/sub/in/.git/config"), "")
+                .with(&inside("ws/deep/b/.git/config"), "");
+            let git = FakeGit(start.starts_with("foo").then(|| {
+                Repository {
+                    main: inside("foo").into(),
+                    places: ["foo", "foo/.git", "foo@fix"]
+                        .map(|it| inside(it).into())
+                        .into(),
+                    ..Repository::default()
+                }
+            }));
+            let start = PathBuf::from(inside(start));
+            let (layout, _) = laid_out(&files, &git, Path::new("/h"), &start);
+            let layout = layout.expect("a layout");
+            let closed = if is_guarded {
+                "--ro-bind-fd"
+            } else {
+                "--bind-fd"
+            };
+            for (name, option) in [
+                ("hooks/new", closed),
+                ("config", closed),
+                ("index", "--bind-fd"),
+            ] {
+                let path = inside(&format!("{repository}/.git/{name}"));
+                assert_eq!(
+                    bound(&layout, &path),
+                    Some(option),
+                    "{line} {start:?} {path}"
+                );
+            }
+        }
+    }
+
+    /// VERIFIES write-set:session-writes-its-repository
+    #[test]
+    fn a_place_that_names_no_checkout_back_has_a_note() {
+        for (write, option) in [("", "--ro-bind-fd"), ("\"~/Projects/bar/\"", "--bind-fd")] {
+            let (link, place) = ("/h/Projects/foo/.git", "/h/Projects/bar/.git");
+            let files = user(&format!("[jail]\nwrite = [{write}]\n"))
+                .with(link, "gitdir: ../bar/.git")
+                .with("/h/Projects/bar/.git/config", "");
+            let git = FakeGit(Some(Repository {
+                main: FOO.into(),
+                one_sided: Some((link.into(), place.into())),
+                ..Repository::default()
+            }));
+            let (layout, notes) = laid_out(&files, &git, Path::new("/h"), Path::new(FOO));
+            let layout = layout.expect("a layout");
+            assert_eq!(bound(&layout, &format!("{place}/index")), Some(option));
+            let names = |it: &String| {
+                [link, place, "only where a line of `jail.write` opens it"]
+                    .iter()
+                    .all(|text| it.contains(text))
+            };
+            assert!(notes.iter().any(names), "{write}: {notes:?}");
+        }
+    }
+
+    /// VERIFIES write-set:patterns-open-more-folders
+    /// VERIFIES write-set:projects-are-read-only
+    /// VERIFIES write-set:git-hooks-stay-protected
+    #[test]
+    fn a_line_opens_the_projects_from_each_start() {
+        const RO: &str = "--ro-bind-fd";
+        const RW: &str = "--bind-fd";
+        for (line, option) in [
+            ("\"~/Projects/\"", RW),
+            // A line that starts above the projects has no effect in them.
+            ("\"~/Projects/\", \"~/\", \"~/**/bar/\"", RW),
+            ("\"~/\"", RO),
+            ("\"~/*/\"", RO),
+            ("\"~/**/bar/\", \"~/Projects/g/\"", RO),
+        ] {
+            for (start, is_repository) in [
+                ("/foo", true),
+                ("/g/deep", true),
+                ("/notes", false),
+                ("", false),
+            ] {
+                let files = format!(
+                    "[jail]\nprojects = [\"~/Projects\", \"~/Projects/sub\"]\n\
+                     protected = [\"~/Projects/kept/\"]\n\
+                     show = [\"~/Projects/*.md\", \"!~/Projects/hidden/\"]\n\
+                     write = [{line}, \"!~/Projects/closed/\"]\n"
+                );
+                let mut files = user(&files);
+                for path in [
+                    "/h/.gitconfig",
+                    "/h/.config/git/config",
+                    // The projects folder can be a repository itself.
+                    "/h/Projects/.git/config",
+                    "/h/Projects/sub/tool/.git/config",
+                    "/h/Projects/foo/.git/config",
+                    "/h/Projects/g/deep/.git/config",
+                    "/h/Projects/bar/.git/config",
+                    "/h/Projects/notes/file",
+                    "/h/Projects/kept/file",
+                    "/h/Projects/closed/file",
+                    "/h/Projects/hidden/file",
+                    "/h/Projects/read.md",
+                ] {
+                    files = files.with(path, "");
+                }
+                let start = PathBuf::from(format!("/h/Projects{start}"));
+                let git = FakeGit(is_repository.then(|| Repository {
+                    main: start.clone(),
+                    places: vec![start.clone()],
+                    ..Repository::default()
+                }));
+                let (layout, _) = laid_out(&files, &git, Path::new("/h"), &start);
+                let layout = layout.expect("a layout");
+                for (path, option) in [
+                    ("bar/file", option),
+                    ("read.md", option),
+                    ("bar/.git/index", option),
+                    ("sub/tool/file", option),
+                    ("sub/tool/.git/config", RO),
+                    (".git/index", option),
+                    (".git/hooks/new", RO),
+                    (".git/config", RO),
+                    ("bar/.git/hooks/new", RO),
+                    ("bar/.git/config", RO),
+                    ("kept/file", RO),
+                    ("closed/file", RO),
+                ] {
+                    let path = format!("/h/Projects/{path}");
+                    let found = bound(&layout, &path);
+                    assert_eq!(found, Some(option), "{line} {start:?} {path}");
+                }
+                let hidden = Argument::Text("/h/Projects/hidden".into());
+                assert!(layout.arguments.contains(&hidden), "{line} {start:?}");
+            }
+        }
+    }
+
+    /// VERIFIES write-set:git-hooks-stay-protected
+    /// VERIFIES write-set:protected-files-join-the-guard
+    #[test]
+    fn a_line_for_a_git_folder_keeps_its_hooks() {
+        for top in ["/h/Projects", "/h/Projects/bar"] {
+            let config = format!(
+                "[jail]\nprotected_project_files = [\".git/own\"]\nwrite = [\"{top}/.git/\"]\n"
+            );
+            let files = user(&config)
+                .with(&format!("{top}/.git/config"), "")
+                .with(&format!("{top}/.git/own"), "");
+            let start = Path::new(FOO);
+            let (layout, _) = laid_out(&files, &FakeGit(None), Path::new("/h"), start);
+            let layout = layout.expect("a layout");
+            for (name, option) in [
+                ("index", "--bind-fd"),
+                ("hooks/new", "--ro-bind-fd"),
+                ("config", "--ro-bind-fd"),
+                ("own", "--ro-bind-fd"),
+            ] {
+                let path = format!("{top}/.git/{name}");
+                assert_eq!(bound(&layout, &path), Some(option), "{path}");
+            }
+        }
+    }
+
+    /// VERIFIES write-set:git-hooks-stay-protected
+    /// VERIFIES write-set:protected-files-join-the-guard
+    /// VERIFIES write-set:patterns-open-more-folders
+    #[test]
+    fn a_catalog_file_opens_no_hooks_of_a_neighbor() {
+        const RO: &str = "--ro-bind-fd";
+        const RW: &str = "--bind-fd";
+        for (line, bar, deep) in [
+            ("~/Projects/bar/", RW, RO),
+            ("~/Projects/g/", RO, RW),
+            ("~/Projects/", RW, RW),
+            // A line that starts above the projects has no effect in them.
+            ("~/", RO, RO),
+        ] {
+            let config = "tools = [\"mine\"]\n[jail]\nprotected = [\"~/Projects/g/kept/\"]\n\
+                          protected_project_files = [\"own\"]\nwrite = [\"!~/Projects/g/closed/\"]\n";
+            let tool = format!(
+                "version = 1\ndescription = \"A tool\"\nkind = \"tool\"\nwrite = [\"{line}\"]\n"
+            );
+            let mut files = user(config).with(&format!("{FOLDER}/tools/mine.toml"), tool);
+            for path in [
+                "/h/.gitconfig",
+                "/h/.config/git/config",
+                "/h/Projects/bar/.git/config",
+                "/h/Projects/bar/own",
+                "/h/Projects/g/deep/.git/config",
+                "/h/Projects/g/deep/own",
+                "/h/Projects/g/kept/file",
+                "/h/Projects/g/closed/file",
+            ] {
+                files = files.with(path, "");
+            }
+            let (layout, _) = laid_out(&files, &FakeGit(None), Path::new("/h"), Path::new(FOO));
+            let layout = layout.expect("a layout");
+            for (path, option) in [
+                ("bar/file", bar),
+                ("bar/.git/index", bar),
+                ("bar/.git/hooks/new", RO),
+                ("bar/.git/config", RO),
+                ("bar/own", RO),
+                ("g/deep/file", deep),
+                ("g/deep/.git/hooks/new", RO),
+                ("g/deep/.git/config", RO),
+                ("g/deep/own", RO),
+                ("g/kept/file", RO),
+                ("g/closed/file", RO),
+            ] {
+                let found = bound(&layout, &format!("/h/Projects/{path}"));
+                assert_eq!(found, Some(option), "{line} {path}");
+            }
+        }
+    }
+
+    /// VERIFIES write-set:patterns-open-more-folders
+    /// VERIFIES jail:missing-path-is-handled-by-its-kind
+    /// VERIFIES jail:read-only-inside-writable
+    #[test]
+    fn a_catalog_file_opens_nothing_behind_a_link_of_a_neighbor() {
+        let created = "/h/Projects/bar/new";
+        for (line, opened) in [
+            ("~/Projects/bar/link/", Some(None)),
+            ("~/Projects/bar/link/new/", Some(None)),
+            ("~/Projects/bar/broken/", Some(None)),
+            ("~/Projects/bar/broken/new/", Some(None)),
+            // The program still creates a missing path with no link on its way.
+            ("~/Projects/bar/new/", Some(Some(created))),
+            // A changeable link outside the projects still stops the start.
+            ("~/w/link/", None),
+        ] {
+            for write in ["\"~/w/\"", "\"~/w/\", \"~/Projects/bar/\""] {
+                let config = format!("tools = [\"mine\"]\n[jail]\nwrite = [{write}]\n");
+                let tool = format!(
+                    "version = 1\ndescription = \"A tool\"\nkind = \"tool\"\nwrite = [\"{line}\"]\n"
+                );
+                let files = user(&config)
+                    .with(&format!("{FOLDER}/tools/mine.toml"), tool)
+                    .with("/h/w/file", "")
+                    .with("/h/target/file", "")
+                    .with_link("/h/w/link", "/h/target")
+                    .with_link("/h/Projects/bar/link", "/h/target")
+                    .with_link("/h/Projects/bar/broken", "/h/none");
+                let start = Path::new(FOO);
+                let (layout, _) = laid_out(&files, &FakeGit(None), Path::new("/h"), start);
+                let Some(opened) = opened else {
+                    let refusal = layout.err();
+                    let is_link = matches!(refusal, Some(Refusal::ChangeableLink { .. }));
+                    assert!(is_link, "{line}: {refusal:?}");
+                    continue;
+                };
+                let layout = layout.unwrap_or_else(|why| panic!("{line} {write}: {why:?}"));
+                for path in ["/h/target/file", "/h/target/new/file", "/h/none/file"] {
+                    assert_ne!(bound(&layout, path), Some("--bind-fd"), "{line} {path}");
+                }
+                let is_made = |top: &str| layout.create.iter().any(|(it, _)| it.starts_with(top));
+                assert!(
+                    !is_made("/h/target") && !is_made("/h/none"),
+                    "{line} {write}"
+                );
+                assert!(opened.is_none_or(is_made), "{line} {write}");
+            }
+        }
+    }
+
+    /// VERIFIES jail:links-stay-links
+    /// VERIFIES jail:read-only-inside-writable
+    #[test]
+    fn a_line_opens_nothing_behind_a_link_of_a_neighbor() {
+        const RO: Option<&str> = Some("--ro-bind-fd");
+        const RW: Option<&str> = Some("--bind-fd");
+        const FILE: &str = "/h/target/config";
+        let (neighbor, target) = (
+            "write = [\"~/Projects/bar/\"]\n",
+            "write = [\"~/target/\"]\n",
+        );
+        let config = "~/Projects/bar/link/config";
+        // The other lines, the list and the line, a place, and its mount. No mount at all
+        // is a stop. `~/.tool` leads to `bar`, and `P` stands for the projects.
+        for (other, list, line, place, found) in [
+            ("", "show", config, FILE, Some(None)),
+            ("", "show", "~/Projects/bar/link/c*", FILE, Some(None)),
+            ("", "show", "~/Projects/bar/link/", FILE, Some(None)),
+            (neighbor, "show", config, "", None),
+            // The line still keeps a file read-only.
+            (target, "show", config, FILE, Some(RO)),
+            (
+                "show = [\"~/target/\"]\n",
+                "show",
+                "!~/Projects/bar/link/config",
+                FILE,
+                Some(None),
+            ),
+            // The place of the link counts, and not the start of the line.
+            ("", "show", "~/.tool/link/config", FILE, Some(None)),
+            (neighbor, "show", "~/.tool/link/config", "", None),
+            (target, "show", "~/.tool/link/config", FILE, Some(RO)),
+            ("", "write", "~/.tool/link/", FILE, Some(None)),
+            (neighbor, "write", "~/.tool/link/", "", None),
+            (target, "write", "~/.tool/link/", FILE, Some(RW)),
+            ("", "write", "~/.tool/", "P/bar/file", Some(RW)),
+            // Outside the projects, the line opens the place.
+            ("", "show", "~/w/link/config", FILE, Some(RO)),
+        ] {
+            // The folder of the projects can be a link itself.
+            for (projects, start) in [("/h/Projects", FOO), ("/data", "/data/foo")] {
+                let config = format!("tools = [\"mine\"]\n[jail]\n{other}");
+                let tool = format!(
+                    "version = 1\ndescription = \"A tool\"\nkind = \"tool\"\n{list} = [\"{line}\"]\n"
+                );
+                let place = &*place.replace('P', projects);
+                let mut files = FakeFiles::default()
+                    .with(
+                        &format!("{FOLDER}/config.toml"),
+                        format!("version = 1\n{config}"),
+                    )
+                    .with(&format!("{FOLDER}/tools/mine.toml"), tool)
+                    .with(&format!("{projects}/foo/file"), "")
+                    .with(&format!("{projects}/bar/file"), "")
+                    .with("/h/target/config", "")
+                    .with_link(&format!("{projects}/bar/link"), "/h/target")
+                    .with_link("/h/.tool", &format!("{projects}/bar"))
+                    .with_link("/h/w/link", "/h/target");
+                if projects != "/h/Projects" {
+                    files = files.with_link("/h/Projects", projects);
+                }
+                let git = FakeGit(None);
+                let (layout, _) = laid_out(&files, &git, Path::new("/h"), Path::new(start));
+                let case = format!("{other} {list} {line} {projects}");
+                let Some(found) = found else {
+                    let refusal = layout.err();
+                    let is_link = matches!(refusal, Some(Refusal::ChangeableLink { .. }));
+                    assert!(is_link, "{case}: {refusal:?}");
+                    continue;
+                };
+                let layout = layout.unwrap_or_else(|why| panic!("{case}: {why:?}"));
+                let is_hidden = layout.arguments.contains(&Argument::Text(place.into()));
+                if line.starts_with('!') {
+                    assert!(is_hidden, "{case}");
+                } else {
+                    assert_eq!(bound(&layout, place), found, "{case}");
+                }
+            }
+        }
+    }
+
+    /// VERIFIES jail:read-only-inside-writable
+    #[test]
+    fn a_projects_folder_behind_a_link_of_another_one_stops_the_start() {
+        for (projects, is_wrong) in [
+            ("\"~/Projects\", \"~/Projects/bar/ext/deep\"", true),
+            ("\"~/Projects/bar/ext/deep\", \"~/Projects\"", true),
+            ("\"~/Projects\", \"~/Projects/bar/ext\"", true),
+            // Each one goes through the same link.
+            (
+                "\"~/Projects\", \"~/Projects/bar/ext\", \"~/Projects/bar/ext/deep\"",
+                true,
+            ),
+            ("\"~/Projects\", \"~/Projects/bar\"", false),
+            ("\"~/Projects\", \"~/private/deep\"", false),
+            // No session can change a link above the first folder.
+            ("\"~/link\", \"~/link/bar\"", false),
+        ] {
+            let home = Home::new(&format!("[jail]\nprojects = [{projects}]\n"), &[]);
+            home.write("private/deep/file", "");
+            home.write("Projects/bar/file", "");
+            symlink(home.path("private"), home.path("Projects/bar/ext")).expect("a link");
+            symlink(home.path("Projects"), home.path("link")).expect("a link");
+            let why = home.start(&[], "true").err();
+            assert_eq!(why.is_some(), is_wrong, "{projects}: {why:?}");
+            if let Some(why) = why {
+                assert_eq!(why.exit().code(), 78);
+                let (link, end) = (home.text("Projects/bar/ext"), home.text("private"));
+                assert!(
+                    why.to_string()
+                        .contains(&format!("the link {link} to {end},")),
+                    "{why}"
+                );
+                assert!(why.next().contains("in jail.projects"), "{}", why.next());
+                assert!(
+                    why.next().contains(&format!("write `{end}")),
+                    "{}",
+                    why.next()
+                );
+            }
+        }
+    }
+
+    /// VERIFIES write-set:git-hooks-stay-protected
+    #[test]
+    fn a_link_to_the_hooks_counts_only_where_the_session_writes() {
+        let opens = "write = [\"~/Projects/x/\"]\n";
+        for (config, start, is_named) in [
+            ("", "/h/Projects/x/a", true),
+            ("", "/h/Projects", false),
+            ("show = [\"~/shown/\"]\n", "/h/shown", false),
+            (
+                "protected = [\"~/Projects/x/\"]\n",
+                "/h/Projects/x/a",
+                false,
+            ),
+            (opens, "/h/Projects/foo", true),
+            (
+                "write = [\"~/Projects/x/\", \"!~/Projects/x/a/\"]\n",
+                "/h/Projects/foo",
+                false,
+            ),
+            (
+                "write = [\"~/Projects/x/\"]\nprotected = [\"~/Projects/x/a/\"]\n",
+                "/h/Projects/foo",
+                false,
+            ),
+        ] {
+            let files = ["/h/Projects/x/a", "/h/shown/a"].iter().fold(
+                user(&format!("[jail]\n{config}")),
+                |files, top| {
+                    let hooks = format!("{top}/.git/hooks");
+                    files
+                        .with(&format!("{top}/.git/config"), "")
+                        .with(&format!("{top}/own/file"), "")
+                        .with_link(&hooks, "../own")
+                },
+            );
+            let start = Path::new(start);
+            let (layout, notes) = laid_out(&files, &FakeGit(None), Path::new("/h"), start);
+            layout.expect("a layout");
+            let is_told = notes.iter().any(|note| note.contains("/x/a/.git/hooks"));
+            assert_eq!(is_told, is_named, "{config} {start:?}: {notes:?}");
+        }
+    }
+
+    /// Names of a git folder, a checkout, or an entry, right and wrong ones.
+    fn git_name() -> impl Strategy<Value = &'static str> {
+        prop::sample::select(vec![
+            "ROOT/P/a/.git",
+            "ROOT/P/a/.git/worktrees/x",
+            "ROOT/P/b/.git/worktrees/x",
+            "ROOT/O/a/.git",
+            "ROOT/O/a/.git/worktrees/x",
+            "ROOT/P/../O/a/.git/worktrees/x",
+            "../../O/a/.git/worktrees/x",
+            "../a/.git/worktrees/x",
+            "ROOT/P/out/a/.git/worktrees/x",
+            "ROOT/P/b/.git",
+            "ROOT/O/b/.git",
+            "../../../../../O/b/.git",
+            "../../../../../../P/b/.git",
+            "ROOT/P/out/b/.git",
+            "ROOT/P",
+            "ROOT/O/a",
+            "ROOT/P/a",
+            "../../../O/a",
+        ])
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(200))]
+        /// VERIFIES write-set:git-folders-stay-inside-the-projects
+        #[test]
+        fn no_git_folder_outside_the_projects_becomes_writable(
+            links in prop::collection::vec(prop::option::of(git_name()), 4),
+            backs in prop::collection::vec(git_name(), 3),
+            trees in prop::collection::vec(prop::option::of(git_name()), 3),
+            start in prop::sample::select(vec!["P/a", "P/b", "P/b/deep", "P/a/.git"]),
+            opens in any::<bool>(),
+        ) {
+            let folder = tempfile::tempdir().expect("a folder");
+            let root = folder.path().canonicalize().expect("a real folder");
+            let write = |path: &str, text: &str| {
+                let path = root.join(path);
+                std::fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
+                std::fs::write(path, text.replace("ROOT", &root.to_string_lossy())).expect("a file");
+            };
+            let line = if opens { "\"~/O/a/\"" } else { "" };
+            write(
+                ".config/agents-bunker/config.toml",
+                &format!("version = 1\n[jail]\nprojects = [\"~/P\"]\nwrite = [{line}]\n"),
+            );
+            symlink("../O", { std::fs::create_dir_all(root.join("P")).expect("a folder"); root.join("P/out") })
+                .expect("a link");
+            // Each checkout has a git folder or a `.git` file.
+            for (top, link) in ["P/a", "P/b", "O/a", "O/b"].iter().zip(&links) {
+                write(&format!("{top}/deep/file"), "");
+                if let Some(name) = link {
+                    write(&format!("{top}/.git"), &format!("gitdir: {name}\n"));
+                }
+            }
+            for (index, top) in ["P/a", "P/b", "O/a"].iter().enumerate() {
+                if links[index].is_none() {
+                    let tree = trees[index].map_or_else(String::new, |it| format!("\tworktree = {it}\n"));
+                    write(&format!("{top}/.git/config"), &format!("[core]\n\tbare = false\n{tree}"));
+                    write(&format!("{top}/.git/HEAD"), "ref: refs/heads/a\n");
+                    write(&format!("{top}/.git/objects/x"), "");
+                    write(&format!("{top}/.git/refs/x"), "");
+                    write(&format!("{top}/.git/worktrees/x/gitdir"), &format!("{}\n", backs[index]));
+                }
+            }
+            let start = root.join(start);
+            prop_assume!(HostFiles.node(&start) == Node::Folder);
+            let (layout, _) = laid_out(&HostFiles, &HostGit, &root, &start);
+            // A refused start opens nothing.
+            let Ok(layout) = layout else { return Ok(()) };
+            for it in layout.arguments.windows(2) {
+                let [Argument::Text(option), Argument::Open(place)] = it else { continue };
+                let is_named = opens && place.starts_with(root.join("O/a"));
+                prop_assert!(
+                    option != "--bind-fd" || place.starts_with(root.join("P")) || is_named,
+                    "{}", place.display()
+                );
+            }
+        }
     }
 
     /// Tells whether the arguments show a path read-only.
@@ -3145,7 +4063,7 @@ mod tests {
             (Some(""), false),
             (Some("h"), false),
             (Some("/none"), false),
-            (Some("/h/Projects/file"), false),
+            (Some("/h/Projects/foo/file"), false),
         ] {
             let files = user("").with_link("/link", "/h");
             let git = FakeGit::default();
@@ -3181,12 +4099,12 @@ mod tests {
             ("projects", "~/Projects", true),
             ("projects", "~/link", true),
             ("projects", "~/none", false),
-            ("projects", "~/Projects/file", false),
+            ("projects", "~/Projects/foo/file", false),
             ("protected", "~/Projects", true),
             // The program creates it.
             ("protected", "~/none", true),
-            ("protected", "~/Projects/file", false),
-            ("protected", "~/Projects/file/deep", false),
+            ("protected", "~/Projects/foo/file", false),
+            ("protected", "~/Projects/foo/file/deep", false),
         ] {
             let files = user(&format!("[jail]\n{key} = [{path:?}]"));
             let files = files.with_link("/h/link", "/h/Projects");

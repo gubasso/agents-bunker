@@ -16,12 +16,13 @@ If the jail cannot start, the program exits with 70, names the cause, and runs n
 - A file is in the place of a folder of `jail.protected`, or of a folder above it.
 - A path of `jail.write` does not exist, and it is not inside a folder of `jail.projects`.
 - A line of `jail.show` or `jail.write` starts with a variable that is set and names no existing folder.
+- The start folder is outside `jail.projects`, and no list opens it, or a `!` line hides it.
 
 ## What a session sees
 
 - The programs and the system files of the host are read-only, such as `/usr`, `/etc`, `/var`, `/opt`, and `/nix`.
 - The home folder, `/tmp`, `/run`, and the runtime folder are empty and private. What the command writes there is gone after the session.
-- The folders of `jail.projects` are read-only. The folder in which the session starts is writable.
+- The folders of `jail.projects` are read-only, except for the repository of the start folder and a few other places. [Projects](./projects.md) lists them.
 - The configuration of git is read-only. It is `~/.gitconfig` and, in `~/.config/git`, the parts `config`, `ignore`, `attributes`, `hooks`, and `allowed_signers`. Where one of these files is a link, the file behind it is read-only too. Nothing else of that folder is visible, such as the login file `credentials`. `~/.git-credentials` is not visible either. Git ignores a missing included file with no message. If your `config` includes a file of that folder, for example one with another user name for work, a commit in a session can get the wrong author. Name such a file under `jail.show`. If it is a link, name its target too.
 - If `~/.config/git` is a link into a folder that the session sees, each file of the git folder is visible and read-only.
 - The configuration of `agents-bunker` is read-only. A change of it applies to the next session.
@@ -47,7 +48,13 @@ The lines have the syntax of `.gitignore`, but they mean the reverse. A line ope
 - A `!` line of `jail.write` keeps a path read-only, also in the project of the session.
 - In each list, the last line that matches wins, so the order of the lines counts.
 
-`jail.protected` keeps a folder read-only inside a writable one, and creates it if it is missing. No line of the two lists opens a part of it for writing. But a [folder of the sessions](./agents.md) inside it stays writable. `agents` opens the paths of each named [agent file](./agents.md). An agent file and a tool file have the same two lists, with the names `show` and `write`.
+`jail.protected` keeps a folder read-only inside a writable one, and creates it if it is missing. It wins over each line and over the repository of the session. A session that starts in such a folder can only read there. A hidden place in it stays hidden. To write there, take the folder out of `jail.protected`, or name a narrower one.
+
+One limit concerns a link in a protected folder below a folder that a line of `write` opens. No session can change this link, but the program can treat it as one that a session can change. The start then stops with exit code 78, or `setup` skips the path. Move the link, or take the line out.
+
+The places of the program itself are the exception. A [folder of the sessions](./agents.md#a-folder-for-the-sessions) of an agent stays writable below a protected folder. To make it read-only, name that folder itself.
+
+`agents` opens the paths of each named [agent file](./agents.md). An agent file and a tool file have the same two lists, with the names `show` and `write`.
 
 ### The form of a line
 
@@ -65,7 +72,9 @@ A character outside ASCII, such as `é`, has more than one byte. So one `?` or `
 
 A line that matches at each depth acts only in the folders that another line of the same file opens from a start, such as `~/work/`. In the configuration, it also acts in the folders of `jail.projects`. So `*.md` alone opens nothing, and `!*.key` hides nothing in a folder that only a shipped agent file or tool file opens. The reason is that a line such as `!*.pem` can otherwise hide the certificates that a tool needs. To hide a file there, write the line with a start, such as `!~/.tool/**/*.key`.
 
-A wrong line stops the start with exit code 78. For a line such as `docs/a.key`, the message shows the two correct forms. A `\` with no character after it in its part of the path is wrong too. From the first wildcard of a line on, a brace is wrong together with `[` or `\\`. For a line with no start, this part is the whole line. Write `?` or `*` for the brace there.
+A wrong line stops the start with exit code 78. For a line such as `docs/a.key`, the message shows the two correct forms. A `\` with no character after it in its part of the path is wrong too. From the first wildcard of a line on, a brace is wrong together with `[` or `\\`. For a line with no start, this part is the whole line. Write `?` or `*` for the brace there. A `[` that starts no valid `[...]`, such as in `*.k[ey`, is wrong too. Write `\[` for the character itself.
+
+To see how many paths each line matches, run `agents-bunker doctor jail`. It warns about a line that matches nothing.
 
 A line of `jail.write` can open more projects. This example opens each workspace except those in one folder:
 
@@ -74,7 +83,7 @@ A line of `jail.write` can open more projects. This example opens each workspace
 write = ["~/Projects/**/*.ws/", "!~/Projects/work/"]
 ```
 
-The search for the matches of such a line enters no `.git`, `node_modules`, `target`, or `.direnv` folder, and no folder that it cannot read. Below a folder of `jail.projects`, a line of `jail.write` opens nothing behind a symbolic link.
+The search for the matches of such a line enters no `.git`, `node_modules`, `target`, or `.direnv` folder, and no folder that it cannot read. Below a folder of `jail.projects`, a line of `jail.write` opens nothing behind a symbolic link. The same holds for `write` of a catalog file, and neither the program nor `setup` creates something there. `setup` names the link.
 
 ### More than one file
 
@@ -93,7 +102,7 @@ A hidden folder is empty in the session, except for what a later line opens. It 
 - A second hard link of a hidden file at another visible path still shows the content. Add a `!` line for that path too, or keep no hard link to a secret.
 - The removal of a folder with a hidden file fails.
 - A move into another writable folder copies the folder with an empty file in place of the hidden one. The content stays at the old place, so nothing is lost.
-- If the lists hide more files than `bwrap` can take, which is about 2900, the start stops with exit code 78.
+- If the session hides or protects more files than `bwrap` can take, the start stops with exit code 78. About 2900 hidden files fit. The program protects two places in each repository of an open folder, except in one inside another checkout. So about 1400 repositories fit where the session hides no file. Hidden files make this number smaller. Hide a folder in place of its files, or use a narrower line of `write`, in the configuration or in an own copy of the catalog file.
 
 A later line shows the files of one folder again. This example hides each `.key` file, except those in a folder `testdata`:
 
@@ -111,9 +120,9 @@ If the program cannot see the whole content of a folder during the search for a 
 ### A missing path
 
 - The program skips a missing path of `jail.show`.
-- A missing path of `jail.write` stops the start with exit code 70, except inside a folder of `jail.projects`. `agents-bunker setup --yes` creates it. A line that ends in `/` gives a folder, and each other line gives a file. If a session can change a link on the way to such a path, `setup` skips that path and prints a line.
+- A missing path of `jail.write` stops the start with exit code 70, except inside a folder of `jail.projects`. `agents-bunker setup --yes` creates it. A line that ends in `/` gives a folder, and each other line gives a file. If a session can change a link on the way to such a path, or if a link there leads to nothing, `setup` skips that path and prints a line.
 - If a `!` line with no wildcard names a missing path, the session starts, and nothing is closed there. The program prints a line that names the path. If a hidden folder does not exist yet, create it first. Otherwise a later one can show until the next session.
-- The program creates each missing path that `write` of a catalog file names with no wildcard. It creates a missing folder that a `!` line of a catalog file names where the session sees a folder of the host above it.
+- The program creates each missing path that `write` of a catalog file names with no wildcard. If a link on the way leads to nothing, the start stops with exit code 70. The message names the link and the missing place. At a path that goes through [a link below a folder of `jail.projects`](#a-link), it creates nothing. The program also creates a missing folder that a `!` line of a catalog file names where the session sees a folder of the host above it.
 
 ### A variable in a line
 
@@ -131,6 +140,10 @@ A link of `jail.show` stays a link. If it leads to a place that the session does
 A `!` line with no wildcard also closes the place at the end of a link. A line with a wildcard follows no link. If `!*.key` matches a link, the link stays, and a command can read the file behind it where the session sees that file.
 
 If a command in the session can change a link on the way to a named path, the start stops with exit code 78. A named path is a folder of `jail.projects`, or a path that a line of the two lists names with no wildcard. A link beside the main checkout of the project counts too. A line of `jail.write` for a path inside `jail.projects` is the exception, because it opens nothing there. The message names the link, its real place, and the line to change. First make sure that the link leads to the right place. Then write the real place in the list, or open only the parts of the folder that do not hold the link.
+
+Below a folder of `jail.projects`, a session can make such a link itself. So a line of `show` or `write` opens nothing behind a link that stands there, also where this session cannot change the link. This holds in the configuration and in a catalog file, and also for a line that starts outside the projects and leads into them. To open the place, name its real path. A line of `show` still keeps the place read-only where another line opens it for writing. A folder of `jail.projects` behind such a link stops the start with exit code 78, also where this session cannot change the link. Write its real path there.
+
+If `~/Projects` is a link, `jail.projects` holds its real place, and a line of `jail.write` goes through a second link below it, the start stops with exit code 78 where the session can change the second link. Put `~/Projects` itself into `jail.projects`, or take the line out.
 
 ### A closed path in a writable folder
 
@@ -276,9 +289,9 @@ Two cases concern your git settings. Where a link in your git folder leads to a 
 
 ### Links into a project
 
-Where a path of the configuration or of a catalog file leads through a link into a project, a session in that project can lead the path to another folder. A read of the program that gives only a name, or a yes or no, can also follow a link of a session. The reason is that you can keep your configuration in a project, such as a repository of dotfiles. Name the real place in the configuration where this matters.
+Where a path of the configuration or of a catalog file leads through a link into a project, a session in that project can lead the path to another folder. A line of `show` or `write` opens nothing behind a link that stands in a project. A read of the program that gives only a name, or a yes or no, can also follow a link of a session. The reason is that you can keep your configuration in a project, such as a repository of dotfiles. Name the real place in the configuration where this matters.
 
-Where a folder of `jail.projects` is behind a link that a session can change, the start stops. In two cases, a later session can still read private files, or get the variables of another project:
+Where a folder of `jail.projects` is behind a link that a session can change, the start stops. In two cases, a later session can still read private files, or get the variables of another project. Both need a link that is not below a folder of `jail.projects`:
 
 - A session already runs when you add the link.
 - A session changed the link before you added the folder.

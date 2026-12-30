@@ -237,9 +237,14 @@ pub mod fake {
             !self.0.keys().any(|file| file.starts_with(path))
         }
 
-        /// Each folder exists, and no path is a link.
+        /// Each folder exists, and no path is a link. The current folder is made up.
         fn real_folder(&self, path: &Path) -> io::Result<PathBuf> {
-            Ok(path.to_owned())
+            let is_current = path == Path::new(".");
+            Ok(if is_current {
+                "/h/Projects/foo".into()
+            } else {
+                path.to_owned()
+            })
         }
 
         fn node(&self, path: &Path) -> Node {

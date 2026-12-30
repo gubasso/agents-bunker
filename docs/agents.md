@@ -144,6 +144,15 @@ agents-bunker doctor agents
 
 In a session of another agent, the command that starts a named Codex can read the login of Codex.
 
+## The project files of an agent
+
+The jail keeps the project files that can start a command read-only, such as `.claude/settings.json` and `.codex/config.toml`. [Projects](./projects.md#protect-more-files-of-a-project) states how, and with which limits. Beside the build scripts of a project, two risks stay for each agent:
+
+- A session can change the skills, the commands, and the subagents of a project. One of them can start a command when you later use it outside the jail. Git shows you such a change before a commit only where it tracks the folder.
+- Codex and OpenCode also read such files in each folder from the root of the project down to the current folder. The list covers only the root.
+
+To protect more files, name them under `jail.protected_project_files`.
+
 ## The login of Codex
 
 A command of Codex cannot read the folder of the sessions, and its network is open. This has limits:

@@ -11,11 +11,10 @@ agents-bunker run -- bash
 
 To start a coding agent, read [Agents](./docs/agents.md).
 
-The command can write in that folder and reads the other projects. The rest of the home folder is not there. [The jail](./docs/jail.md) states what a session sees, how to open and close paths, and which risks remain.
+The command can write in the repository of that folder and reads the other projects. The rest of the home folder is not there. [The jail](./docs/jail.md) states what a session sees, how to open and close paths, and which risks remain. [Projects](./docs/projects.md) states what a session can write in your projects, and why git on the host is not safe there.
 
 These parts of the configuration have no effect on a session yet:
 
-- `protected_project_files` of an agent file, and `jail.protected_project_files`. A session can change these files.
 - `services`, except the variables that a service sets, and `large_files` of a project. A session does not know the file of a service token, so keep such a file outside each folder that a session sees.
 - `checks/credentials` and `doctor.credential_paths`. The check `no-credentials` of `agents-bunker doctor jail`, which finds a login that a session sees at the default place of a common tool, is not there yet.
 - `git_config`, `session_files`, and `login` of a tool file. `doctor agents` lists the login, but no session opens or hides it.
@@ -28,6 +27,7 @@ These commands read the configuration in `~/.config/agents-bunker/config.toml`:
 - `agents-bunker config migrate` prints the configuration in the current format.
 - `agents-bunker catalog list` shows the service, tool, and agent files, and `agents-bunker catalog view services/github` prints one of them. To change a file, copy it to `~/.config/agents-bunker/services/github.toml` and edit the copy.
 - `agents-bunker setup --yes` creates each missing path that a session writes.
+- `agents-bunker doctor jail` counts the paths that each line of `jail.show` and `jail.write` matches, and warns about a line that matches nothing.
 - `agents-bunker doctor agents` names each login file that a session can read, with its reason.
 - `agents-bunker doctor config` names each error of the configuration with its file and its line, says when more checks follow after a correction, and names each permission that is more open than its default.
 

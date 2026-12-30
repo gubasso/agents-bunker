@@ -567,10 +567,13 @@ fn lines_of_both_lists_are_counted() {
     };
     let work = "write = [\"~/work/\"]";
 
-    // A place outside the projects with no wildcard has no number.
-    let (_, message, report) = run(work);
-    is(&report, "write-patterns", "pass", &[]);
-    assert!(!message.contains("/work"), "{message}");
+    // A place outside the projects with no wildcard has no number, and neither has
+    // a folder above them.
+    for (lists, place) in [(work, "/work"), ("write = [\"~/\"]", "~/")] {
+        let (_, message, report) = run(lists);
+        is(&report, "write-patterns", "pass", &[]);
+        assert!(!message.contains(place), "{message}");
+    }
 
     // A line with no start names each folder where it acts.
     let (text, message, report) = run(&format!("{work}\nshow = [\"!*.key\"]"));
@@ -597,6 +600,10 @@ fn lines_of_both_lists_are_counted() {
             "show = [\"~/Projects/foo/\"]".to_owned(),
             &[("~/Projects/foo/", "1")],
         ),
+        (
+            "write = [\"~/Projects/\"]".to_owned(),
+            &[("~/Projects/", "1")],
+        ),
     ] {
         let (text, _, report) = run(&lists);
         for (line, number) in numbers {
@@ -605,7 +612,9 @@ fn lines_of_both_lists_are_counted() {
         is(&report, "write-patterns", "pass", &[]);
     }
 
-    // A line that matches nothing warns, in each list.
+    // A line that matches nothing warns, in each list. A path behind a link in the
+    // projects is no match.
+    fx.link(fx.path("~/work"), "~/Projects/foo/deploy");
     for (lists, line) in [
         (
             "write = [\"~/work/\", \"~/Projects/old.ws/\"]",
@@ -613,6 +622,10 @@ fn lines_of_both_lists_are_counted() {
         ),
         ("show = [\"~/work/*.none\"]", "~/work/*.none"),
         ("show = [\"!*.none\"]", "!*.none"),
+        (
+            "show = [\"~/Projects/foo/deploy/a.key\"]",
+            "~/Projects/foo/deploy/a.key",
+        ),
     ] {
         let (text, _, report) = run(lists);
         assert!(counts(&text, line, "0"), "{line}: {text}");
@@ -641,8 +654,8 @@ fn write_patterns_are_counted() {
     assert!(counts(&text, "~/Projects/old.ws", "0"), "{text}");
     is(&report, "write-patterns", "warn", &["~/Projects/old.ws"]);
 
-    // The number leaves out what a later pattern removes. A pattern counts only
-    // what the ones before it hold.
+    // The number leaves out what a later line takes back. A `!` line counts each
+    // path that it closes, also where no line before it opens the path.
     let all = "~/Projects/**/*.ws";
     for (patterns, numbers, status) in [
         (
@@ -652,7 +665,12 @@ fn write_patterns_are_counted() {
         ),
         (
             vec![all, "!~/Projects/plain"],
-            [("~/Projects/**/*.ws", "3"), ("!~/Projects/plain", "0")],
+            [("~/Projects/**/*.ws", "3"), ("!~/Projects/plain", "1")],
+            "pass",
+        ),
+        (
+            vec![all, "!~/Projects/none"],
+            [("~/Projects/**/*.ws", "3"), ("!~/Projects/none", "0")],
             "warn",
         ),
         (
@@ -670,6 +688,17 @@ fn write_patterns_are_counted() {
             let empty = numbers.iter().find(|(_, number)| *number == "0");
             is(&report, "write-patterns", "warn", &[empty.unwrap().0]);
         }
+    }
+
+    // A wildcard that starts above the projects opens nothing in them, so the line
+    // counts only a match outside.
+    let line = "~/**/*.ws/";
+    for (number, status) in [("0", "warn"), ("1", "pass")] {
+        let (text, report) = run(&format!("\"{line}\""));
+        assert!(counts(&text, line, number), "{text}");
+        let named = if status == "warn" { &[line][..] } else { &[] };
+        is(&report, "write-patterns", status, named);
+        fx.mkdir("~/place.ws");
     }
 }
 

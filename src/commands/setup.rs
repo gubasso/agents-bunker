@@ -40,8 +40,8 @@ pub fn no_home() -> AppError {
 /// SATISFIES jail:links-stay-links
 fn step(path: &Path, missing: &Missing) -> Result<String, AppError> {
     let shown = |path: &Path| printable(&path.to_string_lossy());
-    let why = match &missing.link {
-        Some(link) => format!("a session can change the link {}", shown(link)),
+    let why = match &missing.fault {
+        Some(fault) => fault.clone(),
         None => match create(path, &missing.kind) {
             Ok(()) => return Ok(format!("created {}\n", shown(path))),
             // A session put it there at this moment.
@@ -85,8 +85,8 @@ mod tests {
             ("m/link", "there", "m/link/x", Some("there/x")),
             // No session can write the link.
             (".cache/link", "there", ".cache/link/x", Some("there/x")),
-            (".cache/link", "none", ".cache/link/x", Some("none/x")),
-            (".cache/link", "none", ".cache/link", Some("none")),
+            (".cache/link", "none", ".cache/link/x", None),
+            (".cache/link", "none", ".cache/link", None),
             ("disk", "there", "disk/a/b", Some("there/a/b")),
         ] {
             for is_file in [false, true] {
@@ -137,13 +137,13 @@ mod tests {
         fs::create_dir(home.join("there")).expect("a folder");
         symlink(home.join("there"), home.join("link")).expect("a link");
         fs::write(home.join("file"), "text").expect("a file");
-        let (link, path) = (home.join("link"), home.join("link/x"));
+        let path = home.join("link/x");
         for kind in [Node::Folder, Node::File] {
             // The first link is known, and the second one is new at this moment.
-            for known in [Some(link.clone()), None] {
+            for known in [Some("a link".to_owned()), None] {
                 let missing = Missing {
                     kind: kind.clone(),
-                    link: known,
+                    fault: known,
                 };
                 let text = step(&path, &missing).expect("a line");
                 let start = format!("skipped {}: ", path.display());
@@ -158,7 +158,7 @@ mod tests {
         // Another program can create the file at this moment.
         let missing = Missing {
             kind: Node::File,
-            link: None,
+            fault: None,
         };
         let _ = step(&home.join("file"), &missing);
         assert_eq!(fs::read(home.join("file")).expect("the file"), b"text");

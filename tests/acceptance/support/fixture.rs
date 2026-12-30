@@ -646,15 +646,22 @@ impl Fixture {
     /// Runs each command in one jail, and tells which ones succeed.
     #[track_caller]
     pub fn can(&self, folder: impl AsRef<Path>, commands: &[&str]) -> Vec<bool> {
+        self.can_with(&[], folder, commands)
+    }
+
+    /// Does the same with more arguments of `run`, such as a profile.
+    #[track_caller]
+    pub fn can_with(
+        &self,
+        args: &[&str],
+        folder: impl AsRef<Path>,
+        commands: &[&str],
+    ) -> Vec<bool> {
         const REPORT: &str = r#"for command; do
             if sh -c "$command" >/dev/null 2>&1; then echo yes; else echo no; fi
         done"#;
-        let mut start = self.jail(folder, REPORT);
-        start.argv.push("sh".to_owned());
-        start
-            .argv
-            .extend(commands.iter().map(|&command| command.to_owned()));
-        let outcome = start.go().exits(0);
+        let line = [&["run"], args, &["--", "sh", "-c", REPORT, "sh"], commands].concat();
+        let outcome = self.ab(&line).dir(folder).go().exits(0);
         outcome.stdout.lines().map(|line| line == "yes").collect()
     }
 

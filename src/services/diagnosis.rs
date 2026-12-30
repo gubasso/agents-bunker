@@ -1,19 +1,22 @@
 //! The checks of the diagnosis.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
 use super::folders::login_file;
+use super::lists::{Places, is_project, place, projects_of};
 use super::load::load;
 use super::project::{Project, tables_with_no_effect};
-use super::session::shown;
+use super::session::{joined, shown};
 use crate::catalog::check::InUse;
 use crate::catalog::entries::Kind;
-use crate::config::types::Config;
+use crate::config::types::{Config, Jail};
 use crate::config::values::{Entry, Place, Scope, Values};
 use crate::context::Context;
 use crate::domain::key::{Key, printable};
+use crate::domain::layout::Node;
+use crate::domain::lines::{Line, List, Rules};
 use crate::domain::problem::{Fault, Mistakes, Problem};
 use crate::domain::text::PathText;
 use crate::error::AppError;
@@ -86,6 +89,7 @@ impl Report {
 
 const CATEGORY: &str = "config";
 const LOGIN_VISIBLE: &str = "login-visible";
+const WRITE_PATTERNS: &str = "write-patterns";
 const PERMISSIONS_OPENED: &str = "permissions-opened";
 const SHIPPED_FILE_CHANGED: &str = "shipped-file-changed";
 /// Runs on the host only.
@@ -150,6 +154,71 @@ pub fn config(context: &Context<'_>, project: &Project) -> Result<Report, AppErr
         report.skipped.retain(|id| *id != PROJECT_TABLES);
     }
     Ok(report)
+}
+
+/// Checks the lists of the jail, on the host only.
+/// SATISFIES doctor:category-runs-alone
+pub fn jail(context: &Context<'_>) -> Result<Report, AppError> {
+    let in_jail = context.is_in_jail();
+    let (mut checks, mut skipped) = (Vec::new(), Vec::new());
+    match load(context) {
+        Err(mistakes) => {
+            checks.push(config_valid(&mistakes.problems, "jail"));
+            skipped.extend((!in_jail).then_some(WRITE_PATTERNS));
+        }
+        Ok(loaded) if !in_jail => checks.push(write_patterns(context, &loaded.config.jail)?),
+        Ok(_) => {}
+    }
+    Ok(Report {
+        in_jail,
+        checks,
+        skipped,
+        config: None,
+    })
+}
+
+/// Counts the paths of each line that has a wildcard, closes a path, or opens one in the
+/// projects.
+/// SATISFIES doctor:write-patterns-are-counted
+fn write_patterns(context: &Context<'_>, jail: &Jail) -> Result<Check, AppError> {
+    let node = |path: &Path| context.files.node(path);
+    let list_of = |folder: &Path| Ok(joined(folder, context.files.entries(folder)?));
+    let projects = projects_of(context, jail)?;
+    let (lists, mut places) = ([(None, &*jail.show, &*jail.write)], Places::default());
+    places.add(context, &lists, Vec::new(), &projects, &node, &list_of)?;
+
+    let (mut counts, mut empty) = (Vec::new(), Vec::new());
+    let show = jail.show.iter().map(|text| (List::Show, text.as_str()));
+    let write = jail.write.iter().map(|text| (List::Write, text.as_str()));
+    for (list, text) in show.chain(write) {
+        // The form of the text is right already.
+        let Ok(line) = Line::read(text) else { continue };
+        if line.opens && line.rest.is_none() {
+            let path = place(context, &line.fixed)?;
+            if !path.is_some_and(|it| is_project(&it, &projects, &node)) {
+                continue;
+            }
+        }
+        let rules = places.files.iter();
+        let found = rules.flat_map(|rules| rules.decided_by(list, text));
+        let count = found.filter(|it| node(it) != Node::Missing).count();
+        let folders = places.files.iter().flat_map(Rules::acting);
+        let folders = folders.filter(|it| line.fixed.is_empty() && node(it) == Node::Folder);
+        let folders: Vec<String> = folders.map(|it| shown(it)).collect();
+        let place = if folders.is_empty() { "" } else { " in " };
+        let text = printable(text);
+        counts.push(format!("{text} ({count}{place}{})", folders.join(", ")));
+        empty.extend((count == 0).then_some(text));
+    }
+    let next = "correct each line that matches nothing, or take it out of its list";
+    let all = format!("the number of paths of each line: {}", counts.join(", "));
+    let bad = format!("{all}. These lines match nothing");
+    let mut check = soft(WRITE_PATTERNS, [&all, &bad], &empty, next.to_owned());
+    check.category = "jail";
+    if counts.is_empty() {
+        "no line needs a number".clone_into(&mut check.message);
+    }
+    Ok(check)
 }
 
 /// Checks the agents: the listed ones, and each one whose command is on the host.
@@ -326,6 +395,63 @@ mod tests {
     use crate::adapters::files::HostFiles;
     use crate::adapters::files::fake::FakeFiles;
     use crate::adapters::git::fake::FakeGit;
+
+    /// VERIFIES doctor:write-patterns-are-counted
+    /// VERIFIES doctor:category-runs-alone
+    #[test]
+    fn each_line_has_the_number_of_its_paths() {
+        const NONE: &str = "no line needs a number";
+        const ALL: &str = "the number of paths of each line: ";
+        for (jail, expected, empty) in [
+            ("write = [\"~/w/\"]", NONE.to_owned(), None),
+            // The last line comes after the ones that open its folders, so nothing takes
+            // its paths back. No folder inside another one is named.
+            (
+                "show = [\"~/w/\", \"*.key\"]\nwrite = [\"~/w/deep/\", \"~/Projects/foo/\", \"!*.key\"]",
+                format!(
+                    "{ALL}*.key (2 in /h/Projects, /h/w), ~/Projects/foo/ (1), !*.key (2 in /h/Projects, /h/w)"
+                ),
+                None,
+            ),
+            // A folder above the projects has no number, and the projects folder has one.
+            (
+                "write = [\"~/\", \"~/Projects/\"]",
+                format!("{ALL}~/Projects/ (1)"),
+                None,
+            ),
+            // A line that starts above the projects has no effect in them.
+            (
+                "write = [\"~/**/*.ws/\", \"~/*/a.ws/\"]",
+                format!("{ALL}~/**/*.ws/ (1), ~/*/a.ws/ (0)"),
+                Some("~/*/a.ws/"),
+            ),
+            // A variable that is not set names no path.
+            (
+                "write = [\"!$NOT_SET/a\", \"$NOT_SET/b/\", \"~/Projects/none/\"]",
+                format!("{ALL}!$NOT_SET/a (0), ~/Projects/none/ (0)"),
+                Some("!$NOT_SET/a, ~/Projects/none/"),
+            ),
+        ] {
+            let config = format!("version = 1\n[jail]\n{jail}\n");
+            let files = FakeFiles::default()
+                .with("/h/.config/agents-bunker/config.toml", config)
+                .with("/h/w/deep/a.key", "")
+                .with("/h/w/b.ws/file", "")
+                .with("/h/Projects/a.ws/file", "")
+                .with("/h/Projects/foo/b.key", "");
+            let git = FakeGit::default();
+            let variable = |name: &str| (name == "HOME").then(|| "/h".into());
+            let context = Context::new(&files, &git, &variable).expect("a context");
+            let report = super::jail(&context).expect("a report");
+            let [check] = &report.checks[..] else {
+                panic!("{:?}", report.checks);
+            };
+            assert!(check.message.starts_with(&expected), "{}", check.message);
+            let is_empty = empty.is_none_or(|it| check.message.ends_with(it));
+            assert!(is_empty, "{}", check.message);
+            assert_eq!(check.status == Status::Warn, empty.is_some(), "{jail}");
+        }
+    }
 
     /// VERIFIES doctor:config-shows-the-context
     #[test]

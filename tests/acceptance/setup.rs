@@ -154,6 +154,79 @@ fn setup_ends_with_the_diagnosis_and_the_open_steps() {
 
 /// VERIFIES setup:setup-makes-a-host-ready
 #[test]
+fn setup_creates_nothing_behind_a_link_to_nothing() {
+    let fx = Fixture::new();
+    // A link at the writable path, one above it, and a good one above it.
+    let lines = "write = [\"~/.one/\", \"~/.two/tasks/\", \"~/.good/tasks/\"]\n";
+    let tool = format!("description = \"A tool\"\nkind = \"tool\"\n{lines}");
+    fx.catalog("tools/demo", &tool);
+    for config in [format!("[jail]\n{lines}"), "tools = [\"demo\"]\n".into()] {
+        fx.config(&config);
+        let good = fx.mkdir(format!("disk/good-{}", config.len()));
+        fx.link(fx.path("disk/one"), "~/.one");
+        fx.link(fx.path("disk/two"), "~/.two");
+        fx.link(&good, "~/.good");
+
+        // The diagnosis of the setup can fail here, so the exit code is free.
+        let outcome = fx.ab(&["setup", "--yes"]).go();
+
+        // The path below a link holds the name of the link too.
+        let text = format!("{}{}", outcome.stdout, outcome.stderr).replace("/.two/tasks", "");
+        for link in ["/.one", "/.two"] {
+            assert!(text.contains(link), "no {link}: {outcome:#?}");
+        }
+        for target in ["disk/one", "disk/two"] {
+            assert!(!fx.exists(target), "{target} is new: {config}");
+        }
+        assert!(good.join("tasks").is_dir(), "{config}: {outcome:#?}");
+    }
+}
+
+/// VERIFIES setup:setup-makes-a-host-ready
+#[test]
+fn setup_creates_nothing_behind_a_link_below_the_projects() {
+    for user in [true, false] {
+        for (link, target, more) in [
+            ("out", "~/place", "tasks/"),
+            ("out", "~/place", "deep/tasks/"),
+            ("gone", "~/missing", ""),
+            ("gone", "~/missing", "tasks/"),
+        ] {
+            let fx = Fixture::new();
+            fx.mkdir("~/place");
+            fx.link(fx.path(target), format!("~/Projects/links/{link}"));
+            let entry = format!("/Projects/links/{link}/{more}");
+            // The first path has no link on its way.
+            let lines = format!("write = [\"~/.state/tasks/\", \"~{entry}\"]\n");
+            if user {
+                fx.config(&format!("[jail]\n{lines}"));
+            } else {
+                let tool = format!("description = \"A tool\"\nkind = \"tool\"\n{lines}");
+                fx.catalog("tools/demo", &tool);
+                fx.config("tools = [\"demo\"]\n");
+            }
+
+            // The diagnosis of the setup can fail here, so the exit code is free.
+            let outcome = fx.ab(&["setup", "--yes"]).go();
+
+            let case = format!("{entry}, user: {user}: {outcome:#?}");
+            assert!(fx.exists("~/.state/tasks"), "{case}");
+            let place = fs::read_dir(fx.path("~/place")).expect("the folder");
+            assert_eq!(place.count(), 0, "a new path: {case}");
+            assert!(!fx.exists("~/missing"), "a new target: {case}");
+            // The path below the link holds the name of the link too.
+            let mut text = format!("{}{}", outcome.stdout, outcome.stderr);
+            if !more.is_empty() {
+                text = text.replace(entry.trim_end_matches('/'), "");
+            }
+            let link = format!("/Projects/links/{link}");
+            assert!(text.contains(&link), "no link: {case}");
+        }
+    }
+}
+
+/// VERIFIES setup:setup-makes-a-host-ready
+#[test]
 fn setup_with_a_wrong_home_changes_nothing() {
     stops_with_a_wrong_home(&["setup --yes"]);
 }

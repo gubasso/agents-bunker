@@ -211,6 +211,7 @@ env = { EDITOR = "hammer", HAMMER = "{gateway_url}" }
         FakeGit(Some(Repository {
             main: main.into(),
             origin: Some(origin.to_owned()),
+            ..Repository::default()
         }))
     }
 

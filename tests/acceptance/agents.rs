@@ -1659,7 +1659,9 @@ fn folder_of_the_sessions_is_closed_to_another_agent() {
         fx.config(&opens(list, "~/.local/share/"));
         fx.mkdir("~/.local/share");
         let data = fx.path("~/.local/share/agents-bunker");
-        fx.jail(&project, "true").go().exits(0);
+        // This session runs before the agent has its folder.
+        let mut first = fx.session(&project);
+        assert!(first.can("true"), "{list}");
         let mode = data.metadata().expect("the data folder").mode();
         assert_eq!(mode & 0o777, 0o700, "{list}");
 
@@ -1667,14 +1669,20 @@ fn folder_of_the_sessions_is_closed_to_another_agent() {
             let outcome = prompt(&fx, &project, &agent.command, &format!("!{script}"));
             outcome.exits(0).stdout
         };
-        let secret = fx.secret("login");
-        let login = fx.write(format!("{}/auth.json", codex.state), &secret);
-        // A later start with a line for a part of the folder.
         let part = codex.state.clone();
+        first.run(&format!("mkdir -p {part}; echo new > {part}/hooks.json"));
+        let secret = fx.secret("login");
+        let make = format!("ls {part}/hooks.json 2>/dev/null; echo '{secret}' > {part}/auth.json");
+        assert_eq!(ask(&codex, &make), "answer 1\n", "{list}: a planted file");
+        let login = format!("{}/auth.json", codex.state);
+        assert!(fx.read(&login).contains(&secret), "{list}: no login");
+        let search = "grep -rls 'plante[d]-' ~/.local/share || true";
+        assert_eq!(first.run(search), (0, String::new()), "{list}");
+        drop(first);
+        // A later start with a line for a part of the folder.
         for line in ["~/.local/share/", &format!("{part}/")] {
             fx.config(&opens(list, line));
             let case = format!("{list}, {line}");
-            let search = "grep -rls 'plante[d]-' ~/.local/share || true";
             let plant = format!("mkdir -p {part}; echo new > {part}/hooks.json; true");
             let script = format!("{search}; {plant}");
             let plain = fx.jail(&project, &script).go().exits(0);
@@ -1688,8 +1696,45 @@ fn folder_of_the_sessions_is_closed_to_another_agent() {
             assert!(answer.ends_with("\n1\n"), "{case}: {answer}");
             assert_eq!(answer.lines().count(), 2, "{case}: {answer}");
         }
-        assert_eq!(fx.read(&login), secret, "{list}");
+        assert_eq!(fx.read(&login), format!("{secret}\n"), "{list}");
         assert!(!fx.exists(format!("{part}/hooks.json")), "{list}");
+    }
+}
+
+/// VERIFIES agents:sessions-have-a-folder-of-their-own
+/// VERIFIES jail:read-only-inside-writable
+#[test]
+fn folder_of_the_sessions_stays_writable_below_a_protected_one() {
+    let own = format!("{CLIENTS}/tool/data");
+    // The key in the agent file, the folder in the jail, the protected folder, and
+    // whether a session can write its own folder.
+    for (key, place, protected, writes) in [
+        ("TOOL_HOME", own.as_str(), "~/.local/share", true),
+        ("TOOL_HOME", &own, &own, false),
+        ("~/.tool/data", "~/.tool/data", "~/.tool", true),
+        ("~/.tool/data", "~/.tool/data", "~/.tool/data", false),
+    ] {
+        let fx = Fixture::new();
+        let project = fx.repository("~/Projects/foo");
+        agent_with_a_folder(&fx, key);
+        for folder in ["~/.local/share", "~/.tool"] {
+            fx.mkdir(folder);
+        }
+        fx.config(&format!(
+            "{BIN}write = [\"~/.local/\", \"~/.tool/\"]\nprotected = [\"{protected}\"]\n"
+        ));
+        let args = ["run", "--profile", "tool", "--", "keep"].map(str::to_owned);
+        let mut session = keep(&fx, &project, &args);
+        let case = format!("{key}, {protected}");
+        assert!(session.can("echo a > ~/.local/new"), "{case}");
+        let can = session.can(&format!("echo a > {place}/state"));
+        assert_eq!(can, writes, "{case}");
+        assert_eq!(fx.exists(format!("{own}/state")), writes, "{case}");
+        // Only the folder of the sessions is open in the protected one.
+        for folder in ["~/.local/share", "~/.tool"] {
+            let can = session.can(&format!("echo a > {folder}/new"));
+            assert_eq!(can, folder != protected, "{case}: {folder}");
+        }
     }
 }
 

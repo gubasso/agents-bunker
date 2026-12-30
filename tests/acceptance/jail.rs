@@ -708,7 +708,9 @@ fn tracked_file_can_be_hidden_and_too_many_files_cannot() {
     let outcome = fx.jail(&project, RUNS).go().exits(78);
     // The message names no line and no number.
     let outcome = outcome.never_says(&[RAN, "*.key", "5000"]);
-    outcome.stderr_says(&["too many", "folder"]);
+    // The narrower line can be in the configuration or in a catalog file.
+    let outcome = outcome.never_says(&["jail.write"]);
+    outcome.stderr_says(&["too many", "folder", "narrower", "write"]);
 
     fx.config(&format!("[jail]\nshow = [{lines}, \"!~/data/\"]\n"));
     let outcome = fx.jail(&project, "git status").go().exits(0);
@@ -831,6 +833,18 @@ fn missing_path_is_handled_by_its_kind() {
         outcome.stderr_says(&["srv/none"]);
         assert!(!missing.exists(), "{list}: a new folder for the variable");
     }
+
+    // A link to nothing above the missing path of a tool file. The start passes
+    // once the target exists.
+    let disk = fx.path("disk/tool");
+    fx.link(&disk, "~/.tool");
+    tool(&fx, "write = [\"~/.tool/tasks/\"]");
+    let outcome = fx.jail(&project, RUNS).go().exits(70).never_says(&[RAN]);
+    outcome.stderr_says(&["/.tool", "disk/tool"]);
+    assert!(!disk.exists(), "a new target of the link");
+    fx.mkdir(&disk);
+    runs();
+    assert!(disk.join("tasks").is_dir(), "no folder on the host");
 }
 
 /// VERIFIES jail:missing-path-is-handled-by-its-kind
@@ -872,6 +886,76 @@ fn catalog_file_creates_its_missing_paths() {
             .collect();
         names.sort();
         assert_eq!(names, ["deep", "log"], "{name}");
+    }
+}
+
+/// VERIFIES jail:missing-path-is-handled-by-its-kind
+/// VERIFIES jail:links-stay-links
+/// VERIFIES jail:read-only-inside-writable
+#[test]
+fn missing_path_behind_a_link_is_created_at_its_real_place() {
+    // The folder above the missing path, seen from the parent of the link. The link
+    // is this folder itself, or it stands above it, and then this folder is missing.
+    for above in ["demo", "demo/deep"] {
+        for (line, wanted) in [("state/", "state/new"), ("log", "log")] {
+            // The folder of the link, whether the link leads to a folder, the target
+            // of a link at the path itself, and the exit code.
+            for (parent, leads, end, code) in [
+                ("~/shut", true, None, 0),
+                ("~/open", true, None, 78),
+                ("~/shut", true, Some("disk/gone"), 70),
+                ("~/shut", false, None, 70),
+                ("~/open", false, None, 78),
+            ] {
+                let case = format!("{parent}/{above}/{line} {leads} {end:?}");
+                let fx = Fixture::new();
+                let project = fx.repository("~/Projects/foo");
+                fx.mkdir("~/dotfiles");
+                let dotfiles = fx.path("~/dotfiles/demo");
+                if leads {
+                    fx.mkdir(&dotfiles);
+                }
+                fx.link(&dotfiles, format!("{parent}/demo"));
+                let real = fx.path(format!("~/dotfiles/{above}/{line}"));
+                if let Some(end) = end {
+                    let path = format!("~/dotfiles/{above}/{}", line.trim_end_matches('/'));
+                    fx.link(fx.path(end), path);
+                }
+                fx.mkdir("~/open");
+                tool(&fx, &format!("write = [\"{parent}/{above}/{line}\"]"));
+                fx.config("tools = [\"demo\"]\n[jail]\nwrite = [\"~/open/\"]\n");
+
+                let script = format!("{RUNS}; echo new > {parent}/{above}/{wanted}");
+                let outcome = fx.jail(&project, &script).go();
+
+                assert_eq!(outcome.code, code, "{case}: {outcome:#?}");
+                if code == 0 {
+                    let written = fx.read(format!("~/dotfiles/{above}/{wanted}"));
+                    assert_eq!(written, "new\n", "{case}");
+                    let about = real.metadata().expect("the path is on the host");
+                    assert_eq!(about.is_dir(), line.ends_with('/'), "{case}");
+                    let mode = about.permissions().mode() & 0o777;
+                    assert!(about.is_file() || mode == 0o700, "{case}: {mode:o}");
+                    let link = fs::read_link(fx.path(format!("{parent}/demo")));
+                    assert_eq!(link.expect("the link stays"), dotfiles, "{case}");
+                    continue;
+                }
+                let outcome = outcome.never_says(&[RAN]);
+                if end.is_some() {
+                    outcome.stderr_says(&[line.trim_end_matches('/')]);
+                } else if code == 78 {
+                    outcome.stderr_says(&["open/demo"]);
+                } else {
+                    outcome.stderr_says(&["shut/demo", "dotfiles/demo"]);
+                }
+                assert!(!real.exists(), "{case}: a new path");
+                assert!(!fx.exists("disk/gone"), "{case}: a new target");
+                assert_eq!(dotfiles.exists(), leads, "{case}: a new target");
+                // The folder above a missing path is missing too.
+                let made = end.is_none() && fx.exists("~/dotfiles/demo/deep");
+                assert!(!made, "{case}: a new folder");
+            }
+        }
     }
 }
 
@@ -1018,7 +1102,12 @@ fn links_stay_links() {
     fx.link("../store/tool", "~/.toolrc");
     let behind = fx.mkdir("disk/foo");
     fx.link(&behind, "~/.cache/foo");
-    fx.config("[jail]\nshow = [\"{root}/store/\", \"~/.toolrc\"]\nwrite = [\"~/.cache/foo/\"]\n");
+    fx.write("~/private/config", "content\n");
+    fx.link(fx.path("~/private"), "~/Projects/bar/deploy");
+    fx.config(
+        "[jail]\nshow = [\"{root}/store/\", \"~/.toolrc\", \"~/Projects/bar/deploy/config\"]\n\
+         write = [\"~/.cache/foo/\"]\n",
+    );
 
     let script = "readlink ~/.gitconfig ~/.toolrc; cat ~/.toolrc; git config user.name";
     let outcome = fx.jail(&project, script).go().exits(0);
@@ -1033,6 +1122,12 @@ fn links_stay_links() {
         .go()
         .exits(0);
     assert_eq!(fx.read(behind.join("new")), "new\n");
+
+    // A line opens nothing behind a link in the projects, and the real place works.
+    let read = "cat ~/Projects/bar/deploy/config";
+    assert_eq!(fx.can(&project, &[read]), [false]);
+    fx.config("[jail]\nshow = [\"~/private/config\"]\n");
+    assert_eq!(fx.can(&project, &["grep content ~/private/config"]), [true]);
 
     // A line with a wildcard follows no link, and one with no wildcard also closes
     // the place behind it.
@@ -1286,6 +1381,62 @@ fn line_opens_no_part_of_a_protected_folder() {
 
 /// VERIFIES jail:read-only-inside-writable
 #[test]
+fn protected_folder_wins_over_each_opened_place() {
+    // The main checkout and the place of a new worktree are in the folder.
+    let fx = Fixture::new();
+    let foo = fx.repository("~/Projects/g/foo");
+    fx.git(&foo, &["worktree", "add", "-q", "-b", "out", "../../out"]);
+    fx.config("[jail]\nprotected = [\"~/Projects/g\"]\n");
+    let commands = [
+        "echo a > ~/Projects/out/a",
+        "echo a > ~/Projects/g/foo/a",
+        "echo a > ~/Projects/g/foo/.git/a",
+        "mkdir ~/Projects/g/new",
+        "git worktree add ~/Projects/g/new",
+    ];
+    for start in [&foo, &fx.path("~/Projects/out")] {
+        let can = fx.can(start, &commands);
+        assert_eq!(can, [true, false, false, false, false], "{start:?}");
+    }
+    assert!(!fx.exists("~/Projects/g/new"), "a new worktree");
+
+    // A tool file names a place in the folder. The program creates it.
+    tool(&fx, "write = [\"~/.tool/\", \"~/.tool/kept/deep/\"]");
+    fx.config("tools = [\"demo\"]\n[jail]\nprotected = [\"~/.tool/kept\"]\n");
+    let commands = ["echo a > ~/.tool/a", "echo a > ~/.tool/kept/deep/a"];
+    assert_eq!(fx.can(&foo, &commands), [true, false]);
+    assert!(fx.path("~/.tool/kept/deep").is_dir(), "no folder");
+}
+
+/// VERIFIES jail:read-only-inside-writable
+#[test]
+fn protected_folder_shows_no_hidden_place() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.write("~/tree/run/shut/key", &format!("{}\n", fx.secret("key")));
+    fx.write("~/tree/run/open", "open\n");
+    // The hidden place is in the protected folder, is that folder, or is above it.
+    for (hidden, protected) in [
+        ("~/tree/run/shut", "~/tree/run"),
+        ("~/tree/run/shut", "~/tree/run/shut"),
+        ("~/tree/run", "~/tree/run/shut"),
+    ] {
+        fx.config(&format!(
+            "[jail]\nwrite = [\"~/tree/\"]\nshow = [\"!{hidden}/\"]\nprotected = [\"{protected}\"]\n"
+        ));
+        let commands = [
+            "echo a > ~/tree/new",
+            "grep -q open ~/tree/run/open",
+            "grep -rq planted- ~/tree",
+        ];
+        let can = fx.can(&project, &commands);
+        let shown = hidden != "~/tree/run";
+        assert_eq!(can, [true, shown, false], "{hidden}, {protected}");
+    }
+}
+
+/// VERIFIES jail:read-only-inside-writable
+#[test]
 fn message_on_a_changed_link_names_the_way_out() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -1458,6 +1609,79 @@ fn link_that_no_session_can_change_opens_its_place() {
     for (list, passes) in [("write", true), ("show", false)] {
         fx.config(&format!("[jail]\n{list} = [\"$TOOL_DIR/\"]\n"));
         write("\"$TOOL_DIR\"", list, passes);
+    }
+}
+
+/// VERIFIES jail:user-extends-the-layout
+/// VERIFIES jail:links-stay-links
+/// VERIFIES jail:read-only-inside-writable
+#[test]
+fn line_of_show_opens_nothing_behind_a_link_in_the_projects() {
+    let fx = Fixture::new();
+    let foo = fx.repository("~/Projects/foo");
+    let bar = fx.repository("~/Projects/bar");
+    let text = format!("{}\n", fx.secret("private"));
+    for file in ["config", "sub/config", "other"] {
+        fx.write(format!("~/private/{file}"), &text);
+    }
+    fx.write("~/shown/file", "text\n");
+    fx.link(fx.path("~/private"), bar.join("deploy"));
+    fx.write(bar.join("real/sub/config"), &text);
+    fx.link(&bar, "~/.tool");
+    let by_each_path = |file: &str| {
+        ["~/Projects/bar/deploy", "~/private"]
+            .map(|folder| format!("grep planted- {folder}/{file}"))
+    };
+    for user in [true, false] {
+        let show = |lines: &str| {
+            let lines = format!("show = [\"~/shown/\", {lines}]\n");
+            if user {
+                fx.config(&format!("[jail]\n{lines}"));
+            } else {
+                tool(&fx, &lines);
+                fx.config("tools = [\"demo\"]\n");
+            }
+        };
+        for (line, file) in [("config", "config"), ("sub/", "sub/config")] {
+            let case = format!("{line}, user: {user}");
+            show(&format!("\"~/Projects/bar/deploy/{line}\""));
+            let [link, place] = by_each_path(file);
+            // The first command shows that the list is in use.
+            let can = fx.can(&foo, &["cat ~/shown/file", &link, &place]);
+            assert_eq!(can, [true, false, false], "{case}");
+            // This session can change the link.
+            let outcome = fx.jail(&bar, RUNS).go().exits(78).never_says(&[RAN]);
+            outcome.stderr_says(&["/Projects/bar/deploy"]);
+        }
+
+        // The line starts outside the projects, and its first link stays open.
+        for (folder, opens) in [("deploy", false), ("real", true)] {
+            show(&format!("\"~/.tool/{folder}/sub/\""));
+            let read = format!("grep planted- ~/.tool/{folder}/sub/config");
+            let can = fx.can(
+                &foo,
+                &["cat ~/shown/file", &read, &by_each_path("sub/config")[1]],
+            );
+            assert_eq!(can, [true, opens, false], "{folder}, user: {user}");
+        }
+
+        // The line still keeps the file read-only, where another line opens its place.
+        for (line, writes) in [("other", true), ("config", false)] {
+            show(&format!(
+                "\"~/Projects/bar/deploy/{line}\"]\nwrite = [\"~/private/\""
+            ));
+            let can = fx.can(&foo, &["echo '# text' >> ~/private/config"]);
+            assert_eq!(can, [writes], "{line}, user: {user}");
+        }
+
+        // A line that closes acts behind the link, where another line opens the place.
+        let commands = [by_each_path("config"), by_each_path("other")].concat();
+        let commands: Vec<&str> = commands.iter().map(String::as_str).collect();
+        for (closes, sees) in [("", true), (", \"!~/Projects/bar/deploy/config\"", false)] {
+            show(&format!("\"~/private/\"{closes}"));
+            let can = fx.can(&foo, &commands);
+            assert_eq!(can, [sees, sees, true, true], "{closes}, user: {user}");
+        }
     }
 }
 
@@ -1737,6 +1961,43 @@ fn git_settings_in_the_repository_of_the_session_stay() {
     session.run("rm -f new-file");
     assert_eq!(session.run("git status --short"), status);
     assert_eq!(texts(), before);
+}
+
+/// VERIFIES tokens:secret-file-is-hidden-in-the-jail
+/// VERIFIES write-set:session-writes-its-repository
+#[test]
+fn git_settings_change_in_a_linked_worktree() {
+    // The git folder in the repository, and whether a session can commit there.
+    // Where it is the root of the repository, its `.git` is closed too.
+    for (place, commits) in [("sub/git", true), ("", false)] {
+        let fx = Fixture::new();
+        let dots = fx.repository("~/Projects/dotfiles");
+        fs::remove_dir_all(fx.path("~/.config/git")).expect("no git folder");
+        let settings = "[user]\n\tnickname = Planted\n";
+        let file = Path::new(place).join("config");
+        let main = fx.write(dots.join(&file), settings);
+        fx.git(&dots, &["add", "."]);
+        fx.git(&dots, &["commit", "-q", "-m", "settings"]);
+        fx.git(&dots, &["worktree", "add", "-q", "-b", "edit", "../edit"]);
+        fx.link(dots.join(place), "~/.config/git");
+        let edit = fx.path("~/Projects/edit");
+        let file = file.display();
+        for start in [&edit, &dots] {
+            let case = format!("{place:?}, {}", start.display());
+            let commands = [
+                "test \"$(git config user.nickname)\" = Planted".to_owned(),
+                format!("echo '# new' >> ~/Projects/dotfiles/{file}"),
+                format!("echo '# new' >> ~/Projects/edit/{file}"),
+                "git -C ~/Projects/edit commit -q -a -m change".to_owned(),
+            ];
+            let can = fx.can(start, &commands.each_ref().map(String::as_str));
+            assert_eq!([can[0], can[1], can[3]], [true, false, commits], "{case}");
+            assert!(can[2] || !commits, "{case}: no edit in the worktree");
+            assert_eq!(fx.read(&main), settings, "{case}");
+            let last = fx.git(&dots, &["log", "-1", "--format=%s", "edit"]);
+            assert_eq!(last == "change", commits, "{case}");
+        }
+    }
 }
 
 /// VERIFIES jail:read-only-inside-writable

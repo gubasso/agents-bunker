@@ -14,11 +14,13 @@ use super::layout::Role;
 use super::text::is_path;
 
 /// The folders that no search for a writable path enters.
-const SKIPPED: [&str; 4] = [".git", "node_modules", "target", ".direnv"];
+pub const SKIPPED: [&str; 4] = [".git", "node_modules", "target", ".direnv"];
 
 /// One line as the user writes it.
 #[derive(Clone, Debug, Default)]
 pub struct Line {
+    /// The whole line.
+    pub text: String,
     pub opens: bool,
     /// The line ends in `/`, so it names a folder.
     pub is_folder: bool,
@@ -78,6 +80,7 @@ impl Line {
         let rest = parts[fixed.len()..].join("/");
         let matcher = matcher(&rest, start == 1)?;
         Ok(Self {
+            text: text.to_owned(),
             opens: closed.is_none(),
             is_folder: body != line,
             // The root itself has an empty name.
@@ -121,8 +124,10 @@ fn matcher(rest: &str, has_place: bool) -> Result<Gitignore, String> {
     let mut lines = GitignoreBuilder::new("/");
     lines.allow_unclosed_class(false);
     let added = lines.add_line(None, &format!("{start}{rest}"));
-    added.map_err(|why| why.to_string())?;
-    lines.build().map_err(|why| why.to_string())
+    let matcher = added.and_then(|lines| lines.build());
+    matcher.map_err(|_| {
+        "a `[` in it starts no valid `[...]`, so write `\\[` for the character itself".to_owned()
+    })
 }
 
 /// One of the two lists.
@@ -190,6 +195,7 @@ pub struct Rules {
     pub of_user: bool,
     /// The folders in which a line for each depth acts too.
     scope: Vec<PathBuf>,
+    projects: Vec<PathBuf>,
     /// The lines of `write`, and then those of `show`.
     lines: Vec<Rule>,
     /// For each list, the places where a line decides, with the line.
@@ -210,7 +216,7 @@ impl Rules {
     /// SATISFIES jail:user-extends-the-layout
     pub fn new(
         of_user: bool,
-        scope: Vec<PathBuf>,
+        projects: Vec<PathBuf>,
         mut lines: Vec<Rule>,
         list: &Listing<'_>,
         is_start: &dyn Fn(&Path) -> bool,
@@ -218,7 +224,8 @@ impl Rules {
         lines.sort_by_key(|rule| rule.list == List::Show);
         let mut rules = Self {
             of_user,
-            scope,
+            scope: projects.iter().filter(|_| of_user).cloned().collect(),
+            projects,
             lines,
             decided: Default::default(),
             pins: Vec::new(),
@@ -235,6 +242,15 @@ impl Rules {
         let found: BTreeSet<PathBuf> = rules.found().cloned().collect();
         rules.unseen.retain(|(folder, _)| found.contains(folder));
         rules
+    }
+
+    /// Tells whether a line has no effect at a path. A line that opens for writing and
+    /// starts outside the projects opens nothing in them.
+    /// SATISFIES write-set:projects-are-read-only
+    fn is_apart(&self, rule: &Rule, path: &Path) -> bool {
+        let is_project = |path: &Path| self.projects.iter().any(|it| path.starts_with(it));
+        let opens = rule.list == List::Write && rule.line.opens;
+        opens && is_project(path) && rule.place.as_ref().is_some_and(|it| !is_project(it))
     }
 
     /// Each path that a line with a wildcard matches, with the number of the line.
@@ -275,9 +291,9 @@ impl Rules {
                 }
             };
             for (path, is_folder) in entries {
-                let matching = lines
-                    .iter()
-                    .filter(|(_, rule)| rule.matches(&path, is_folder));
+                let matching = lines.iter().filter(|(_, rule)| {
+                    rule.matches(&path, is_folder) && !self.is_apart(rule, &path)
+                });
                 let mut is_open = is_inside;
                 for (number, rule) in matching {
                     found.push((*number, path.clone()));
@@ -310,9 +326,12 @@ impl Rules {
                 self.pins.push(path.clone());
             }
         }
+        let below = self.decided[rule.list as usize].range(path.clone()..);
+        let below = below.map(|(place, _)| place);
+        let below = below.take_while(|place| place.starts_with(path));
+        let below = below.filter(|place| !self.is_apart(rule, place));
+        let below: Vec<PathBuf> = below.cloned().collect();
         let places = &mut self.decided[rule.list as usize];
-        let below = places.range(path.clone()..).map(|(place, _)| place.clone());
-        let below: Vec<PathBuf> = below.take_while(|place| place.starts_with(path)).collect();
         for place in below {
             places.remove(&place);
         }
@@ -326,6 +345,25 @@ impl Rules {
         of_search.map(|(place, _)| place)
     }
 
+    /// Each place where this line decides.
+    pub fn decided_by(&self, list: List, text: &str) -> impl Iterator<Item = &PathBuf> {
+        let decided = self.decided[list as usize].iter();
+        let of_line = decided.filter(move |(_, line)| self.lines[**line].line.text == text);
+        of_line.map(|(place, _)| place)
+    }
+
+    /// Each place in which a line with no start acts, and no place inside another one.
+    pub fn acting(&self) -> impl Iterator<Item = &PathBuf> {
+        let is_open = |rule: &Rule| rule.line.opens && rule.place.is_some();
+        let decided = self.decided.iter().flatten();
+        let open = decided.filter(|(_, line)| is_open(&self.lines[**line]));
+        let mut open: Vec<_> = open.map(|(place, _)| place).chain(&self.scope).collect();
+        // A folder comes before each path in it.
+        open.sort();
+        open.dedup_by(|place, above| place.starts_with(above));
+        open.into_iter()
+    }
+
     /// The line that decides at a path, and the depth of its place.
     fn closest(&self, path: &Path, list: List) -> Option<(usize, usize)> {
         let places = &self.decided[list as usize];
@@ -336,7 +374,8 @@ impl Rules {
     /// The depth of the place where a line of the list opens a path, or closes it.
     fn depth_of(&self, path: &Path, list: List, opens: bool) -> Option<usize> {
         let (line, depth) = self.closest(path, list)?;
-        (self.lines[line].line.opens == opens).then_some(depth)
+        let rule = &self.lines[line];
+        (rule.line.opens == opens && !self.is_apart(rule, path)).then_some(depth)
     }
 
     /// The depth of the closest place around a path that a line with no wildcard opens.
@@ -656,7 +695,8 @@ mod tests {
             ("!~/a/../b", "a `..` part"),
             ("~/a/\\../b", "a `..` part"),
             ("~/a**/b", "`**`"),
-            ("~/[a", "unclosed"),
+            ("~/[a", "write `\\[` for"),
+            ("!*[z-a]", "write `\\[` for"),
             ("!~/a/x\\", "write `\\\\` for"),
             ("!~/a/d\\/", "write `\\\\` for"),
             ("!~/a/d\\/f", "write `\\\\` for"),
