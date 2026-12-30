@@ -12,6 +12,7 @@
   - [`program:json-errors-are-objects` — A machine error is one object](#programjson-errors-are-objects--a-machine-error-is-one-object)
   - [`program:an-error-names-its-next-step` — An error names its next step](#programan-error-names-its-next-step--an-error-names-its-next-step)
   - [`program:output-holds-no-secret` — No output holds a secret](#programoutput-holds-no-secret--no-output-holds-a-secret)
+  - [`program:no-name-controls-the-terminal` — No name controls the terminal](#programno-name-controls-the-terminal--no-name-controls-the-terminal)
   - [`program:linux-with-systemd-only` — The program runs on Linux with systemd](#programlinux-with-systemd-only--the-program-runs-on-linux-with-systemd)
   - [`program:simplicity-wins-with-a-stated-risk` — The simpler form wins, with its risk stated](#programsimplicity-wins-with-a-stated-risk--the-simpler-form-wins-with-its-risk-stated)
 - [Unenforced](#unenforced)
@@ -147,6 +148,22 @@ The one exception is the error output of a command under `logins.<agent>`, which
 - THEN the output names the source of the token, and no part of the token is in stdout, in stderr, or in the journal
 
 Verify: `cargo nextest run --test acceptance -E 'test(=program::output_holds_no_secret)'`
+
+### `program:no-name-controls-the-terminal` — No name controls the terminal
+
+The program MUST NOT write a control character of a name or a value as it is into a message, the output of a command, its log, or an answer that the gateway writes itself, such as a refusal.
+
+Each name and each value counts, wherever it comes from, such as a file or a folder that a session made, an argument of the caller, a text of the configuration, or an error of another program that a message quotes. The control characters are ESC and each other one below U+0020, DEL, and U+0080 to U+009F. A visible form, such as `\u001b`, stands in place of each one. A line feed or a tab inside a name or a value counts too, and those that the program puts between its own lines and fields do not. A byte that is not valid UTF-8 counts too. In JSON and TOML, a field that holds one name or value, such as `context.project`, still gives a reader the same value, except for such a byte. In a text for the user, such as `message`, the visible form stays after decoding.
+
+This rule does not cover what `bwrap` or the command in the jail writes by itself, what rclone writes by itself into the journal of the gateway, and the error output of a command under `logins.<agent>`, which stays unchanged by `tokens:agent-login-has-a-source`. It also does not cover the text of a file that a command prints as it is, such as `agents-bunker catalog view`, and an answer of a service that the gateway passes on.
+
+#### Scenario: A folder with control characters in its name
+
+- GIVEN a folder outside `jail.projects` and in no repository has a name that holds ESC, DEL, U+009B, and a line feed
+- WHEN the user runs `agents-bunker run -- true` in it, and then `agents-bunker config list --json`
+- THEN the first exits with 70, and stderr names the folder. Neither output holds one of these characters of the name as it is, and a reader of the JSON gets the exact path from `context.project`
+
+Verify: `cargo nextest run --test acceptance -E 'test(=program::no_name_controls_the_terminal)'`
 
 ### `program:linux-with-systemd-only` — The program runs on Linux with systemd
 

@@ -96,7 +96,7 @@ The form of a value:
 
 - A value prints as a TOML value on one line, so a string has its quotes. A setting with no value and no default prints as `<unset>`, with the level `default` and the origin `-`, also with `--all-levels`.
 - A table with free names, such as `jail.env`, prints one line for each entry, with the name as the last part of the key. An empty one prints one line with `{}`. `config get` with the key of the table prints the lines of all its entries.
-- The configuration holds the source of a secret and never the secret, so the value of a secret source prints as it is.
+- The configuration holds the source of a secret and never the secret, so the value of a secret source prints like each other value.
 
 The form of an origin:
 
