@@ -48,13 +48,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::one_local_port_p
 
 ### `gateway:credential-is-added-on-the-host` — The gateway replaces the credential of the client
 
-When the gateway forwards a request, the gateway MUST remove each credential that the client sent and add the credential of the service. No message and no check of `doctor` prints the credential, also not in its base64 form.
+When the gateway forwards a request, the gateway MUST remove each credential that the client sent and add the credential of the service. Before it decides a request, it also removes each header of the client with a `_` in its name, because a service that reads `_` as `-` can see a second length or a second credential. The user documentation says that such a header does not reach the service. No message and no check of `doctor` prints the credential, also not in its base64 form.
 
 #### Scenario: A dummy token
 
-- GIVEN a client in the jail sends `Authorization: token dummy`
+- GIVEN a client in the jail sends `Authorization: token dummy` and `Content_Length: 5`
 - WHEN the gateway forwards the request, once with the `form` `token {token}`, and once with `Basic {basic:foo}`
-- THEN the service receives only the real credential, the second time as the base64 form of `foo:<token>`, and the answer to the client does not hold it
+- THEN the service receives only the real credential, the second time as the base64 form of `foo:<token>`, and no header with a `_`, and the answer to the client does not hold it
 
 Verify: `cargo nextest run --test acceptance -E 'test(=gateway::credential_is_added_on_the_host)'`
 
@@ -98,15 +98,15 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::unclear_request_
 
 If two servers can read a request in different ways, then the gateway MUST refuse the request and send nothing to the service.
 
-Such a request is a `CONNECT`, an upgrade, or `OPTIONS *`. It holds no `Host` or more than one, or it names an absolute target. It uses a transfer coding other than `chunked`, it states the length of its body in two ways, such as `Content-Length` with `Transfer-Encoding`, or its path holds a broken escape, a NUL, or bytes that are not valid UTF-8, such as `%c0%ae`.
+Such a request is a `CONNECT`, an upgrade, or `OPTIONS *`. It holds no `Host` or more than one, or it names an absolute target. Its `Transfer-Encoding` is not exactly one `chunked` in lowercase, apart from spaces and tabs around the word. With no `Transfer-Encoding`, it states two different lengths for its body, in two headers or in one list, or a length that is not only digits. Its `Connection` names something other than `close`, `keep-alive`, or `TE`, in small or capital letters. Or its path holds a broken escape, a NUL, or bytes that are not valid UTF-8, such as `%c0%ae`.
 
-A request that names a second method is one too. The name stands in the header `X-HTTP-Method-Override`, `X-HTTP-Method`, or `X-Method-Override`, or in the field `_method` of a body, by the [interface contract](./SPEC-gateway/interface-contract.md#the-field-_method). So is a request with two content types, in two headers or with a comma outside of quotes. This paragraph and the one before it name every such request, except a path with no clear reading, by `gateway:paths-match-after-decoding`, and the GraphQL forms of `gateway:unnamed-mutation-is-refused`. The answer is 403. Where the request is not valid HTTP, the answer can be 400, and it then needs no reason.
+A request that names a second method is one too. The name stands in the header `X-HTTP-Method-Override`, `X-HTTP-Method`, or `X-Method-Override`, or in the field `_method` of a body, by the [interface contract](./SPEC-gateway/interface-contract.md#the-field-_method). So is a request with two content types, in two headers or with a comma outside of quotes. This paragraph and the one before it name every such request, except a path with no clear reading, by `gateway:paths-match-after-decoding`, and the GraphQL forms of `gateway:unnamed-mutation-is-refused`. A list of equal lengths can be refused too. The answer is 403. Where the request is not valid HTTP, the answer can be 400, and it then needs no reason. A request with `Transfer-Encoding: chunked` and `Content-Length` can pass. It goes out with `chunked` only, also where its lengths differ or are not only digits, and the service gets exactly the body that the gateway read. After each answer to such a request, also after a refusal, the gateway closes the connection to the client. No trailer field and no chunk extension of a client goes out, in any request. Where the gateway did not send a whole body, it uses that connection to the service for no other request and never ends the body as complete.
 
-#### Scenario: A request with two hosts
+#### Scenario: A request with two hosts or two lengths
 
-- GIVEN a rule allows `GET /api/items`
-- WHEN a client sends that request with two `Host` headers, and then a `CONNECT` to the same port
-- THEN the answer to each is 400 or 403, and the service received nothing
+- GIVEN a rule allows `GET /api/items` and `POST /api/items`
+- WHEN a client sends that `GET` with two `Host` headers, a `CONNECT` to the same port, a `POST` with two different lengths, once in two headers and once in one list, a `POST` with `Transfer-Encoding: chunked, chunked` and one with `Chunked`, a `GET` with `Connection: X-Foo`, and a `POST` with `Content-Length: +5` and no `Transfer-Encoding`. Then it sends a `POST` with `Transfer-Encoding: chunked` and two different lengths, both shorter than its body, which has a chunk extension and a trailer field and holds the text of a second request at its end, once to `/api/items` and once to `/other`. After that, a client breaks off in the middle of the body of a `POST`, and another client sends the `GET`
+- THEN the answer to each request before the two with both headers is 400 or 403, and the one to `/other` is 403. Up to there, the service receives only the bytes of one request to `/api/items`, with `chunked` as its only length, with the whole body, and with no chunk extension and no trailer field. After each of the two, the gateway closes the connection to the client. What arrives of the `POST` that broke off never ends as complete, and the `GET` after it arrives on another connection
 
 #### Scenario: A comment that becomes a delete
 
@@ -130,7 +130,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::unknown_host_is_
 
 ### `gateway:paths-match-after-decoding` — A path matches in its decoded and cleaned form
 
-The gateway MUST match each rule, and each path pattern of `upstreams`, against the path after it decodes it, resolves each `.` and `..` segment, and merges each run of slashes into one. An encoded slash counts as a slash for the match, and it alone goes out still encoded. Otherwise the gateway sends the path that it matched. A form that it cannot bring to one clear reading is refused. A path is also refused where a decoded segment holds a `;` and is `.` or `..` before the first one, because a service can drop the rest of the segment. `agents-bunker service explain` reads a path in the same way.
+The gateway MUST match each rule, and each path pattern of `upstreams`, against the path after it decodes it, resolves each `.` and `..` segment, and merges each run of slashes into one. An encoded slash counts as a slash for the match, and it alone goes out still encoded. Otherwise the gateway sends the path that it matched. A form that it cannot bring to one clear reading is refused. A path is also refused where a decoded segment holds a `;` and is `.` or `..` before the first one, because a service can drop the rest of the segment. A path with a backslash after the decoding is refused too, because some services read it as a slash. The user documentation says that a path with a real backslash in a name then does not pass. `agents-bunker service explain` reads a path in the same way.
 
 #### Scenario: A hidden path
 
@@ -141,8 +141,8 @@ The gateway MUST match each rule, and each path pattern of `upstreams`, against 
 #### Scenario: A slash that hides a refused path
 
 - GIVEN a rule allows `/api/**`, and another one refuses `/api/tokens/**`
-- WHEN a client sends `GET /api//tokens/self`, and then `GET /api%2Ftokens/self`
-- THEN the answer to both is 403, the service received nothing, and `agents-bunker service explain` says `refused` for both
+- WHEN a client sends `GET /api//tokens/self`, then `GET /api%2Ftokens/self`, and then `GET /api/%5Ctokens/self`
+- THEN the answer to each is 403, the service received nothing, and `agents-bunker service explain` says `refused` for each
 
 #### Scenario: A project name with a slash
 
@@ -316,12 +316,12 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::probe_tells_a_de
 
 ### `gateway:service-that-is-down-gives-502` — A service that does not answer gives 502
 
-If a service does not answer, then the gateway MUST answer 502 and name the service.
+If a service does not answer, then the gateway MUST answer 502 and name the service. The gateway waits at most 10 seconds for the connection, with the lookup of the name and TLS in this time. The answer itself has no time limit, because some answers take minutes. An answer with the status 101 counts as no answer, because the gateway sends on no request for an upgrade.
 
 #### Scenario: The forge is down
 
-- GIVEN the gateway runs, and the forge does not answer
-- WHEN a client sends an allowed read
-- THEN the answer is 502 and says that the service did not answer
+- GIVEN the gateway runs, the forge refuses each connection, a second service answers with the status 101, a third one takes the connection and never answers in TLS, and a fourth one answers after 12 seconds
+- WHEN a client sends an allowed read to each of them
+- THEN the answer of the fourth one passes. Each other answer is 502 and says that the service did not answer. The one for the third service comes within 15 seconds, and the first two come within 5
 
 Verify: `cargo nextest run --test acceptance -E 'test(=gateway::service_that_is_down_gives_502)'`

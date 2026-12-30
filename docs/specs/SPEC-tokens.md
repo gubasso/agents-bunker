@@ -258,13 +258,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=tokens::token_writes_are_
 
 ### `tokens:credential-is-in-no-process-list` — A credential is in no process list
 
-The program MUST NOT pass a credential as an argument or a variable of a process, and hands it over through a pipe or a file. `agents-bunker run` writes no core dump of itself.
+The program MUST NOT pass a credential as an argument or a variable of a process, and hands it over through a pipe or a file. `agents-bunker run` writes no core dump of itself. Before it reads a secret, the gateway makes sure that it writes no core dump, and that no other process of the user can start to trace it or read its memory. This holds beside `jail:network-and-processes-are-shared`, which closes the memory to a session. It does not cover the administrator of the host, or a debugger that started the gateway.
 
 #### Scenario: A look at the processes
 
-- GIVEN the program renews a token
-- WHEN another process lists the arguments of every process during the renewal, and then ends an `agents-bunker run` with SIGABRT
-- THEN no part of the key or the token is in the list, and the kernel writes no dump of `agents-bunker run`
+- GIVEN the gateway renews a made-up token
+- WHEN another process of the user lists the arguments of every process during the renewal, tries to read the memory of the gateway and to trace it, and then ends the gateway and an `agents-bunker run` with SIGABRT. It tries the read and the trace also with a program that has no such protection
+- THEN no part of the key or the token is in the list, the read and the trace fail, and the kernel writes no dump of the gateway and none of `agents-bunker run`. For the other program, the read and the trace work where the host allows it
 
 Verify: `cargo nextest run --test acceptance -E 'test(=tokens::credential_is_in_no_process_list)'`
 

@@ -48,10 +48,12 @@ Verify: `cargo nextest run --test acceptance -E 'test(=answers::next_page_stays_
 
 If a service or a storage host closes the connection in the middle of an answer, then the gateway MUST close the connection to the client and never end the body as complete.
 
+The gateway sends on only a request that came as HTTP/1.1, and as HTTP/1.1, and answers one of HTTP/1.0 with 403, because a client of HTTP/1.0 cannot always see that an answer broke.
+
 #### Scenario: A download breaks
 
 - GIVEN a service sends half of a file and closes the connection
-- WHEN a client downloads the file through the gateway
-- THEN the client reports an error, and not a complete file
+- WHEN a client downloads the file through the gateway, and then another client sends the same headers with HTTP/1.0, and a third one starts with HTTP/2
+- THEN the first client reports an error, and not a complete file. The answer to the second one is 403 and names HTTP/1.0, and the service received nothing from the second and the third one
 
 Verify: `cargo nextest run --test acceptance -E 'test(=answers::broken_answer_stays_broken)'`

@@ -65,8 +65,8 @@ Before each start, the program creates `$XDG_STATE_HOME/agents-bunker/` with mod
 #### Scenario: A state folder behind a link to nothing
 
 - GIVEN `~/.local/state` is a link to a folder that does not exist
-- WHEN the user runs `agents-bunker run -- true`
-- THEN the exit code is 70, stderr names `~/.local/state`, no command ran, and the target of the link still does not exist
+- WHEN the user runs `agents-bunker run -- true`, and then `agents-bunker gateway run`
+- THEN the first exit code is 70 and the second one is 69, stderr names `~/.local/state` each time, no command ran, and the target of the link still does not exist
 
 #### Scenario: A data folder in a project
 

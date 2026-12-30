@@ -95,7 +95,7 @@ The user documentation states one limit at the place where a user writes an own 
 | `400` | HTTP status | none      | The request is not valid HTTP. The answer can be `403` too                            | `gateway:ambiguous-request-is-refused`     |
 | `403` | HTTP status | none      | The gateway refuses the request                                                       | `gateway:unmatched-request-is-refused`     |
 | `403` | HTTP status | none      | A git server over SSH refuses the key or the repository                               | `services:git-servers-over-ssh-are-served` |
-| `502` | HTTP status | none      | The service does not answer                                                           | `gateway:service-that-is-down-gives-502`   |
+| `502` | HTTP status | none      | The service does not answer, or it answers with the status 101                        | `gateway:service-that-is-down-gives-502`   |
 | `502` | HTTP status | none      | A redirect leads to an address that is not `https`, or to a host that does not answer | `answers:redirect-is-followed-on-the-host` |
 | `503` | HTTP status | none      | The service has no usable credential                                                  | `tokens:service-with-no-token-says-so`     |
 | `507` | HTTP status | none      | The disk has no room for an upload that waits for its decision                        | `gateway:hidden-body-is-refused`           |
