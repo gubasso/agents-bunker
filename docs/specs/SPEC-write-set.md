@@ -164,7 +164,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::sibling_worktr
 
 Where a line of `jail.write` opens a projects folder itself or paths inside it, the write set MUST hold each path that it matches when the session starts.
 
-A line that names the projects folder itself, such as `~/Projects/`, opens the whole folder, also another projects folder inside it, wherever in the projects the session starts. The rules on the git hooks, the protected folders, the `!` lines, and the hidden places hold in it as for each other opened path. A line that matches at each depth, such as `*.ws/`, acts in the projects by the [contract of the jail](./SPEC-jail/interface-contract.md#a-line-of-show-or-write). Each other line opens something there only where its part before the first segment with a wildcard names a projects folder or a place inside one. So `~/`, `~/*/`, and `~/**/*.ws/` open nothing in `~/Projects`, by `write-set:projects-are-read-only`. The user documentation says so, and names the line for the projects folder as the way to open it. The rules on the lines and their order are those of `jail:user-extends-the-layout`. The program looks for the matches only once, at the start.
+A line that names the projects folder itself, such as `~/Projects/`, opens the whole folder, also another projects folder inside it, wherever in the projects the session starts. The rules on the git hooks, the protected folders, the `!` lines, and the hidden places hold in it as for each other opened path. A line that matches at each depth, such as `*.ws/`, acts in the projects by the [contract of the jail](./SPEC-jail/interface-contract.md#a-line-of-show-or-write). Each other line opens something there only where its part before the first segment with a wildcard names a projects folder or a place inside one. So `~/`, `~/*/`, and `~/**/*.ws/` open nothing in `~/Projects`, by `write-set:projects-are-read-only`. The user documentation says so, and names the line for the projects folder as the way to open it. In each rule of this spec, `jail.write`, where it opens a path, also means the `write` of a catalog file in use, with the same limits. A missing path that this `write` names is still created, except behind a link below a projects folder, by `jail:missing-path-is-handled-by-its-kind`. The rules on the lines and their order are those of `jail:user-extends-the-layout`. The program looks for the matches only once, at the start.
 
 A path with a symbolic link below a projects folder matches no line that opens it, with or without a wildcard. For a `!` line with no wildcard, `jail:read-only-inside-writable` holds. A line that matches nothing adds nothing. A folder that the program cannot read is skipped with no message. Neither one stops the start.
 
@@ -177,8 +177,8 @@ A path with a symbolic link below a projects folder matches no line that opens i
 #### Scenario: The projects folder itself, and a folder above it
 
 - GIVEN `~/Projects` and its folders `foo` and `bar` are repositories, `~/.gitconfig` and `~/.config/git` exist, and `jail.write` is `["~/", "~/*/", "~/**/bar/"]` and later `["~/Projects/"]`
-- WHEN with each of the two lists, one session starts in `foo` and one in `~/Projects` itself, and a command in each writes `bar/a`, `bar/.git/hooks/pre-commit`, and `~/Projects/.git/hooks/pre-commit`
-- THEN with the first list, each write fails. With the second one, both sessions write `bar/a`, and each write of a hook fails
+- WHEN with each of the two lists, and then with the second one as the `write` of a tool file in use and no `jail.write`, one session starts in `foo` and one in `~/Projects` itself, and a command in each writes `bar/a`, `bar/.git/hooks/pre-commit`, and `~/Projects/.git/hooks/pre-commit`
+- THEN with the first list, each write fails. In the two other cases, both sessions write `bar/a`, and each write of a hook fails
 
 #### Scenario: A workspace of a later hour
 
@@ -214,7 +214,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::bad_pattern_st
 
 ### `write-set:git-hooks-stay-protected` — The git hooks and configuration stay protected
 
-The jail MUST show `.git/hooks` and `.git/config` of each main checkout in the write set read-only, and create `.git/hooks` when it is missing. The same holds for `hooks` and `config` of each bare repository in the write set that has a linked worktree. Where a line of `jail.write` opens a projects folder that is itself a repository, or the `.git` in it, that folder is such a main checkout too.
+The jail MUST show `.git/hooks` and `.git/config` of each main checkout in the write set read-only, and create `.git/hooks` when it is missing. The same holds for `hooks` and `config` of each bare repository in the write set that has a linked worktree. Where a line of `jail.write` opens a projects folder that is itself a repository, the `.git` in it, or the `.git` folder of another main checkout, such as `~/Projects/bar/.git/`, that folder or that checkout is such a main checkout too, and nothing else in it opens for that reason.
 
 Outside the jail, the program starts no git command that can run a command, a filter, or a helper that the settings or the attributes of a repository name, where a session can write them. It reads these files itself, or runs that git inside the jail. This covers the saves, the restore, and the project of a context. Where neither way is possible, the program does not do the action and says so. A setting of the user in a place that no session can write stays as it is. The reviewer confirms this by reading the code.
 
@@ -224,9 +224,9 @@ This protection covers only what this rule names, and it stops a direct change o
 
 #### Scenario: A planted hook
 
-- GIVEN a session can write in `~/Projects/a.ws/a`
-- WHEN a command writes `.git/hooks/pre-commit` there
-- THEN the write fails, and a commit still passes
+- GIVEN a session starts in the repository `~/Projects/a.ws/a`, and `jail.write` holds `~/Projects/bar/.git/`, the git folder of another repository
+- WHEN a command writes `.git/hooks/pre-commit` in `a` and in `bar`, and then `bar/b`
+- THEN all three writes fail, and a commit in `a` still passes
 
 #### Scenario: A repository with no hooks folder
 
