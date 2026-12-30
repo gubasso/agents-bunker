@@ -193,7 +193,7 @@ When the user runs `agents-bunker config list`, the program MUST print each valu
 
 The form of each line is in the [interface contract](./SPEC-config/interface-contract.md#output-of-config-list-and-config-get).
 
-The output names the variables that a session gets and the catalog file that each one comes from.
+The output names the variables that a session gets and the catalog file that each one comes from. The user documentation names two more ways to look at a session, beside this command and `agents-bunker doctor jail`: `agents-bunker run -- findmnt` lists its mounts with their access, and `agents-bunker run -- bash` lets the user look around in it. Both start with no agent file, except those under `agents`, so they do not show what only another agent file opens or closes. A line of `findmnt` with the source `tmpfs` and no path in brackets is usually a private folder of the session, also where it says `rw`. So `ls -l` in the session is the surest look at one path, and a hidden file has the size 0 there.
 
 #### Scenario: A value from each level
 

@@ -80,7 +80,7 @@ With `--of <path>`, each of the three commands reads the saves of a repository t
 
 #### Scenario: A setting that names another folder
 
-- GIVEN a save of `~/Projects/foo` on the host, and later a session set `core.worktree` of `foo` to `~`
+- GIVEN a save of `~/Projects/foo` on the host, and later `core.worktree` of `foo` names `~`, and its `.git` holds no `commondir`
 - WHEN the user restores the save in `foo`
 - THEN the restore fails and names `core.worktree`, and nothing in `~` changed
 

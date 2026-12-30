@@ -175,13 +175,21 @@ Verify: `cargo nextest run --test acceptance -E 'test(=services::server_commands
 
 When git in the jail opens an address of an enabled git service, the program MUST send it to the gateway and leave the configuration of the clone unchanged.
 
-The git settings of each service file, each tool file, and the caller all apply together.
+The git settings of each service file, each tool file, and the caller all apply together. In each session, the program also gives git `push.default` = `current`, as one more pair of `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, and `GIT_CONFIG_VALUE_<n>`, because git cannot save the remote branch of a new branch in the read-only `.git/config`, and a plain `git push` then refuses. It is the first pair, so each other one with this key wins. A `GIT_CONFIG_COUNT` that the configuration sets, with its pairs, replaces only that of the caller, and the pairs of the program, the service files, and the tool files stay.
+
+The user documentation says to set one-time settings and remotes on the host. It says that with no saved remote branch, `git status` compares with none, and a plain `git pull` needs the name of the remote and the branch. It says that with `git push -u` or `push.autoSetupRemote`, the push reaches the remote, and git also prints that it cannot write `.git/config`, because it cannot save the remote branch. It says that a `push.default` in a file, such as `~/.gitconfig`, does not count in a session, and that the way out is a pair of the caller.
 
 #### Scenario: A clone of the host
 
 - GIVEN a clone on the host has the remote `git@github.com:acme/foo.git`
 - WHEN an agent runs `git fetch` in it
 - THEN the fetch passes through the gateway, and `.git/config` is unchanged
+
+#### Scenario: A plain push of a new branch
+
+- GIVEN the caller sets one pair, for `user.name`, and the remote of a clone is a local bare repository in the write set
+- WHEN a session makes a branch with a commit and runs a plain `git push`, and a second session with one more pair, `Push.Default` = `nothing`, does the same
+- THEN only the first push passes, to a branch with the same name. `git config user.name` gives the value of the caller, and `.git/config` is unchanged
 
 Verify: `cargo nextest run --test acceptance -E 'test(=services::clones_stay_unchanged)'`
 

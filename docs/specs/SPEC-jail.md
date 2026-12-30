@@ -62,7 +62,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::run_returns_the_sta
 
 ### `jail:failed-start-runs-nothing` — A failed start runs nothing
 
-If the jail cannot start, then `agents-bunker run` MUST exit with 70, name the cause, and leave the command unstarted. Where a program that the jail needs is missing or too old, stderr names that program and the oldest version that works. Where a `bwrap` with the setuid bit does not start, stderr names that bit as a possible cause. The start also stops where `HOME` is unset or names no folder, or where a folder of `jail.projects` does not exist, and stderr names it. A relative path in `HOME` counts as no folder, also where a list names `HOME`.
+If the jail cannot start, then `agents-bunker run` MUST exit with 70, name the cause, and leave the command unstarted. Where a program that the jail needs is missing or too old, stderr names that program and the oldest version that works. For `bwrap`, this is 0.12.0, also for the check `jail-starts`. The user documentation says that a distribution can carry the repair for CVE-2026-87766 under an older number, and that the program refuses that package too. Where a `bwrap` with the setuid bit does not start, stderr names that bit as a possible cause. The start also stops where `HOME` is unset or names no folder, or where a folder of `jail.projects` does not exist, and stderr names it. A relative path in `HOME` counts as no folder, also where a list names `HOME`.
 
 #### Scenario: User namespaces are off
 
@@ -72,7 +72,7 @@ If the jail cannot start, then `agents-bunker run` MUST exit with 70, name the c
 
 #### Scenario: A part of the host is old or missing
 
-- GIVEN the `bwrap` of the host reports version 0.8.0, `HOME` names no folder, or a folder of `jail.projects` does not exist
+- GIVEN the `bwrap` of the host reports version 0.11.2, `HOME` names no folder, or a folder of `jail.projects` does not exist
 - WHEN the user runs `agents-bunker run -- touch ran` in a project
 - THEN the exit code is 70, stderr names `bwrap` with the oldest version that works, `HOME`, or that folder, and the project holds no file `ran`
 
@@ -262,7 +262,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::variables_can_name_
 
 ### `jail:host-sockets-are-closed` — The sockets of the desktop and the key agents are closed
 
-The jail MUST remove each variable that names a socket of ssh-agent, gpg-agent, D-Bus, X11, or Wayland, and show none of those socket files. Where the kernel can scope abstract sockets, which is from Linux 6.12, the jail also closes each abstract socket that a process outside made, such as one of an X server. The user documentation names five limits. Where such a variable names a link to nothing in a folder that the session sees, a socket that comes to that place later is open to the session. A command can then use the keys of an SSH agent there. An older kernel leaves the way of the abstract sockets open. A service that is reached only over such a socket does not work in a session. A `bwrap` with the setuid bit is not proven. A session can connect to each other socket file that a program of the host keeps in a folder that the session sees, also where the folder is read-only.
+The jail MUST remove each variable that names a socket of ssh-agent, gpg-agent, D-Bus, X11, or Wayland, and show none of those socket files. Where the kernel can scope abstract sockets, which is from Linux 6.12, the jail also closes each abstract socket that a process outside made, such as one of an X server. The user documentation names four limits. Where such a variable names a link to nothing in a folder that the session sees, a socket that comes to that place later is open to the session. A command can then use the keys of an SSH agent there. An older kernel leaves the way of the abstract sockets open. A service that is reached only over such a socket does not work in a session. A session can connect to each other socket file that a program of the host keeps in a folder that the session sees, also where the folder is read-only.
 
 No command in the jail can use the key store of the Linux kernel. The jail refuses the system calls `add_key`, `request_key`, and `keyctl` in each form that the processor has, such as the 32-bit form and the x32 form on x86_64. A refused call fails with `Function not implemented`, and the process goes on. A program in a form that the jail does not know does not run. The user documentation says that a tool that keeps its keys there does not work in a session, such as `keyctl` and Kerberos with a ticket cache of the type `KEYRING`. It also names each form of a processor on which no test of this refusal ran. Where the jail cannot set up this refusal, the session does not start, by `jail:failed-start-runs-nothing`.
 
@@ -276,7 +276,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::host_sockets_are_cl
 
 ### `jail:network-and-processes-are-shared` — The network and the process table are those of the host
 
-The jail MUST share the network and the process table of the host, and keep its shared memory private. A process that a command leaves behind can go on after the session, and it then keeps the private `/tmp` of the session in memory for as long as it runs. The user documentation says so, and that the user ends such a process on the host, by its number. Each jail has a user namespace of its own, also where `bwrap` has the setuid bit. So a session can open neither the environment, the memory, the root folder, the current folder, nor an open file of a process outside its own jail. The start commands of these processes stay visible. The user documentation says so, and advises to put no secret into a command line. A command can also send a signal to each process of the user, on the host and in another jail. So it can end other programs of the user, for example with `pkill`, and unsaved work in them is then lost. The user documentation says so, and names the safe form: end a process by its number, and never by its name.
+The jail MUST share the network and the process table of the host, and keep its shared memory private. A process that a command leaves behind can go on after the session, and it then keeps the private `/tmp` of the session in memory for as long as it runs. The user documentation says so, and that the user ends such a process on the host, by its number. Each jail has a user namespace of its own. So a session can open neither the environment, the memory, the root folder, the current folder, nor an open file of a process outside its own jail. The start commands of these processes stay visible. The user documentation says so, and advises to put no secret into a command line. A command can also send a signal to each process of the user, on the host and in another jail. So it can end other programs of the user, for example with `pkill`, and unsaved work in them is then lost. The user documentation says so, and names the safe form: end a process by its number, and never by its name.
 
 #### Scenario: A server and two processes outside the jail
 
@@ -312,7 +312,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=jail::configuration_sets_
 
 ### `jail:variables-of-the-caller-pass` — The variables of the caller pass
 
-When a session starts, the jail MUST give the command each variable of the caller, except those of `jail:host-sockets-are-closed`, `agents:token-variable-is-handed-over`, and `jail.remove_env`. For a variable under `session.folders` of an agent file, `agents:sessions-have-a-folder-of-their-own` holds. Where the caller and the configuration or a catalog file set the same variable, the caller loses. A secret that the shell of the user holds, and that the user did not list, reaches the agent. The user documentation says so.
+When a session starts, the jail MUST give the command each variable of the caller, except those of `jail:host-sockets-are-closed`, `agents:token-variable-is-handed-over`, and `jail.remove_env`. For a variable under `session.folders` of an agent file, `agents:sessions-have-a-folder-of-their-own` holds. Where the caller and the configuration or a catalog file set the same variable, the caller loses, except that the git settings of `services:clones-stay-unchanged` join those of the caller. A secret that the shell of the user holds, and that the user did not list, reaches the agent. The user documentation says so.
 
 #### Scenario: A session manager passes a value
 

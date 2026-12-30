@@ -100,7 +100,7 @@ If two servers can read a request in different ways, then the gateway MUST refus
 
 Such a request is a `CONNECT`, an upgrade, or `OPTIONS *`. It holds no `Host` or more than one, or it names an absolute target. It uses a transfer coding other than `chunked`, it states the length of its body in two ways, such as `Content-Length` with `Transfer-Encoding`, or its path holds a broken escape, a NUL, or bytes that are not valid UTF-8, such as `%c0%ae`.
 
-A request that names a second method is one too. The name stands in the header `X-HTTP-Method-Override`, `X-HTTP-Method`, or `X-Method-Override`, or in the field `_method` of a body, by the [interface contract](./SPEC-gateway/interface-contract.md#the-field-_method). So is a request with two content types, in two headers or with a comma outside of quotes. This paragraph and the one before it name every such request, except a path with no clear reading, by `gateway:paths-match-after-decoding`. The answer is 403. Where the request is not valid HTTP, the answer can be 400, and it then needs no reason.
+A request that names a second method is one too. The name stands in the header `X-HTTP-Method-Override`, `X-HTTP-Method`, or `X-Method-Override`, or in the field `_method` of a body, by the [interface contract](./SPEC-gateway/interface-contract.md#the-field-_method). So is a request with two content types, in two headers or with a comma outside of quotes. This paragraph and the one before it name every such request, except a path with no clear reading, by `gateway:paths-match-after-decoding`, and the GraphQL forms of `gateway:unnamed-mutation-is-refused`. The answer is 403. Where the request is not valid HTTP, the answer can be 400, and it then needs no reason.
 
 #### Scenario: A request with two hosts
 
@@ -130,13 +130,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::unknown_host_is_
 
 ### `gateway:paths-match-after-decoding` — A path matches in its decoded and cleaned form
 
-The gateway MUST match each rule, and each path pattern of `upstreams`, against the path after it decodes it, resolves each `.` and `..` segment, and merges each run of slashes into one. An encoded slash counts as a slash for the match, and it alone goes out still encoded. Otherwise the gateway sends the path that it matched. A form that it cannot bring to one clear reading is refused. `agents-bunker service explain` reads a path in the same way.
+The gateway MUST match each rule, and each path pattern of `upstreams`, against the path after it decodes it, resolves each `.` and `..` segment, and merges each run of slashes into one. An encoded slash counts as a slash for the match, and it alone goes out still encoded. Otherwise the gateway sends the path that it matched. A form that it cannot bring to one clear reading is refused. A path is also refused where a decoded segment holds a `;` and is `.` or `..` before the first one, because a service can drop the rest of the segment. `agents-bunker service explain` reads a path in the same way.
 
 #### Scenario: A hidden path
 
-- GIVEN a rule refuses `/api/tokens/**`
-- WHEN a client sends `GET /api/x/%2e%2e/tokens/self`
-- THEN the answer is 403
+- GIVEN a rule allows `/api/**`, and another one refuses `/api/tokens/**`
+- WHEN a client sends `GET /api/x/%2e%2e/tokens/self`, and then the same path with a `;` and a word right after the encoded dots
+- THEN the answer to both is 403, and the service received nothing
 
 #### Scenario: A slash that hides a refused path
 
@@ -292,13 +292,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::body_can_name_th
 
 ### `gateway:unnamed-mutation-is-refused` — A mutation that no rule names is refused
 
-If a GraphQL request holds a mutation that no rule names, then the gateway MUST refuse the request, also when a rule allows each query. For each such mutation, the gateway writes one line to its log, `unnamed mutation <service> <name>`, and the journal adds the time. The name is that of the mutation in the schema, and never an alias. It counts only in the form of a GraphQL name, and it is cut at 64 characters. The line holds nothing else of the request, and no other refusal and no probe writes one. The user documentation gives the command that lists the names with their counts, `journalctl --user -u agents-bunker -o cat | grep -o 'unnamed mutation .*' | sort | uniq -c`. It says how to allow one: the user adds the name to `graphql.mutations` of a rule in their own copy of the service file, and that copy gets no update.
+If a GraphQL request holds a mutation that no rule names, then the gateway MUST refuse the request, also when a rule allows each query. For each such mutation, the gateway writes one line to its log, `unnamed mutation <service> <name>`, and the journal adds the time. The name is that of the mutation in the schema, and never an alias. It counts only in the form of a GraphQL name, and it is cut at 64 characters. The line holds nothing else of the request, and no other refusal and no probe writes one. The gateway also refuses a GraphQL request with a top-level key, in the body or in the URL, that equals `query`, `variables`, or `operationName` only when the case is ignored, and one with GraphQL text, `variables`, or `operationName` in the URL and a body, because a service can read them in another way than the gateway. An empty body counts as no body here. The reason names the form. The user documentation gives the command that lists the names with their counts, `journalctl --user -u agents-bunker -o cat | grep -o 'unnamed mutation .*' | sort | uniq -c`. It says how to allow one: the user adds the name to `graphql.mutations` of a rule in their own copy of the service file, and that copy gets no update.
 
 #### Scenario: A new mutation of a forge
 
 - GIVEN a rule allows each GraphQL query, and no rule names the mutation `archiveProject`
-- WHEN a client sends one request that holds a query and that mutation, with the alias `note` and an argument
-- THEN the answer is 403, the reason names the mutation, and one new line in the log holds the service and `archiveProject`, and neither the alias nor the argument
+- WHEN a client sends one request that holds a query and that mutation, with the alias `note` and an argument. Then it sends an allowed query with a second key `Query`, one with a second query in the URL, and one with `operationName` in the URL and its query in the body
+- THEN the answer to each is 403, and the service received nothing. The reason of the first one names the mutation, and one new line in the log holds the service and `archiveProject`, and neither the alias nor the argument. The reasons of the other three name the key `Query`, the query in the URL, and `operationName` in the URL, and these three write no line
 
 Verify: `cargo nextest run --test acceptance -E 'test(=gateway::unnamed_mutation_is_refused)'`
 

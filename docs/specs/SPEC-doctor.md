@@ -239,13 +239,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=doctor::config_check_surv
 
 ### `doctor:secret-names-in-projects-warn` — A secret file in a project warns
 
-While it checks the secrets on the host, the program MUST warn about each file in a projects folder whose name matches `doctor.secret_names`.
+While it checks the secrets on the host, the program MUST warn about each file in a projects folder whose name matches `doctor.secret_names` and that a session with no agent file, except those under `agents`, can read. The lists decide this, so a file that only another agent file hides still warns. Where the file is a link to a file that such a session can read, the warning shows a `!` line with the real path of that file.
 
 #### Scenario: A local environment file
 
 - GIVEN `~/Projects/foo/.env.local` exists
-- WHEN the user runs `agents-bunker doctor secrets`
-- THEN a warning names the file, says that an agent can read it, and shows the line `!.env.local` for `jail.show`
+- WHEN the user runs `agents-bunker doctor secrets`, adds the line that it shows, and runs it again
+- THEN a warning names the file, says that an agent can read it, and shows the line `!.env.local` for `jail.show`. The second time, no warning names the file
 
 Verify: `cargo nextest run --test acceptance -E 'test(=doctor::secret_names_in_projects_warn)'`
 
