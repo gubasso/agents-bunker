@@ -29,9 +29,9 @@ The user name and the password of that address are fixed values that are no secr
 
 #### Scenario: Copy a file
 
-- GIVEN `services.nextcloud` is a storage service
+- GIVEN `services.nextcloud` is a storage service with an encrypted remote, and the gateway starts with the variable of rclone that turns off the encryption of names for this remote
 - WHEN a session puts a file at the address and gets it again
-- THEN both files are equal
+- THEN both files are equal, and the name of the file in the storage is encrypted
 
 Verify: `cargo nextest run --test acceptance -E 'test(=storage::storage_is_a_local_webdav_address)'`
 
@@ -51,6 +51,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=storage::any_remote_of_rc
 
 The jail MUST hide the rclone configuration that a storage service uses, by `tokens:secret-file-is-hidden-in-the-jail`.
 
+This is the file of `rclone_config`. The program gives its path to rclone in each call, because rclone by itself looks in more than one place, and the file in use must be the hidden one. The user documentation says to set `rclone_config` where the file is in another place.
+
 #### Scenario: Read the encryption key
 
 - GIVEN a storage service is enabled, and `jail.show` opens the folder of the rclone configuration of the user
@@ -63,7 +65,9 @@ Verify: `cargo nextest run --test acceptance -E 'test(=storage::storage_secrets_
 
 If the remote of a storage service is not encrypted and `encrypted` is not `false`, then the program MUST reject the configuration and name the key.
 
-A remote counts as encrypted only where it encrypts the content, the file names, and the folder names, and has a salt. The [interface contract](./SPEC-storage/interface-contract.md#an-encrypted-remote) names the settings of rclone. The message names each part that is missing. It says that a change of these settings makes the files that are already in the remote unreadable. The user documentation says that a later change of `filename_encoding`, of the password, or of the salt makes the files that are already there unreadable through that remote, and that `agents-bunker doctor` does not name it. With `encrypted = false`, the program accepts any other remote. Where the program cannot read the configuration of rclone, the check `storage-encrypted` fails and names the file.
+A remote counts as encrypted only where it encrypts the content, the file names, and the folder names, and has a salt. The [interface contract](./SPEC-storage/interface-contract.md#an-encrypted-remote) names the settings of rclone. The message names each part that is missing. It says that a change of these settings makes the files that are already in the remote unreadable. The user documentation says that a later change of `filename_encoding`, of the password, or of the salt makes the files that are already there unreadable through that remote, and that `agents-bunker doctor` does not name it. With `encrypted = false`, the program accepts any other remote. Where the program cannot read the configuration of rclone, the check `storage-encrypted` fails and names the file. It also names `RCLONE_PASSWORD_COMMAND` as one possible way out, and does not find out if the file is encrypted.
+
+Only that file decides the settings. So the program starts rclone, also for a check, with no variable whose name begins with `RCLONE_`, because rclone prefers such a variable to an entry of the file. The one exception is `RCLONE_PASSWORD_COMMAND`. The user documentation says that the settings of rclone belong in its file, because the program ignores each other variable of rclone. It also says that an encrypted configuration file of rclone needs `RCLONE_PASSWORD_COMMAND`, which names a command that prints its password, and that the gateway does not get a variable that only a shell sets.
 
 #### Scenario: A plain remote
 

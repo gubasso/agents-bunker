@@ -9,7 +9,6 @@
   - [`services:each-action-is-a-setting` — Each action is a setting](#serviceseach-action-is-a-setting--each-action-is-a-setting)
   - [`services:reads-pass-by-default` — A read passes by default](#servicesreads-pass-by-default--a-read-passes-by-default)
   - [`services:writes-need-a-listed-project` — A write needs a listed project](#serviceswrites-need-a-listed-project--a-write-needs-a-listed-project)
-  - [`services:setting-never-exceeds-the-credential` — A setting never exceeds the credential](#servicessetting-never-exceeds-the-credential--a-setting-never-exceeds-the-credential)
   - [`services:git-servers-over-ssh-are-served` — A git server over SSH is served with no key in the jail](#servicesgit-servers-over-ssh-are-served--a-git-server-over-ssh-is-served-with-no-key-in-the-jail)
   - [`services:locked-key-comes-from-the-ssh-agent` — A locked key comes from the ssh-agent of the user](#serviceslocked-key-comes-from-the-ssh-agent--a-locked-key-comes-from-the-ssh-agent-of-the-user)
   - [`services:refused-push-never-reaches-an-ssh-server` — A refused push never reaches an SSH server](#servicesrefused-push-never-reaches-an-ssh-server--a-refused-push-never-reaches-an-ssh-server)
@@ -109,27 +108,23 @@ A project name can end in `/*` to list every project of an owner. For each actio
 
 Verify: `cargo nextest run --test acceptance -E 'test(=services::writes_need_a_listed_project)'`
 
-### `services:setting-never-exceeds-the-credential` — A setting never exceeds the credential
-
-Where a setting allows an action that the credential cannot do, the program MUST name that limit in the refusal of `agents-bunker service test`.
-
-#### Scenario: A push with a read-only key
-
-- GIVEN `push` is `true` for a git server, and its key has read access only
-- WHEN the user runs `agents-bunker service test <name> --project <project>`
-- THEN the output says that the server refuses the push of this key
-
-Verify: `cargo nextest run --test acceptance -E 'test(=services::setting_never_exceeds_the_credential)'`
-
 ### `services:git-servers-over-ssh-are-served` — A git server over SSH is served with no key in the jail
 
 Where a service has an `ssh://` address and a `key`, the gateway MUST log in to the server on the host and give the agent the repository at a local HTTP address.
+
+Where the server refuses the key or the repository, the gateway answers 403 with a text that names the server. A repository that does not exist counts as refused. The text says that this server refused the key or the repository, and that no setting of agents-bunker did. This holds for a push too, where the key can only read.
 
 #### Scenario: A bare server
 
 - GIVEN a service uses the template `git` with an `ssh://` address and a key, and `jail.show` opens the folder of the key
 - WHEN an agent runs `git clone` with the SSH address of the server, and then a program of the host replaces the key file
 - THEN the clone passes, and the key file is not in the jail, before and after the change
+
+#### Scenario: A repository that the key cannot read
+
+- GIVEN a service uses the template `git` with an `ssh://` address, and the server refuses its key for `tools/bar.git`
+- WHEN an agent runs `git fetch` in a clone of it
+- THEN the fetch fails with the status 403, and the text names the server, says that it refused the key or the repository, and names no setting
 
 Verify: `cargo nextest run --test acceptance -E 'test(=services::git_servers_over_ssh_are_served)'`
 
@@ -257,13 +252,25 @@ Verify: `cargo nextest run --test acceptance -E 'test(=services::explain_decides
 
 ### `services:test-sends-one-request` — Service test sends one real read
 
-When the user runs `agents-bunker service test <name>`, the program MUST send one harmless request through the gateway and exit with 0 only when the service gives the expected answer.
+When the user runs `agents-bunker service test <name>`, the program MUST send one read through the gateway and exit with 0 only when the service gives the expected answer.
+
+The output of a test that passed says only that the service answers this read. The user documentation says so, and that the server refuses the first push where the credential can only read.
+
+Where the `path` of `test` in the service file holds `{project}`, as for a git server, `--project` names a repository of the service, in the form of the clone address, with `.git` where that has it. Without `--project`, the command sends nothing and exits with 64, and the message shows the whole command, `agents-bunker service test <name> --project <repository>`. For each other service, `--project` is a usage error, and the message says that this service needs no project and shows the command without it. For a service with `{project}`, an answer 403 or 404 of the server means that the repository does not exist, or that the server or the credential does not allow this read, and the output says so. Over SSH, the output gives the text of `services:git-servers-over-ssh-are-served` in its place. After such a test that passed over HTTPS, the text output also says that it does not prove the token where the repository is public. Where a setting refuses the read, the output names that setting, and says that the gateway refused it and not the service.
+
+A read can change one kind of server. Where a gitolite server gives the key the right `C` for a name that does not exist, a read of this name, such as a clone, can create an empty repository. So can this test after a typing mistake in `--project`. The user documentation states this risk, and that it comes from the public page of gitolite and was not tried. It says to take that right from the key that agents-bunker uses.
 
 #### Scenario: An expired token
 
 - GIVEN the token of Jira is expired
 - WHEN the user runs `agents-bunker service test jira`
 - THEN the exit code is 69, and the output says that the service refused the token
+
+#### Scenario: A git server that is tested with a repository
+
+- GIVEN the service `work` uses the template `git` with an `https://` address, and its token can read only `tools/foo.git`
+- WHEN the user runs `agents-bunker service test work`, then the same with `--project tools/foo.git`, then with `--project tools/bar.git`, and then with `--project tools/foo.git` and `services.work.allow.read = false`
+- THEN the first exits with 64 and shows the command with `--project`, and the second exits with 0 and names the limit of a public repository. The third exits with 69 and names `tools/bar.git`, and the last exits with 69 and names `services.work.allow.read`. The server receives nothing from the first and the last
 
 Verify: `cargo nextest run --test acceptance -E 'test(=services::test_sends_one_request)'`
 

@@ -20,6 +20,8 @@ The GitHub file asks for `settings.app_id` and `settings.installation_id` where 
 
 The files `github` and `gitlab` name a folder of `session.folders` for the configuration of `gh` and of `glab`, in `GH_CONFIG_DIR` and `GLAB_CONFIG_DIR`.
 
+The request `test` of the files `git` and `gitolite` is `GET /{project}/info/refs?service=git-upload-pack` with the status 200. It asks for the list of the refs, as the first request of a `git fetch` does.
+
 The file `github` has the local host `127.0.0.3`, a socket for `gh`, and `follow_redirects`. Each other shipped file uses `127.0.0.2`.
 
 The local address of `github` takes the REST requests of the API below `/api/v3/` and its GraphQL requests at `/api/graphql`.

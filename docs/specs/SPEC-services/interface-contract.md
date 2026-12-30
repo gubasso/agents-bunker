@@ -4,14 +4,14 @@ The public interface of `SPEC-services.md`.
 
 ## Commands and flags
 
-| Command                         | Flag or argument      | Value                                      | Default       | Rule                                            |
-| ------------------------------- | --------------------- | ------------------------------------------ | ------------- | ----------------------------------------------- |
-| `agents-bunker service list`    | `[name]`              | a service                                  | every service | `services:list-names-each-rule`                 |
-| `agents-bunker service explain` | `<method> <url>`      | a method and an address                    | required      | `services:explain-decides-without-sending`      |
-| `agents-bunker service explain` | `--body`              | the text of the body, which counts as JSON | empty         | `services:explain-decides-without-sending`      |
-| `agents-bunker service test`    | `<name>`              | a service                                  | required      | `services:test-sends-one-request`               |
-| `agents-bunker service test`    | `--project`           | a project of the service                   | none          | `services:setting-never-exceeds-the-credential` |
-| `agents-bunker service command` | `<name> <command...>` | a command of the server                    | required      | `services:server-commands-pass-by-name`         |
+| Command                         | Flag or argument      | Value                                      | Default                                                                                                          | Rule                                       |
+| ------------------------------- | --------------------- | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| `agents-bunker service list`    | `[name]`              | a service                                  | every service                                                                                                    | `services:list-names-each-rule`            |
+| `agents-bunker service explain` | `<method> <url>`      | a method and an address                    | required                                                                                                         | `services:explain-decides-without-sending` |
+| `agents-bunker service explain` | `--body`              | the text of the body, which counts as JSON | empty                                                                                                            | `services:explain-decides-without-sending` |
+| `agents-bunker service test`    | `<name>`              | a service                                  | required                                                                                                         | `services:test-sends-one-request`          |
+| `agents-bunker service test`    | `--project`           | a project of the service                   | none. Required where `test.path` of the service file holds `{project}`, and a usage error for each other service | `services:test-sends-one-request`          |
+| `agents-bunker service command` | `<name> <command...>` | a command of the server                    | required                                                                                                         | `services:server-commands-pass-by-name`    |
 
 ## Configuration keys
 
@@ -71,7 +71,7 @@ The actions of the shipped files are in [their contract](../SPEC-shipped-files/i
 | `git.config`        | table of strings | no       | Git settings of the session                                                                                                                                                                                                                                                                                                                                                    |
 | `session.files`     | list of tables   | no       | `{ path, content }`, a client file that the jail shows. The names of `session.env` also stand in `content`, and `{settings.<key>}` for a value of the user. A line with a value that the user did not give is left out. In a folder of `session.folders`, the program writes the file new at the start of a session where a top-level key of `content` does not hold its value |
 | `session.folders`   | table of strings | no       | A variable and the name of its folder, such as `GH_CONFIG_DIR = "gh"`. The folder is `$XDG_DATA_HOME/agents-bunker/clients/<service>/<name>`                                                                                                                                                                                                                                   |
-| `test`              | table            | yes      | `{ method, path, status }`, the request of `service test`                                                                                                                                                                                                                                                                                                                      |
+| `test`              | table            | yes      | `{ method, path, status }`, the request of `service test`. `path` can hold a query, and `{project}` for the value of `--project`                                                                                                                                                                                                                                               |
 
 An entry of `upstreams`, by `gateway:one-port-serves-each-part-of-a-service`:
 
