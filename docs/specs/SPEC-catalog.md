@@ -98,7 +98,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=catalog::list_shows_each_
 
 ### `catalog:broken-entry-is-named` — A broken entry is named
 
-If a catalog file in use or an agent file holds an error, then the program MUST reject the configuration and name the file and the line. An agent file counts also where it is not in use, because each one hides folders in each session.
+If a catalog file in use or an agent file holds an error, then the program MUST reject the configuration and name the file and the line. An agent file counts also where it is not in use, because each one hides folders and login files in each session.
 
 #### Scenario: A rule with no reason
 
