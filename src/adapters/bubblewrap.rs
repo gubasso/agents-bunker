@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
-use landlock::{Ruleset, RulesetAttr as _, RulesetError, Scope};
+use landlock::{BitFlags, Ruleset, RulesetAttr as _, RulesetError, RulesetStatus, Scope};
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::fs::{
     CWD, MemfdFlags, Mode, OFlags, ResolveFlags, memfd_create, mkdirat, openat, openat2,
@@ -66,6 +66,8 @@ pub struct Start<'a> {
     /// The command has its own terminal session, so the kernel does not tell it
     /// about a new size of the window.
     pub forwards_size: bool,
+    /// The command can send a signal to each process of the user.
+    pub opens_signals: bool,
 }
 
 /// The login token of the agent.
@@ -83,6 +85,8 @@ pub enum End {
     /// ended it.
     Status(u8),
     NotStarted,
+    /// The kernel cannot keep the signals of the command inside its session.
+    OpenSignals,
 }
 
 /// Why a command did not start.
@@ -142,8 +146,9 @@ impl Bubblewrap for HostBubblewrap {
     /// thread, and it ends only when the whole program ends.
     /// SATISFIES jail:jail-ends-with-its-parent
     fn run(&self, start: &Start<'_>) -> Result<End, Failure> {
-        // A kernel that cannot close the sockets starts the jail all the same.
-        let _ = close_abstract_sockets();
+        if !starts(start.opens_signals, &close_scopes(start.opens_signals)) {
+            return Ok(End::OpenSignals);
+        }
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
@@ -174,11 +179,25 @@ impl Bubblewrap for HostBubblewrap {
 }
 
 /// Closes each abstract socket that a process outside made, for this thread and
-/// for each process that it starts from now on.
+/// for each process that it starts from now on. The same holds for a signal to a
+/// process outside, except where the signals stay open.
 /// SATISFIES jail:host-sockets-are-closed
-fn close_abstract_sockets() -> Result<(), RulesetError> {
-    let rules = Ruleset::default().scope(Scope::AbstractUnixSocket)?;
-    rules.create()?.restrict_self().map(drop)
+/// SATISFIES jail:network-and-processes-are-shared
+fn close_scopes(opens_signals: bool) -> Result<RulesetStatus, RulesetError> {
+    let mut scopes = BitFlags::from(Scope::AbstractUnixSocket);
+    if !opens_signals {
+        scopes |= Scope::Signal;
+    }
+    let rules = Ruleset::default().scope(scopes)?;
+    Ok(rules.create()?.restrict_self()?.ruleset)
+}
+
+/// Decides if a session starts. The library gives no error for a kernel that
+/// cannot close a scope, only a status. With open signals, such a kernel starts
+/// the jail all the same.
+/// SATISFIES jail:failed-start-runs-nothing
+const fn starts(opens_signals: bool, status: &Result<RulesetStatus, RulesetError>) -> bool {
+    opens_signals || matches!(status, Ok(RulesetStatus::FullyEnforced))
 }
 
 /// The words of `bwrap`, and the setuid bit of its file as a possible cause.
@@ -488,6 +507,24 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     use super::*;
+
+    /// VERIFIES jail:failed-start-runs-nothing
+    /// VERIFIES jail:host-sockets-are-closed
+    #[test]
+    fn only_open_signals_start_on_a_kernel_with_no_scope() {
+        use RulesetStatus::{FullyEnforced, NotEnforced, PartiallyEnforced};
+        // No scope at all is an error of the library.
+        let error = || Ruleset::default().create().map(|_| NotEnforced);
+        for (status, expected) in [
+            (Ok(FullyEnforced), true),
+            (Ok(PartiallyEnforced), false),
+            (Ok(NotEnforced), false),
+            (error(), false),
+        ] {
+            assert_eq!(starts(false, &status), expected, "{status:?}");
+            assert!(starts(true, &status), "{status:?}");
+        }
+    }
 
     /// VERIFIES jail:run-returns-the-status-of-the-command
     #[test]

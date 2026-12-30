@@ -8,6 +8,7 @@
 - `git`, on the `PATH`.
 - A kernel that lets a user create user namespaces. A user namespace gives a program a view of its own without root.
 - A kernel with seccomp filters. Such a filter refuses named system calls to a program.
+- Linux 6.12 or later with Landlock on. Landlock is the part of the kernel that keeps the signals of a session inside it. With an older kernel or with Landlock off, set [`jail.processes`](#signals) to `manage`. A session there can end each of your programs and reach the abstract sockets of the host.
 
 If the jail cannot start, the program exits with 70, names the cause, and runs nothing. This also happens in these cases:
 
@@ -17,6 +18,7 @@ If the jail cannot start, the program exits with 70, names the cause, and runs n
 - A path of `jail.write` does not exist, and it is not inside a folder of `jail.projects`.
 - A line of `jail.show` or `jail.write` starts with a variable that is set and names no existing folder.
 - The start folder is outside `jail.projects`, and no list opens it, or a `!` line hides it.
+- The kernel cannot keep the signals of a session inside it, and `jail.processes` is not `manage`.
 
 ## What a session sees
 
@@ -230,6 +232,24 @@ The jail does not cover a terminal that takes commands from the output of a prog
 
 These facts come from the public documentation of the programs and are not measured.
 
+## Signals
+
+A signal tells a program to end, to stop, or to do another action. A session sees each process of the host, and `jail.processes` decides to which ones a command can send a signal:
+
+- `see`, the default: only to the processes of its own session. These include the `agents-bunker` that started the session, so a command can end its own session.
+- `manage`: to each process of your user, on the host and in another jail.
+
+`projects."<folder>".processes` replaces this value for one project:
+
+```toml
+[projects."~/Projects/foo"]
+processes = "manage"
+```
+
+A change applies to the next session. If a session starts `agents-bunker run` again, the second command keeps the mode of the session.
+
+With `see`, a signal to a process outside fails with `Operation not permitted`. Some tools send a signal to find out if a process still runs. A tool that takes the refusal for an ended process is then wrong. For such a tool, use `manage`.
+
 ## The key store of the kernel
 
 The Linux kernel can hold keys for a user. A session would share that store with your shell, so the jail closes it. The system calls `add_key`, `request_key`, and `keyctl` fail there with `Function not implemented`.
@@ -247,7 +267,8 @@ Each of these risks stays open on purpose, because a stricter form makes the pro
 - The jail shares the network of the host. A command reaches the internet and each port of `127.0.0.1`. The reason is that agents, package managers, and development servers need the network. Give each local service that runs code its own login.
 - The jail shows the process table of the host. A command sees the name and the arguments of each process, so put no secret into a command line. It can open nothing of a process outside its jail: not the variables, the memory, the root folder, the current folder, or an open file. The reason is that tools find and watch processes by their number.
 - A process that a command leaves behind can go on after the session. It then keeps the private `/tmp` of the session in memory for as long as it runs. End such a process on the host, by its number.
-- A command can send a signal to each process of your user, on the host and in another jail. So it can end your other programs, for example with `pkill`, and unsaved work in them is then lost. This is not measured. Tell your agent to end a process by its number, and never by its name.
+- With `jail.processes` at `see`, a session can still end another program of your user: it can set a limit on the processor time of that program, and the kernel then ends it.
+- With `jail.processes` at `manage`, a command can send a signal to each process of your user, on the host and in another jail. So it can end your other programs, for example with `pkill`, and unsaved work in them is then lost. Tell your agent to end a process by its number, and never by its name.
 - `/etc`, `/var`, `/opt`, and `/nix` show each file there that your user can read. The reason is that programs need these folders. If one of these files holds a secret, hide its folder with a `!` line of `jail.show`.
 
 ### Hidden and closed paths
@@ -302,7 +323,7 @@ The jail closes a socket file that a removed variable names. If the variable nam
 
 An abstract socket has a name and no file, so no closed path guards it. An X server can have one. The jail closes each abstract socket that a process outside made, with three limits:
 
-- A kernel older than Linux 6.12 cannot do it. The session then starts, and that way stays open.
+- A kernel older than Linux 6.12, or one with Landlock off, cannot do it. A session then starts only with `jail.processes` at `manage`, and that way stays open.
 - A service that a client reaches only over such a socket does not work in a session.
 - A `bwrap` with the setuid bit is not proven. Where such a `bwrap` does not start, use one without that bit.
 

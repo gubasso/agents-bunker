@@ -378,6 +378,16 @@ fn unknown_key_is_an_error() {
             "tools = [\"no-such-tool\"]\n".to_owned(),
         ),
         (
+            "processes =",
+            "jail.processes",
+            format!("[jail]\nprocesses = \"{planted}\"\n"),
+        ),
+        (
+            "processes =",
+            "processes",
+            format!("[projects.\"~/Projects/foo\"]\nprocesses = \"{planted}\"\n"),
+        ),
+        (
             "[services.work]",
             "services.work.url",
             format!("[services.work]\ntemplate = \"jira\"\ntoken = {token}\n"),
@@ -718,7 +728,8 @@ fn context_comes_from_the_folder() {
     let (_, token) = token_file(&fx, "both");
     fx.config(&format!(
         "[services.github]\ntoken = {token}\n[services.github.projects.\"acme/foo\"]\nallow.push = true\n\
-         [services.gitlab]\ntoken = {token}\n[services.gitlab.projects.\"acme/foo\"]\nallow.push = true\n"
+         [services.gitlab]\ntoken = {token}\n[services.gitlab.projects.\"acme/foo\"]\nallow.push = true\n\
+         [projects.\"~/Projects/foo\"]\nprocesses = \"manage\"\n"
     ));
     let clone = fx.repository("~/Projects/foo");
     let origin = "https://github.com/acme/foo.git";
@@ -765,6 +776,13 @@ fn context_comes_from_the_folder() {
         context(&["--general"]),
         json!({ "project": null, "repository": null, "service": null })
     );
+
+    fx.git(
+        &clone,
+        &["worktree", "add", "-q", "-b", "fix", "../foo@fix"],
+    );
+    let fix = fx.path("~/Projects/foo@fix");
+    assert_eq!(get(&fix, "jail.processes", &[]), "\"manage\"");
 
     // A git hook has this variable, and the folder decides.
     let list = fx.ab(&["config", "list", "--json"]).dir(&clone);
@@ -911,6 +929,66 @@ pub fn server_in(fx: &Fixture, folder: &Path) -> String {
 /// A project table that sets `TEST_SERVER`.
 pub fn server_table(folder: &str, value: &str) -> String {
     format!("[projects.\"{folder}\".env]\nTEST_SERVER = \"{value}\"\n")
+}
+
+/// VERIFIES config:context-comes-from-the-folder
+/// VERIFIES config:list-shows-values-and-sources
+#[test]
+fn processes_of_a_project_print_as_the_key_for_all() {
+    let fx = Fixture::new();
+    let foo = fx.repository("~/Projects/foo");
+    let bar = fx.repository("~/Projects/bar");
+    fx.git(&foo, &["worktree", "add", "-q", "-b", "fix", "../foo@fix"]);
+    let fix = fx.path("~/Projects/foo@fix");
+    let table = "[projects.\"~/Projects/foo\"]\nprocesses = \"manage\"\n";
+    let found = |folder: &Path, command: &[&str]| {
+        let found = lines(fx.ab(command).dir(folder).go()).into_iter();
+        let found = found.filter(|[_, _, value]| value.contains("processes"));
+        found.collect::<Vec<_>>()
+    };
+    let line = |level: &str, origin: &str, value: &str| {
+        let value = format!("jail.processes=\"{value}\"");
+        [level.to_owned(), origin.to_owned(), value]
+    };
+    let by_default = line("default", "-", "see");
+
+    let file = fx.config(table);
+    let origin = |text: &str| format!("{}:{}", file.display(), line_of(&fx, text));
+    let of_foo = line("project", &origin("manage"), "manage");
+    assert_eq!(found(&fix, &["config", "list"]), [of_foo]);
+    assert_eq!(
+        found(&bar, &["config", "list"]),
+        std::slice::from_ref(&by_default)
+    );
+    let object = fx
+        .ab(&["config", "list", "--json"])
+        .dir(&fix)
+        .go()
+        .exits(0)
+        .json();
+    assert_eq!(object["context"]["project"], json!(foo));
+    let settings = object["settings"].as_array().expect("the settings");
+    let setting = settings
+        .iter()
+        .find(|entry| entry["key"] == "jail.processes");
+    let setting = setting.expect("the key is in the list");
+    assert_eq!(
+        (&setting["value"], &setting["level"]),
+        (&json!("manage"), &json!("project"))
+    );
+
+    // The key of the table selects nothing, and the key for all shows each level.
+    let key = "projects.\"~/Projects/foo\".processes";
+    let wrong = fx.ab(&["config", "get", key]).dir(&fix).go().exits(64);
+    wrong.stderr_says(&["agents-bunker config options"]);
+    fx.config(&format!("[jail]\nprocesses = \"see\"\n{table}"));
+    let of_foo = line("project", &origin("manage"), "manage");
+    let of_all = line("user", &origin("see"), "see");
+    let get = ["config", "get", "jail.processes"];
+    assert_eq!(found(&fix, &get), std::slice::from_ref(&of_foo));
+    assert_eq!(found(&bar, &get), std::slice::from_ref(&of_all));
+    let get = [&get[..], &["--all-levels"]].concat();
+    assert_eq!(found(&fix, &get), [of_foo, of_all, by_default]);
 }
 
 /// VERIFIES config:context-comes-from-the-folder
@@ -1173,8 +1251,9 @@ fn get_shows_replaced_values() {
 /// VERIFIES config:options-lists-every-setting
 #[test]
 fn options_lists_every_setting() {
-    const JAIL: [&str; 7] = [
+    const JAIL: [&str; 8] = [
         "jail.env",
+        "jail.processes",
         "jail.projects",
         "jail.protected",
         "jail.protected_project_files",
@@ -1182,11 +1261,12 @@ fn options_lists_every_setting() {
         "jail.show",
         "jail.write",
     ];
-    const OTHERS: [&str; 26] = [
+    const OTHERS: [&str; 27] = [
         "version",
         "agents",
         "tools",
         "projects.\"<folder>\".env",
+        "projects.\"<folder>\".processes",
         "projects.\"<folder>\".large_files.tool",
         "projects.\"<folder>\".large_files.storage",
         "doctor.credential_paths",
@@ -1239,6 +1319,12 @@ fn options_lists_every_setting() {
     let projects = jail.iter().find(|line| line[0] == "jail.projects");
     let projects = projects.expect("the key is in the list");
     assert_eq!(projects[3], "[\"~/Projects\"]");
+    let processes = jail.iter().find(|line| line[0] == "jail.processes");
+    let processes = processes.expect("the key is in the list");
+    for value in ["see", "manage"] {
+        assert!(processes[2].contains(value), "{processes:?}");
+    }
+    assert_eq!(processes[3], "\"see\"");
 
     let object = fx.ab(&["config", "options", "--json"]).go().exits(0).json();
     let entries = object["options"].as_array().expect("the options");

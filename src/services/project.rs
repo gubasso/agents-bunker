@@ -154,6 +154,8 @@ allow.push = true
 EDITOR = "ed"
 [projects."$WORK/bar".env]
 BAR = "1"
+[projects."~/Projects/foo"]
+processes = "manage"
 "#;
     const WORK: &str = r#"version = 1
 description = "A service"
@@ -358,6 +360,11 @@ env = { EDITOR = "hammer", HAMMER = "{gateway_url}" }
             ("jail.env.EDITOR", &["user 4 \"vi\""]),
             ("jail.env", &[]),
             (
+                "jail.processes",
+                &["project 22 \"manage\"", "default - \"see\""],
+            ),
+            ("projects.\"~/Projects/foo\".processes", &[]),
+            (
                 "services.github.token",
                 &["user 6 { command = \"pass show github\" }"],
             ),
@@ -402,6 +409,7 @@ env = { EDITOR = "hammer", HAMMER = "{gateway_url}" }
         let git = FakeGit::default();
         let [plain, _] = output(CONFIG, &git, Some("/srv/work/bar"), false);
         assert_eq!(places(&plain, "session.env.BAR"), ["session 20 \"1\""]);
+        assert_eq!(places(&plain, "jail.processes"), ["default - \"see\""]);
         assert_eq!(places(&plain, "session.env.EDITOR").len(), 2);
 
         let config = "version = 1\n[services.work]\nurl = \"https://work.example\"\nport = 20002\nkey_created = 2026-01-31\n";

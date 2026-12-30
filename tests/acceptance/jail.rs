@@ -12,7 +12,8 @@ use std::time::Instant;
 
 use crate::support::fixture::{RAN, RUNS, Start, host_with_other_etc, kill, test_tool};
 use crate::support::http::{Answer, Server};
-use crate::support::process::{LIMIT, Running, Session, signal};
+use crate::support::process::{LIMIT, Running, Session, process_file, signal};
+use crate::support::terminal::Terminal;
 use crate::support::{Fixture, until};
 
 /// The path of the configuration file.
@@ -217,6 +218,51 @@ fn failed_start_runs_nothing() {
         .exits(70)
         .stderr_says(&["bwrap", oldest]);
     assert!(!project.join("ran").exists(), "the command ran");
+}
+
+/// VERIFIES jail:failed-start-runs-nothing
+#[test]
+fn kernel_that_cannot_scope_signals_needs_manage() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    // A kernel with no Landlock does not know the call that creates a ruleset,
+    // and one where Landlock is off does not support it.
+    for (error, cause) in [(38, "kernel"), (95, "landlock")] {
+        // A filter for `bwrap`: it loads the number of the call, and gives the
+        // error for that call, which has the same number on each architecture.
+        let filter = [
+            (0x20_u16, 0_u8, 0, 0_u32),
+            (0x15, 0, 1, 444),
+            (0x06, 0, 0, 0x0005_0000 + error),
+            (0x06, 0, 0, 0x7fff_0000),
+        ]
+        .map(|(code, yes, no, value)| {
+            [&code.to_ne_bytes()[..], &[yes, no], &value.to_ne_bytes()].concat()
+        });
+        let file = fx.path("filter");
+        fs::write(&file, filter.concat()).expect("the filter");
+        let line = format!(
+            "exec bwrap --dev-bind / / --seccomp 9 -- \"$@\" 9<{}",
+            file.display()
+        );
+        let start = || {
+            let outer = ["sh", "-c", &line, "sh"].map(str::to_owned);
+            let start = fx.ab(&["run", "--", "touch", "ran"]).dir(&project);
+            start.under(outer.to_vec()).go()
+        };
+
+        fx.config("");
+        let outcome = start().exits(70);
+        assert!(!project.join("ran").exists(), "the command ran");
+        let text = outcome.stderr.to_lowercase();
+        for word in [cause, "manage"] {
+            assert!(text.contains(word), "no {word}: {outcome:#?}");
+        }
+
+        fx.config("[jail]\nprocesses = \"manage\"\n");
+        start().exits(0);
+        fs::remove_file(project.join("ran")).expect("the command ran");
+    }
 }
 
 /// VERIFIES jail:failed-start-runs-nothing
@@ -2518,35 +2564,127 @@ ls "$3""#;
 #[test]
 fn processes_outside_the_jail_are_closed() {
     let fx = Fixture::new();
-    let project = fx.repository("~/Projects/foo");
-    let host = spawn(fx.start(&["sleep", "7531"]).command());
-    let mut second = fx.session(fx.repository("~/Projects/bar"));
-    let (code, other) = second.run("echo $$");
-    assert_eq!(code, 0, "{other}");
-
-    // The test reads this link only, and opens no file of a process. The kernel
-    // asks for the same access as for the environment and the open files.
-    let script = "sleep 7531 & for process in $1 $2 $!; do LC_ALL=C readlink -v /proc/$process/ns/user 2>&1; done; kill $!";
-    let argv = [
-        "run",
-        "--",
-        "sh",
-        "-c",
-        script,
-        "sh",
-        &host.0.id().to_string(),
-        other.trim(),
-    ];
-    let outcome = fx.ab(&argv).dir(&project).go();
-
-    let lines: Vec<&str> = outcome.stdout.lines().collect();
-    let [first, next, own] = lines[..] else {
-        panic!("not three lines: {outcome:#?}");
+    let foo = fx.repository("~/Projects/foo");
+    let bar = fx.repository("~/Projects/bar");
+    let mut second = fx.session(fx.repository("~/Projects/other"));
+    // A process that ended has no command line, also before its parent reads its
+    // status.
+    let runs = |pid: &str| {
+        let pid = pid.parse().expect("a process id");
+        !process_file(pid, "cmdline").is_empty()
     };
-    for line in [first, next] {
-        assert!(line.ends_with("Permission denied"), "{outcome:#?}");
+
+    // The value of a project replaces the one for all sessions in both directions.
+    for config in [
+        "[jail]\nprocesses = \"see\"\n[projects.\"~/Projects/bar\"]\nprocesses = \"manage\"\n",
+        "[jail]\nprocesses = \"manage\"\n[projects.\"~/Projects/foo\"]\nprocesses = \"see\"\n",
+    ] {
+        fx.config(config);
+        let host = spawn(fx.start(&["sleep", "7531"]).command());
+        let (code, other) = second.run("sleep 7531 >/dev/null & echo $!");
+        assert_eq!(code, 0, "{other}");
+        let outside = [host.0.id().to_string(), other.trim().to_owned()];
+        let session = |project: &Path, script: &str| {
+            let argv = [
+                "run",
+                "--",
+                "sh",
+                "-c",
+                script,
+                "sh",
+                &outside[0],
+                &outside[1],
+            ];
+            fx.ab(&argv).dir(project).go()
+        };
+
+        // The test reads this link only, and opens no file of a process. The kernel
+        // asks for the same access as for the environment and the open files.
+        let see = "export LC_ALL=C; sleep 7531 & own=$!
+            for process in $1 $2 $own; do readlink -v /proc/$process/ns/user 2>&1; done
+            for process in $1 $2 $own; do kill -s TERM $process 2>&1 && echo sent; done
+            wait $own; echo $?";
+        let outcome = session(&foo, see);
+        let lines: Vec<&str> = outcome.stdout.lines().collect();
+        let [first, next, own, signals @ .., sent, status] = &lines[..] else {
+            panic!("too few lines: {outcome:#?}");
+        };
+        for line in [first, next] {
+            assert!(line.ends_with("Permission denied"), "{outcome:#?}");
+        }
+        assert!(own.starts_with("user:["), "{outcome:#?}");
+        assert_eq!(signals.len(), 2, "{outcome:#?}");
+        for line in signals {
+            assert!(line.ends_with("Operation not permitted"), "{outcome:#?}");
+        }
+        assert_eq!([*sent, *status], ["sent", "143"], "{outcome:#?}");
+        assert!(outside.iter().all(|pid| runs(pid)), "a process ended");
+
+        // A start inside the jail keeps the mode, also in a project with another one.
+        let manage =
+            "kill -s TERM $1 && cd ~/Projects/foo && \"$AB\" run -- sh -c \"kill -s TERM $2\"";
+        session(&bar, manage).exits(0);
+        until(LIMIT, "both processes end", || {
+            (!outside.iter().any(|pid| runs(pid))).then_some(())
+        });
     }
-    assert!(own.starts_with("user:["), "{outcome:#?}");
+}
+
+/// VERIFIES jail:network-and-processes-are-shared
+#[test]
+fn signals_reach_the_own_session() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let mut session = fx.session(&project);
+    // The second command and the start inside the jail did not start the process.
+    let (code, pid) = session.run("sleep 7531 >/dev/null & echo $!");
+    assert_eq!(code, 0, "{pid}");
+    let pid = pid.trim();
+    for command in [
+        format!("kill -s 0 {pid}"),
+        format!("\"$AB\" run -- sh -c 'kill -s 0 {pid}'"),
+    ] {
+        assert_eq!(session.run(&command), (0, String::new()), "{command}");
+    }
+
+    // The shell becomes the program, so its number is the one of the program.
+    let line = "exec \"$AB\" run -- sh -c \"kill -s 0 $$\"";
+    fx.start(&["sh", "-c", line]).dir(&project).go().exits(0);
+}
+
+/// VERIFIES jail:network-and-processes-are-shared
+#[test]
+fn stopped_command_gives_the_terminal_back() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    // The program stops its own group, as an editor does after ctrl-z.
+    let stops = "#!/bin/sh\necho up > up\nkill -s TSTP 0\necho on > on\n";
+    fx.script(project.join("stops"), stops);
+    let shell = "cd ~/Projects/foo && exec bash --noprofile --norc -i";
+    let mut terminal = Terminal::shell(&fx, shell);
+    terminal.type_line("\"$AB\" run -- ./stops");
+    until(LIMIT, "the command runs", || {
+        project.join("up").exists().then_some(())
+    });
+
+    // The shell reads this line only after the program stopped.
+    terminal.type_line("echo back-$((6*7))");
+    terminal.wait_for("back-42");
+    // The shell sees only its own child, and the others can stop a moment later.
+    until(LIMIT, "each process of the job stops", || {
+        let mut job = fx.processes();
+        job.retain(|(_, line)| line.ends_with("./stops"));
+        let stopped = |pid| process_file(pid, "stat").contains(") T ");
+        (job.len() > 1 && job.iter().all(|&(pid, _)| stopped(pid))).then_some(())
+    });
+    assert!(!project.join("on").exists(), "the command did not stop");
+
+    terminal.type_line("fg");
+    until(LIMIT, "the command goes on", || {
+        project.join("on").exists().then_some(())
+    });
+    terminal.type_line("exit 0");
+    assert_eq!(terminal.end().0, 0);
 }
 
 /// VERIFIES jail:jail-ends-with-its-parent

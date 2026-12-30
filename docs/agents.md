@@ -211,6 +211,22 @@ All of this also holds for the folder that `CLAUDE_CONFIG_DIR` names.
 - A session can read and change the conversations and the memory of all projects, and a conversation can hold a secret. A later session reads the change, also one on the host. If you resume a conversation, Claude Code also restores its scheduled prompts and answers them with no new word from you.
 - Claude Code trusts the main folder of the repository without a question.
 
+## Messages between sessions of Claude Code
+
+By default, two sessions of Claude Code in two jails do not reach each other, because the runtime folder of each jail is private. If your sessions send messages, open these two folders:
+
+```toml
+[jail]
+write = ["$XDG_RUNTIME_DIR/cc-socks/", "~/.claude/sessions/"]
+```
+
+If you set `CLAUDE_CONFIG_DIR`, write that folder in place of `~/.claude`. Then run `agents-bunker setup --yes`, which creates both folders. Run it again after each login to the host, because the first folder is gone then. Without that folder, no session starts.
+
+The two lines count for the sessions of all projects, and they have a price:
+
+- Each session with both lines can steer each other one.
+- Such a session can also steer each session of Claude Code outside a jail that uses the same folders. That session has no jail, so a message can lead it to run a command on the host, as far as its own permissions allow.
+
 ## The login of a Console account
 
 Each session hides the logins of a Console account, in `~/.config/anthropic/credentials` and in the folder `credentials` of `ANTHROPIC_CONFIG_DIR`. If this is your only login of Claude Code, a session has none. Give a login token in the variable `CLAUDE_CODE_OAUTH_TOKEN`.

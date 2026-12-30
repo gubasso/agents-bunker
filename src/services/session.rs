@@ -8,6 +8,7 @@ use crate::adapters::bubblewrap::{Bubblewrap, Cause, End, Failure, Start, Token,
 use crate::catalog::check::Agent;
 use crate::catalog::entries::{Catalog, Kind};
 use crate::catalog::types::AgentFile;
+use crate::config::types::Processes;
 use crate::config::values::{Scope, Values};
 use crate::context::{Context, JAIL};
 use crate::domain::key::printable;
@@ -141,9 +142,12 @@ pub fn start(
         token: token.as_ref(),
         empty: &empty,
         forwards_size,
+        opens_signals: values.processes() == Processes::Manage,
     };
-    if let End::Status(status) = bubblewrap.run(&start).map_err(failed)? {
-        return Ok(status);
+    match bubblewrap.run(&start).map_err(failed)? {
+        End::Status(status) => return Ok(status),
+        End::OpenSignals => return Err(open_signals()),
+        End::NotStarted => {}
     }
     Err(match bubblewrap.explain(&start).map_err(failed)? {
         Cause::NoCommand => no_command(command, false),
@@ -187,6 +191,20 @@ pub fn no_command(command: &[OsString], is_there: bool) -> AppError {
         AppError::NotExecutable(name)
     } else {
         AppError::NoCommand(name)
+    }
+}
+
+/// The error for a kernel that cannot keep the signals of a session inside it.
+/// SATISFIES jail:failed-start-runs-nothing
+fn open_signals() -> AppError {
+    AppError::Jail {
+        message: "the kernel cannot keep the signals of a session inside it, because it is \
+            older than Linux 6.12 or Landlock is off"
+            .to_owned(),
+        next:
+            "use Linux 6.12 or later with Landlock on, or set `jail.processes` to `manage`, and a \
+            session can then end your other programs"
+                .to_owned(),
     }
 }
 
@@ -1376,6 +1394,7 @@ mod tests {
         command: Vec<OsString>,
         token: Option<(String, OsString)>,
         forwards_size: bool,
+        opens_signals: bool,
     }
 
     /// A `bwrap` that starts nothing.
@@ -1427,6 +1446,7 @@ mod tests {
                     .token
                     .map(|token| (token.variable.clone(), token.value.clone())),
                 forwards_size: start.forwards_size,
+                opens_signals: start.opens_signals,
             });
             Ok(self.end)
         }
@@ -3998,6 +4018,29 @@ mod tests {
         assert!(refused.to_string().contains("/h/none"), "{refused}");
     }
 
+    /// VERIFIES jail:network-and-processes-are-shared
+    #[test]
+    fn the_value_of_the_project_decides_about_signals() {
+        for (jail, project, opens) in [
+            (None, None, false),
+            (Some("see"), None, false),
+            (Some("manage"), None, true),
+            (None, Some("manage"), true),
+            (Some("manage"), Some("see"), false),
+        ] {
+            let line = |value: Option<&str>| {
+                value.map_or_else(String::new, |value| format!("processes = {value:?}\n"))
+            };
+            let config = format!(
+                "[jail]\n{}[projects.\"~/Projects/foo\"]\n{}",
+                line(jail),
+                line(project)
+            );
+            let given = start_in(&user(&config), FOO, &[]).expect("a start");
+            assert_eq!(given.opens_signals, opens, "{config}");
+        }
+    }
+
     /// VERIFIES jail:run-returns-the-status-of-the-command
     /// VERIFIES jail:failed-start-runs-nothing
     #[test]
@@ -4011,6 +4054,7 @@ mod tests {
             (End::NotStarted, Cause::NotExecutable, 126),
             (End::NotStarted, Cause::Unknown, 70),
             (End::NotStarted, Cause::NoJail("no".to_owned()), 70),
+            (End::OpenSignals, Cause::NoCommand, 70),
         ] {
             let bubblewrap = FakeBubblewrap::new(end, cause);
             let result = start(
@@ -4021,6 +4065,10 @@ mod tests {
                 None,
                 &["a".into()],
             );
+            if let (End::OpenSignals, Err(why)) = (end, &result) {
+                assert!(why.to_string().contains("Linux 6.12"), "{why}");
+                assert!(why.next().contains("`manage`"), "{why}");
+            }
             let code = result.unwrap_or_else(|why| why.exit().code());
             assert_eq!(code, expected);
         }

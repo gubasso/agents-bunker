@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use toml::{Table, Value};
 
-use super::types::{Config, Format, Service};
+use super::types::{Config, Format, Processes, Service};
 use crate::catalog::check::InUse;
 use crate::catalog::entries::{Catalog, Kind};
 use crate::catalog::types::{LocalHost, ServiceFile};
@@ -223,6 +223,15 @@ impl Values {
             variables,
         }
     }
+
+    /// The value of `jail.processes` in use.
+    pub fn processes(&self) -> Processes {
+        let mut settings = self.settings.iter();
+        let entry = settings.find(|entry| entry.key.0 == ["jail", "processes"]);
+        let place = entry.and_then(|entry| entry.places.first());
+        let value = place.and_then(|place| place.value.clone().try_into().ok());
+        value.unwrap_or_default()
+    }
 }
 
 /// A file with its values.
@@ -335,6 +344,17 @@ impl<'a> Listed<'a> {
             file.place(path, Level::Default)
         };
         let places = match *path {
+            // The line of `jail.processes` shows it.
+            ["projects", _, "processes"] => return,
+            ["jail", "processes"] => {
+                let tables = self.scope.tables().iter();
+                let of_project = tables.filter_map(|table| {
+                    let path = ["projects", table, "processes"];
+                    self.file.place(&path, Level::Project)
+                });
+                let default = default.map(of_program);
+                of_project.chain(user).chain(default).collect()
+            }
             ["projects", ..] => {
                 let Some(place) = self.file.place(path, Level::Project) else {
                     // The project shows only what the configuration holds.

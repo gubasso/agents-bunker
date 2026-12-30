@@ -173,6 +173,14 @@ mod tests {
                 "jail.env\ttable of strings\tvariable names and values\t{}\tThe variables that each session gets.",
             ),
             (
+                "jail.processes",
+                "jail.processes\tstring\t\"see\", \"manage\"\t\"see\"\tLets a session only see the processes outside of it, or also manage them with signals.",
+            ),
+            (
+                "projects.a.processes",
+                "projects.\"<folder>\".processes\tstring\t\"see\", \"manage\"\t-\tReplaces `jail.processes` for this project.",
+            ),
+            (
                 "services.a.encrypted",
                 "services.<name>.encrypted\tboolean\ttrue, false\ttrue\tRequires that the remote is encrypted.",
             ),

@@ -98,6 +98,17 @@ pub struct Jail {
     /// The variables that each session gets.
     #[schemars(extend("x-accepted" = "variable names and values"))]
     pub env: BTreeMap<String, String>,
+    /// Lets a session only see the processes outside of it, or also manage them with signals.
+    pub processes: Processes,
+}
+
+// A comment on a value would take the list of the accepted values away.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Processes {
+    #[default]
+    See,
+    Manage,
 }
 
 impl Default for Jail {
@@ -110,6 +121,7 @@ impl Default for Jail {
             protected: Vec::new(),
             remove_env: Vec::new(),
             env: BTreeMap::new(),
+            processes: Processes::default(),
         }
     }
 }
@@ -310,6 +322,8 @@ pub struct Project {
     /// The variables that a session in this project gets.
     #[schemars(extend("x-accepted" = "variable names and values"))]
     pub env: BTreeMap<String, String>,
+    /// Replaces `jail.processes` for this project.
+    pub processes: Option<Processes>,
     pub large_files: LargeFiles,
 }
 
