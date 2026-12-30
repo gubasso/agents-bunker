@@ -37,8 +37,8 @@ The jail MUST show the folders of `jail.projects` read-only, except for the writ
 #### Scenario: A projects folder behind a link that a session can change
 
 - GIVEN the agent file in use opens `~/x` for writing, `~/x/ext` is a link to `~/private`, which holds `a.key`, and `jail.projects` is `["~/Projects", "~/x/ext"]`
-- WHEN the user starts that agent in `~/Projects/foo`, and it wants to read `~/private/a.key`
-- THEN the exit code is 78, stderr names `~/x/ext`, `~/private`, and the line of `jail.projects`, and no command reads the file
+- WHEN the user starts that agent in `~/Projects/foo`, and it wants to read `~/private/a.key`. Then the user runs `true` there with no agent, where `~/Projects/bar/ext` is the same link and stands in the list in place of `~/x/ext`
+- THEN each exit code is 78, stderr names the link, `~/private`, and the line of `jail.projects`, and no command reads the file
 
 #### Scenario: A link that no list names
 
@@ -164,9 +164,9 @@ Verify: `cargo nextest run --test acceptance -E 'test(=write_set::sibling_worktr
 
 Where a line of `jail.write` opens a projects folder itself or paths inside it, the write set MUST hold each path that it matches when the session starts.
 
-A line that names the projects folder itself, such as `~/Projects/`, opens the whole folder, also another projects folder inside it, wherever in the projects the session starts. The rules on the git hooks, the protected folders, the `!` lines, and the hidden places hold in it as for each other opened path. A line that matches at each depth, such as `*.ws/`, acts in the projects by the [contract of the jail](./SPEC-jail/interface-contract.md#a-line-of-show-or-write). Each other line opens something there only where its part before the first segment with a wildcard names a projects folder or a place inside one. So `~/`, `~/*/`, and `~/**/*.ws/` open nothing in `~/Projects`, by `write-set:projects-are-read-only`. The user documentation says so, and names the line for the projects folder as the way to open it. In each rule of this spec, `jail.write`, where it opens a path, also means the `write` of a catalog file in use, with the same limits. A missing path that this `write` names is still created, except behind a link below a projects folder, by `jail:missing-path-is-handled-by-its-kind`. The rules on the lines and their order are those of `jail:user-extends-the-layout`. The program looks for the matches only once, at the start.
+A line that names the projects folder itself, such as `~/Projects/`, opens the whole folder, also another projects folder inside it, wherever in the projects the session starts. The rules on the git hooks, the protected folders, the `!` lines, and the hidden places hold in it as for each other opened path. A line that matches at each depth, such as `*.ws/`, acts in the projects by the [contract of the jail](./SPEC-jail/interface-contract.md#a-line-of-show-or-write). Each other line opens something there only where its part before the first segment with a wildcard names a projects folder or a place inside one. So `~/`, `~/*/`, and `~/**/*.ws/` open nothing in `~/Projects`, by `write-set:projects-are-read-only`. The user documentation says so, and names the line for the projects folder as the way to open it. In each rule of this spec, `jail.write`, where it opens a path, also means the `write` of a catalog file in use, with the same limits. A missing path that this `write` names is still created, by `jail:missing-path-is-handled-by-its-kind`. The rules on the lines and their order are those of `jail:user-extends-the-layout`. The program looks for the matches only once, at the start.
 
-A path with a symbolic link below a projects folder matches no line that opens it, with or without a wildcard. For a `!` line with no wildcard, `jail:read-only-inside-writable` holds. A line that matches nothing adds nothing. A folder that the program cannot read is skipped with no message. Neither one stops the start.
+A path with a symbolic link below a projects folder matches no line that opens it, by `jail:links-stay-links`. For a `!` line with no wildcard, `jail:read-only-inside-writable` holds. A line that matches nothing adds nothing. A folder that the program cannot read is skipped with no message. Neither one stops the start.
 
 #### Scenario: Every workspace except one group, and a part of that group
 

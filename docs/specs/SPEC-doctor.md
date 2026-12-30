@@ -123,7 +123,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=doctor::host_can_start_th
 
 While it checks the host, the program MUST print each line of `jail.show` and `jail.write` that has a wildcard, starts with `!`, or opens a projects folder itself or a path inside it, with the number of paths that it matches, and warn about one that matches nothing.
 
-It prints nothing for a line with no wildcard that opens a folder above the projects, such as `~/`. The number of a line leaves out what a later line takes back. For a line of `jail.write` that opens, a path in the projects that it does not open by `write-set:patterns-open-more-folders` is no match, so `~/**/*.ws/` counts no folder there. For a `!` line, the number is that of the existing paths that it closes, also where no earlier line opened them. For a line with no start, the output also names each folder where it acts.
+It prints nothing for a line with no wildcard that opens a folder above the projects, such as `~/`. The number of a line leaves out what a later line takes back. For a line of `jail.write` that opens, a path in the projects that it does not open by `write-set:patterns-open-more-folders` is no match, so `~/**/*.ws/` counts no folder there. For a line of `jail.show` that opens, a path behind a link below a projects folder is no match either, by `jail:links-stay-links`. For a `!` line, the number is that of the existing paths that it closes, also where no earlier line opened them. For a line with no start, the output also names each folder where it acts.
 
 #### Scenario: A renamed folder
 
