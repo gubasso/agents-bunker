@@ -16,7 +16,7 @@ The public interface of `SPEC-skills.md`.
 ### `<skill folder of an agent>/<name>/SKILL.md`
 
 - Encoding and syntax: UTF-8 Markdown with YAML front matter, by the Agent Skills format
-- Rule: `skills:skills-land-for-the-user`. The version stands in [the list of the setup](../SPEC-setup/interface-contract.md#file-formats), and in no file of a skill
+- Rule: `skills:skills-land-for-the-user`. No file of a skill holds a version
 
 | Field         | Type   | Required | Meaning                                        |
 | ------------- | ------ | -------- | ---------------------------------------------- |

@@ -14,7 +14,7 @@
   - [`setup:second-run-changes-nothing` — A second run changes nothing](#setupsecond-run-changes-nothing--a-second-run-changes-nothing)
   - [`setup:encrypted-storage-warns-about-its-keys` — Encrypted storage warns about its keys](#setupencrypted-storage-warns-about-its-keys--encrypted-storage-warns-about-its-keys)
   - [`setup:status-names-each-listener` — Status names what runs](#setupstatus-names-each-listener--status-names-what-runs)
-  - [`setup:removal-leaves-the-files-of-the-user` — A removal leaves the files of the user](#setupremoval-leaves-the-files-of-the-user--a-removal-leaves-the-files-of-the-user)
+  - [`setup:uninstall-leaves-the-files-of-the-user` — An uninstall leaves the files of the user](#setupuninstall-leaves-the-files-of-the-user--an-uninstall-leaves-the-files-of-the-user)
   - [`setup:gateway-starts-with-the-session` — The gateway starts at login and after a crash](#setupgateway-starts-with-the-session--the-gateway-starts-at-login-and-after-a-crash)
   - [`setup:update-restarts-the-gateway` — An update starts the gateway again](#setupupdate-restarts-the-gateway--an-update-starts-the-gateway-again)
   - [`setup:uninstall-works-without-the-program` — The uninstall works without the program](#setupuninstall-works-without-the-program--the-uninstall-works-without-the-program)
@@ -36,7 +36,7 @@ It also installs the two skills, by `skills:skills-land-for-the-user`, and write
 
 The writable paths are the lines of `write` with no wildcard, those of the configuration, of each catalog file in use, and of each agent file whose command is on the host, except a login file of the host that an agent file names under `login.files`. Where such a path is a link to nothing, or a link to nothing stands above it, setup creates nothing there and names the link. The same holds for a path that goes through a link below a projects folder. The exit code is that of the diagnosis. An open step is one that the program cannot do itself and that the user must do before an enabled part works, such as to store the first token of a service. The output names the command for it or, for a system file, the correction.
 
-Where `HOME` is unset or names no folder, `agents-bunker setup` stops with exit code 78, names it, and creates and changes nothing. A relative path counts as no folder. This holds for each option and each subcommand of `setup`. `agents-bunker setup` and each of its subcommands also stop with exit code 78 in the case of `jail:links-stay-links` where the data folder or the state folder of agents-bunker is in a projects folder, before they write anything, except `--remove`, `--check`, and `--print`. The stop for `HOME` has no exception.
+Where `HOME` is unset or names no folder, `agents-bunker setup` stops with exit code 78, names it, and creates and changes nothing. A relative path counts as no folder. This holds for each option and each subcommand of `setup`, and for `agents-bunker uninstall`. `agents-bunker setup` and each of its subcommands also stop with exit code 78 in the case of `jail:links-stay-links` where the data folder or the state folder of agents-bunker is in a projects folder, before they write anything, except `--check` and `--print`. The stop for `HOME` has no exception.
 
 #### Scenario: A first installation
 
@@ -116,7 +116,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::user_decides_where
 
 ### `setup:setup-refuses-in-the-jail` — Setup refuses inside the jail
 
-If `agents-bunker setup` or one of its subcommands runs inside the jail, then the program MUST exit with 77 and tell the agent to ask the user, except with `--check` or `--print`, which change nothing. The user documentation says that an agent outside the jail of the program can run `setup`, as it can run any other command there.
+If `agents-bunker setup`, one of its subcommands, or `agents-bunker uninstall` runs inside the jail, then the program MUST exit with 77 and tell the agent to ask the user, except with `--check` or `--print`, which change nothing. The user documentation says that an agent outside the jail of the program can run `setup`, as it can run any other command there.
 
 #### Scenario: An agent runs the setup
 
@@ -128,7 +128,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::setup_refuses_in_t
 
 ### `setup:setup-without-a-terminal-needs-yes` — Setup without a terminal needs a flag
 
-If a change waits for a yes and no terminal is attached, then `agents-bunker setup` and each of its subcommands MUST exit with 77 and change nothing.
+If a change waits for a yes and no terminal is attached, then `agents-bunker setup`, each of its subcommands, and `agents-bunker uninstall` MUST exit with 77 and change nothing.
 
 Nothing waits for a yes with `--yes`, `--check`, or `--print`, or where there is nothing to change.
 
@@ -194,19 +194,33 @@ The text output also names the side where the command runs. Where no service is 
 
 Verify: `cargo nextest run --test acceptance -E 'test(=setup::status_names_each_listener)'`
 
-### `setup:removal-leaves-the-files-of-the-user` — A removal leaves the files of the user
+### `setup:uninstall-leaves-the-files-of-the-user` — An uninstall leaves the files of the user
 
-When the user runs `agents-bunker setup --remove`, the program MUST stop its services and remove the files that it created, and leave the configuration, the catalog files of the user, and each writable folder and file of the configuration and of the catalog files.
+When the user runs `agents-bunker uninstall`, the program MUST stop its services, remove the stored tokens and the files that it created, and leave the configuration, the catalog files of the user, and each writable folder and file of the configuration and of the catalog files.
 
-The folders of `session.folders` stay too, and the output names them. Each installed skill goes, except a changed one, by `skills:skills-match-the-program`, and the output names each one that stays. The list of the setup and the script of the uninstall go too, the list last but one and the script last. A file of the setup whose content does not have its checksum in the list stays, and the output names it. Where files of the setup are there, and the list is missing or the program cannot read it, the program changes nothing, names the list with its way out, by `setup:never-replace-a-file`, and exits with 69. The program follows no link for this, by `jail:links-stay-links`. It stops and disables the units in the order of `setup:uninstall-works-without-the-program`.
+Without `--yes`, it names what it stops and removes, the stored tokens included, and asks. It stops and disables the path unit first, then the service, also where [the list of the setup](./SPEC-setup/interface-contract.md#file-formats) does not name them, and waits for the end of the gateway. A unit that is not there counts as stopped. Where the gateway does not stop, the program removes nothing, says that a gateway still runs and can write a new token, and exits with 69.
+
+The program removes each file of the list whose content has the checksum of its line, except the script of the uninstall, and takes the line out of the list. It keeps and names each other file, also in a skill. It removes a folder of a skill that is empty after this. What stays by this rule does not change the exit code, which is 0 where each step passed, also where its files, its tokens, and its services are gone already. It removes the plain files directly in the folder of the stored tokens. It follows no link in a place that a session can write, by `jail:links-stay-links`. It also keeps and names a file that is a link itself, except a unit file, where `systemctl` removes the link and not its target, and each file below a folder of a skill or a folder `agents-bunker` that is a link. Where the folder of the stored tokens or the folder `agents-bunker` above it is a link itself, or such a link is on the way, it removes no token and names the folder. The program itself, the list, and the script stay. The folders of `session.folders` stay too, and the output names them. Where files of the setup are there, and the list is missing or the program cannot read it, the program changes nothing, names the list with its way out, by `setup:never-replace-a-file`, and exits with 69.
 
 #### Scenario: Leave the program
 
-- GIVEN a host with a full setup, a client folder with a file of a session, and two installed skills, one of which the user changed
-- WHEN the user runs `agents-bunker setup --remove --yes`
-- THEN no service of the program runs, its stored tokens and the unchanged skill are gone, the changed skill and `config.toml` are unchanged, and the client folder still holds the file. The output names that folder and the changed skill
+- GIVEN a host with a full setup, a client folder with a file of a session, and two installed skills, and the user changed one file of one of them
+- WHEN the user runs `agents-bunker uninstall --yes` two times, and later `agents-bunker setup --yes`
+- THEN after the first command, no service of the program runs, its stored tokens and each unchanged file of both skills are gone, and the changed file, `config.toml`, the file of the session, the list, and the script are still there. The output names the client folder and the changed file. The second command exits with 0 and changes nothing. After `agents-bunker setup --yes`, the skill that the user did not change is there again
 
-Verify: `cargo nextest run --test acceptance -E 'test(=setup::removal_leaves_the_files_of_the_user)'`
+#### Scenario: A gateway that does not stop
+
+- GIVEN the gateway runs, and systemd does not stop it
+- WHEN the user runs `agents-bunker uninstall --yes`
+- THEN the exit code is 69, stderr says that a gateway still runs, and each file and each stored token is still there
+
+#### Scenario: A token folder and a skill behind a link
+
+- GIVEN the folder of the stored tokens is a link to another folder with a file, and the user moved the folder of one skill to another place and left a link to it
+- WHEN the user runs `agents-bunker uninstall --yes`
+- THEN that file is still there, the output names the folder, and each file behind the link of the skill is still there
+
+Verify: `cargo nextest run --test acceptance -E 'test(=setup::uninstall_leaves_the_files_of_the_user)'`
 
 ### `setup:gateway-starts-with-the-session` — The gateway starts at login and after a crash
 
@@ -270,37 +284,15 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::update_restarts_th
 
 ### `setup:uninstall-works-without-the-program` — The uninstall works without the program
 
-When the user runs the script of the uninstall, the script MUST stop the service, remove what `agents-bunker setup --remove` removes, remove the program by the way in which it was installed, and remove itself, also where the program is gone.
+When the user runs the script of the uninstall, the script MUST run `agents-bunker uninstall --yes`, remove what the list of the setup still proves, remove the program where it finds how it was installed, and then remove the list and itself, also where the program is gone.
 
-The script first goes to the folder `/` and stays there, and starts each other program from there. It lists what goes and what stays, with the stored tokens and the program, says to end each session first, and asks once. After a no, or with no terminal, it exits with 77 and changes nothing. After the yes, it stops and disables the path unit first, then the service, and waits for the end of the gateway. A unit that is not there counts as stopped. Where the gateway does not stop, the script removes nothing and exits with 69. The user documentation also says to end each session first.
-
-The script removes only single files: those of [the list of the setup](./SPEC-setup/interface-contract.md#file-formats) with the content of their checksum, and the plain files directly in the folder of the stored tokens. It removes a folder only when it is empty. It opens and removes nothing that is no plain file. It keeps and names a file that changed, each file of a changed skill, and a file whose path, or a folder on its way, became a link. It also names what `setup --remove` leaves. Where the list is missing or the script cannot read it, the script changes nothing and exits with 69. It then names the list with its way out, by `setup:never-replace-a-file`, and what the user can remove by hand: the files of the service and of the update, the script, the names of both skills, and the folder of the stored tokens, with the words that login tokens are in it.
-
-For the program, the script asks cargo first, then the Nix profile of the user, and removes it with the tool that lists it. Where neither one lists it, the script removes a plain file in a folder of the user, by [the ways of the uninstall](./SPEC-setup/interface-contract.md#file-formats). In each other case, such as a system package or a build in a project, it names the path and says that the user removes the program. Where the program file is missing, the script removes no program, this step passes, and the script names each tool that still lists it. The list goes last but one, and the script last. Where a step fails, the script names it, both stay, and the exit code is 69. So a second run knows what is left.
+The script comes with the program, and setup writes it with the name of the program in it. It shows its plan and asks once. The script itself removes no file outside the home folder, also not the list or its own file, and names each one that stays. The user documentation says to end each session first, and to start the script and `agents-bunker uninstall` with the values of the setup for the `XDG` variables, because with another `XDG_STATE_HOME`, the script finds no list and deletes nothing. It says that the yes also removes the stored tokens. Where `agents-bunker setup` names the script, it says this too. The script tries to stop each unit of the list that is there in a folder `systemd/user`, also one whose file it does not delete itself. Where `systemctl` cannot stop one, the script exits with 1 before it deletes anything itself, and the list and the script stay for a second run. Where the program is gone or its command fails, the script leaves the stored tokens and says at its end that login tokens can stay. The way out is to delete their folder by hand.
 
 #### Scenario: The program file is missing
 
-- GIVEN a full setup with a stored token, an unchanged and a changed skill, a client folder with a file, and no program file any more
+- GIVEN a full setup with a stored token, two installed skills, one of which has a changed file, `~/.config` as a link to another folder in the home folder, and no program file any more
 - WHEN the user runs the script and gives a yes
-- THEN no service of the program runs, the token, the unchanged skill, the service file, and the script are gone, the changed skill, `config.toml`, and the client folder are as before, the output names each of these three, and the exit code is 0
-
-#### Scenario: A program that cargo installed
-
-- GIVEN cargo lists the program as its own, and another file in the same folder is not in its list
-- WHEN the user runs the script from a project and gives a yes
-- THEN `cargo` ran in the folder `/` and removed the program, and the other file is still there
-
-#### Scenario: The list is gone
-
-- GIVEN a full setup with a stored token, and the user deleted the list
-- WHEN the user runs the script, then `agents-bunker setup --yes`, and then the script with a yes
-- THEN the first exit code is 69, no file is gone, and the output names the list and the folder of the tokens, and after the last command, the service file, the token, the list, and the script are gone
-
-#### Scenario: A folder became a link
-
-- GIVEN the user moved the folder of a skill to another place and left a link to it
-- WHEN the user runs the script and gives a yes
-- THEN the files behind the link are as before, and the output names the skill
+- THEN no service of the program runs, each unchanged file of the setup, the list, and the script are gone, the token, the changed file, and `config.toml` are as before, and the exit code is 0
 
 Verify: `cargo nextest run --test acceptance -E 'test(=setup::uninstall_works_without_the_program)'`
 
