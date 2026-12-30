@@ -258,13 +258,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=tokens::token_writes_are_
 
 ### `tokens:credential-is-in-no-process-list` — A credential is in no process list
 
-The program MUST NOT pass a credential as an argument or a variable of a process, and hands it over through a pipe or a file.
+The program MUST NOT pass a credential as an argument or a variable of a process, and hands it over through a pipe or a file. `agents-bunker run` writes no core dump of itself.
 
 #### Scenario: A look at the processes
 
 - GIVEN the program renews a token
-- WHEN another process lists the arguments of every process during the renewal
-- THEN no part of the key or the token is in the list
+- WHEN another process lists the arguments of every process during the renewal, and then ends an `agents-bunker run` with SIGABRT
+- THEN no part of the key or the token is in the list, and the kernel writes no dump of `agents-bunker run`
 
 Verify: `cargo nextest run --test acceptance -E 'test(=tokens::credential_is_in_no_process_list)'`
 
