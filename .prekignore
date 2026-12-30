@@ -1,0 +1,3 @@
+# prek reads a file with the name `prek.toml` as its own configuration. The files
+# in this folder are facts about tools, and one of them has this name.
+/src/catalog/

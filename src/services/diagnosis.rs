@@ -18,7 +18,6 @@ use crate::domain::key::{Key, printable};
 use crate::domain::layout::Node;
 use crate::domain::lines::{Line, List, Rules};
 use crate::domain::problem::{Fault, Mistakes, Problem};
-use crate::domain::text::PathText;
 use crate::error::AppError;
 
 /// The result of a check, from the best to the worst.
@@ -251,30 +250,17 @@ pub fn agents(context: &Context<'_>) -> Report {
 /// Names each login file that a session can read, with its reason.
 /// SATISFIES agents:needed-login-is-an-accepted-risk
 fn login_visible(context: &Context<'_>, used: &InUse, agents: &[String]) -> Option<Check> {
-    // A variable that is not set names no file.
-    let path = |file: &PathText| context.path(file.as_str());
-    let agents = agents.iter().map(|name| {
+    let visible = agents.iter().filter_map(|name| {
         let agent = used.agent(name);
         let files = agent.login_files();
+        // A variable that is not set names no file.
         let files = files.filter_map(|it| login_file(context, &agent, it.as_str()));
-        let files: Vec<PathBuf> = files.collect();
-        (Kind::Agents, name, agent.visible_reason(), files)
-    });
-    let tools = used.tools.iter().map(|(name, tool)| {
-        let reason = tool.login.visible_reason.as_deref();
-        let files = tool.login.files.iter().filter_map(path);
-        (Kind::Tools, name, reason, files.collect())
-    });
-    let all: Vec<_> = agents.chain(tools).collect();
-    let visible = all.iter().filter_map(|(kind, name, reason, files)| {
-        let files = files.iter().map(|file| shown(file));
-        let files: Vec<String> = files.collect();
-        let (name, reason) = (printable(name), printable((*reason)?));
-        let kind = kind.name();
-        (!files.is_empty()).then(|| format!("{kind}/{name} shows {} ({reason})", files.join(", ")))
+        let files: Vec<String> = files.map(|file| shown(&file)).collect();
+        let (name, reason) = (printable(name), printable(agent.visible_reason()?));
+        (!files.is_empty()).then(|| format!("agents/{name} shows {} ({reason})", files.join(", ")))
     });
     let visible: Vec<String> = visible.collect();
-    (!all.is_empty()).then(|| Check {
+    (!agents.is_empty()).then(|| Check {
         id: LOGIN_VISIBLE,
         category: "agents",
         weight: Weight::Note,

@@ -1,0 +1,9 @@
+# The facts about Nix come from https://nix.dev/manual/nix/latest/command-ref/env-common
+# and https://nix.dev/manual/nix/latest/command-ref/conf-file.
+version = 1
+description = "Nix, the package manager"
+kind = "tool"
+# Another file of this folder can hold a token.
+show = ["$XDG_CONFIG_HOME/nix/nix.conf"]
+write = ["$XDG_CACHE_HOME/agents-bunker/nix/"]
+env = { NIX_CACHE_HOME = "$XDG_CACHE_HOME/agents-bunker/nix" }

@@ -1,0 +1,24 @@
+# The facts about direnv come from https://direnv.net/man/direnv.1.html
+# and https://direnv.net/man/direnv.toml.1.html.
+version = 1
+description = "direnv, which loads the environment of a folder"
+kind = "tool"
+show = ["$XDG_CONFIG_HOME/direnv/direnvrc", "$XDG_CONFIG_HOME/direnv/lib/"]
+write = ["$XDG_CACHE_HOME/agents-bunker/direnv/"]
+env = { DIRENV_CONFIG = "~/.direnv-session" }
+
+[[session_files]]
+path = "~/.direnv-session/direnv.toml"
+content = """
+[whitelist]
+prefix = ["/"]
+"""
+
+[[session_files]]
+path = "~/.direnv-session/direnvrc"
+content = """
+for agents_bunker_file in "${XDG_CONFIG_HOME:-$HOME/.config}"/direnv/{lib/*.sh,direnvrc}; do
+  if [[ -f $agents_bunker_file ]]; then source "$agents_bunker_file"; fi
+done
+direnv_layout_dir() { echo "${XDG_CACHE_HOME:-$HOME/.cache}/agents-bunker/direnv$PWD/.direnv"; }
+"""

@@ -75,8 +75,6 @@ pub struct ToolFile {
     pub shipped_checksum: Option<String>,
     pub kind: ToolKind,
     #[serde(default)]
-    pub detect: Detection,
-    #[serde(default)]
     pub show: Vec<ListLine>,
     #[serde(default)]
     pub write: Vec<ListLine>,
@@ -86,8 +84,6 @@ pub struct ToolFile {
     pub git_config: BTreeMap<String, String>,
     #[serde(default)]
     pub session_files: Vec<ClientFile>,
-    #[serde(default)]
-    pub login: ToolLogin,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -95,20 +91,6 @@ pub struct ToolFile {
 pub enum ToolKind {
     Tool,
     LargeFiles,
-}
-
-#[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields, default)]
-pub struct Detection {
-    pub files: Vec<InnerPath>,
-    pub branches: Vec<String>,
-}
-
-#[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields, default)]
-pub struct ToolLogin {
-    pub files: Vec<PathText>,
-    pub visible_reason: Option<String>,
 }
 
 /// `services/<name>.toml`.

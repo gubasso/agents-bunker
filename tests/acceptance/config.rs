@@ -1319,6 +1319,11 @@ fn options_lists_every_setting() {
     let projects = jail.iter().find(|line| line[0] == "jail.projects");
     let projects = projects.expect("the key is in the list");
     assert_eq!(projects[3], "[\"~/Projects\"]");
+    let names = all.iter().find(|line| line[0] == "doctor.secret_names");
+    let names = format!("names = {}", names.expect("the key is in the list")[3]);
+    let names: toml::Table = names.parse().expect("a list");
+    let expected = [".envrc.local", ".env.local", ".env"].map(toml::Value::from);
+    assert_eq!(names["names"].as_array(), Some(&expected.to_vec()));
     let processes = jail.iter().find(|line| line[0] == "jail.processes");
     let processes = processes.expect("the key is in the list");
     for value in ["see", "manage"] {

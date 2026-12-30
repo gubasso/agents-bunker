@@ -1,0 +1,6 @@
+# The facts about prek come from https://prek.j178.dev/reference/environment-variables/.
+version = 1
+description = "prek, which runs the git hooks of a project"
+kind = "tool"
+write = ["$XDG_CACHE_HOME/agents-bunker/prek/"]
+env = { PREK_HOME = "$XDG_CACHE_HOME/agents-bunker/prek" }

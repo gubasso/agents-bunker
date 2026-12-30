@@ -543,6 +543,75 @@ fn server_commands_pass_by_name() {
 
 /// VERIFIES services:clones-stay-unchanged
 #[test]
+fn plain_push_of_a_new_branch_passes() {
+    let fx = Fixture::new();
+    let remote = fx.mkdir("~/remote.git");
+    fx.git(&remote, &["init", "--quiet", "--bare"]);
+    let clone = fx.repository("~/Projects/foo");
+    let address = remote.to_str().expect("a path in UTF-8");
+    fx.git(&clone, &["remote", "add", "origin", address]);
+    let before = fx.read(clone.join(".git/config"));
+    let tool = |more: &str| {
+        let text = format!(
+            "description = \"A tool\"\nkind = \"tool\"\n\
+             git_config = {{ \"demo.tool\" = \"of the tool\"{more} }}\n"
+        );
+        fx.catalog("tools/demo", &text);
+    };
+    let list = "tools = [\"demo\"]\n[jail]\nwrite = [\"~/remote.git/\"]\n";
+    // Tells whether a plain push of the new branch passes, and what git reads.
+    let push = |branch: &str, pairs: &[(&str, &str)]| {
+        let script = format!(
+            "git switch --quiet --create {branch} && git commit --quiet --allow-empty -m {branch}
+             if git push --quiet; then echo pushed; else echo refused; fi
+             for key in user.name demo.tool demo.user; do git config $key || echo none; done"
+        );
+        let mut start = fx
+            .jail(&clone, &script)
+            .env("GIT_CONFIG_COUNT", pairs.len().to_string());
+        for (number, (key, value)) in pairs.iter().enumerate() {
+            start = start
+                .env(&format!("GIT_CONFIG_KEY_{number}"), key)
+                .env(&format!("GIT_CONFIG_VALUE_{number}"), value);
+        }
+        let outcome = start.go().exits(0);
+        let own = fx.git(&clone, &["rev-parse", branch]);
+        let there = fx.git(
+            &remote,
+            &["for-each-ref", "--format=%(refname) %(objectname)"],
+        );
+        let line = format!("refs/heads/{branch} {own}");
+        let pushed = outcome.stdout.starts_with("pushed\n");
+        assert_eq!(there.lines().any(|other| other == line), pushed, "{there}");
+        assert_eq!(fx.read(clone.join(".git/config")), before, "{branch}");
+        outcome.stdout
+    };
+    let name = ("user.name", "Of The Caller");
+    let nothing = ("Push.Default", "nothing");
+    tool("");
+    fx.config(list);
+
+    let passes = "pushed\nOf The Caller\nof the tool\nnone\n";
+    assert_eq!(push("one", &[name]), passes);
+    let refused = "refused\nOf The Caller\nof the tool\nnone\n";
+    assert_eq!(push("two", &[name, nothing]), refused);
+
+    // The pairs of the configuration replace those of the caller, and no other one.
+    fx.config(&format!(
+        "{list}[jail.env]\nGIT_CONFIG_COUNT = \"1\"\n\
+         GIT_CONFIG_KEY_0 = \"demo.user\"\nGIT_CONFIG_VALUE_0 = \"of the user\"\n"
+    ));
+    let passes = "pushed\nAda Tester\nof the tool\nof the user\n";
+    assert_eq!(push("three", &[name, nothing]), passes);
+
+    // A pair of a tool file wins over the one of the program.
+    fx.config(list);
+    tool(", \"push.default\" = \"nothing\"");
+    assert_eq!(push("four", &[name]), refused);
+}
+
+/// VERIFIES services:clones-stay-unchanged
+#[test]
 fn clones_stay_unchanged() {
     let fx = Fixture::new();
     let forge = Forge::github(&fx);

@@ -356,7 +356,7 @@ impl Default for Doctor {
         Self {
             credential_paths: Vec::new(),
             socket_paths: Vec::new(),
-            secret_names: [".envrc.local", ".env.local"]
+            secret_names: [".envrc.local", ".env.local", ".env"]
                 .iter()
                 .filter_map(|name| Text::new(name))
                 .collect(),

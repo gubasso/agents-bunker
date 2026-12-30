@@ -1,6 +1,13 @@
+# The facts about uv come from https://docs.astral.sh/uv/reference/storage/
+# and https://docs.astral.sh/uv/reference/environment/.
 version = 1
 description = "uv, the package manager of Python"
 kind = "tool"
-detect.files = ["uv.lock"]
-show = ["~/.config/uv/"]
-write = ["~/.cache/uv/", "~/.local/share/uv/"]
+# The folder above `python` can hold a login.
+show = ["~/.local/share/uv/python/"]
+write = ["$XDG_CACHE_HOME/agents-bunker/uv/"]
+
+[env]
+UV_CACHE_DIR = "$XDG_CACHE_HOME/agents-bunker/uv/cache"
+UV_TOOL_DIR = "$XDG_CACHE_HOME/agents-bunker/uv/tools"
+UV_PYTHON_DOWNLOADS = "never"

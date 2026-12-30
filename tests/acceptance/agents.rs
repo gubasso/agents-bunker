@@ -890,30 +890,14 @@ fn needed_login_is_an_accepted_risk() {
         );
     }
     let opencode_reason = opencode.login("visible_reason").expect("a reason");
-    let tool = "description = \"A tool\"\nkind = \"tool\"\nlogin.files = [\"~/.hammer/login\"]\n";
-    fx.catalog(
-        "tools/hammer",
-        &format!("{tool}login.visible_reason = \"The hammer renews it\"\n"),
-    );
-    fx.config("agents = [\"codex\", \"opencode\"]\ntools = [\"hammer\"]\n");
+    fx.config("agents = [\"codex\", \"opencode\"]\n");
     fx.setup();
 
     let text = fx.ab(&["doctor", "agents"]).go().exits(0).stdout;
     let report = fx.ab(&["doctor", "agents", "--json"]).go().exits(0).json();
 
-    let mut expected = vec![
-        "login-visible".to_owned(),
-        reason,
-        opencode_reason,
-        "The hammer renews it".to_owned(),
-    ];
-    for file in codex
-        .login_files()
-        .iter()
-        .chain(&files)
-        .map(String::as_str)
-        .chain(["~/.hammer/login"])
-    {
+    let mut expected = vec!["login-visible".to_owned(), reason, opencode_reason];
+    for file in codex.login_files().iter().chain(&files) {
         expected.push(file.trim_start_matches('~').to_owned());
     }
     for part in &expected {
@@ -926,13 +910,6 @@ fn needed_login_is_an_accepted_risk() {
         (&check["status"], &check["kind"]),
         (&"pass".into(), &"note".into())
     );
-
-    // A tool that needs a visible login must say why.
-    fx.catalog("tools/hammer", tool);
-    fx.ab(&["config", "list"])
-        .go()
-        .exits(78)
-        .stderr_says(&["tools/hammer.toml", "visible_reason"]);
 }
 
 /// VERIFIES agents:needed-login-is-an-accepted-risk
@@ -2458,7 +2435,11 @@ fn agent_project_files_are_protected() {
                 "opencode.jsonc",
                 ".opencode/opencode.json",
                 ".opencode/opencode.jsonc",
+                ".opencode/package.json",
+                ".opencode/plugin",
                 ".opencode/plugins",
+                ".opencode/tool",
+                ".opencode/tools",
             ],
         ),
     ];

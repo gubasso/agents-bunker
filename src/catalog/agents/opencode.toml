@@ -9,7 +9,11 @@ protected_project_files = [
   "opencode.jsonc",
   ".opencode/opencode.json",
   ".opencode/opencode.jsonc",
+  ".opencode/package.json",
+  ".opencode/plugin",
   ".opencode/plugins",
+  ".opencode/tool",
+  ".opencode/tools",
 ]
 show = [
   "!$XDG_CONFIG_HOME/opencode/",

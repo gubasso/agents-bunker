@@ -5,7 +5,6 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use toml::Table;
 
 use crate::support::Fixture;
 use crate::support::agent::{AGENTS, Agent, BIN};
@@ -1176,16 +1175,16 @@ fn starting_set_of_tools() {
     let fx = Fixture::new();
     let list = fx.ab(&["catalog", "list", "tools"]).go().exits(0).stdout;
 
-    for (name, kind, detects) in [
-        ("direnv", "tool", &[".envrc"][..]),
-        ("nix", "tool", &["flake.nix", "shell.nix", "default.nix"]),
-        ("uv", "tool", &["uv.lock"]),
-        ("cargo", "tool", &["Cargo.toml"]),
-        ("prek", "tool", &[".pre-commit-config.yaml", "prek.toml"]),
-        ("just", "tool", &["justfile", "Justfile", ".justfile"]),
-        ("git-annex", "large-files", &["git-annex"]),
-        ("dvc", "large-files", &[".dvc"]),
-        ("rclone", "large-files", &[]),
+    for (name, kind) in [
+        ("direnv", "tool"),
+        ("nix", "tool"),
+        ("uv", "tool"),
+        ("cargo", "tool"),
+        ("prek", "tool"),
+        ("just", "tool"),
+        ("git-annex", "large-files"),
+        ("dvc", "large-files"),
+        ("rclone", "large-files"),
     ] {
         assert!(
             list.lines()
@@ -1194,20 +1193,13 @@ fn starting_set_of_tools() {
         );
         let file = shipped_file(&fx, &format!("tools/{name}"));
         assert_eq!(file["kind"].as_str(), Some(kind), "{name}");
-        let mut found: Vec<&str> = file
-            .get("detect")
-            .and_then(toml::Value::as_table)
-            .into_iter()
-            .flat_map(Table::values)
-            .filter_map(toml::Value::as_array)
-            .flatten()
-            .filter_map(toml::Value::as_str)
-            .map(|text| text.trim_end_matches('/'))
-            .collect();
-        let mut detects = detects.to_vec();
-        found.sort_unstable();
-        detects.sort_unstable();
-        assert_eq!(found, detects, "{name}");
+    }
+    let file = shipped_file(&fx, "tools/git-annex");
+    for (key, value) in [
+        ("annex.security.allowed-ip-addresses", "127.0.0.2 127.0.0.3"),
+        ("annex.cachecreds", "false"),
+    ] {
+        assert_eq!(file["git_config"][key].as_str(), Some(value), "{key}");
     }
 }
 
@@ -1262,6 +1254,13 @@ fn caches_with_programs_belong_to_the_sessions() {
     for write in &writes {
         assert_eq!(session.run(write), (0, String::new()), "{write}");
     }
+    let own = fx.path("~/.cache/agents-bunker");
+    for name in names {
+        let (_, folder) = session.run(&format!("echo \"${name}\""));
+        assert!(Path::new(folder.trim_end()).starts_with(&own), "{folder}");
+    }
+    let downloads = session.run("echo \"$UV_PYTHON_DOWNLOADS\"");
+    assert_eq!(downloads, (0, "never\n".to_owned()));
     // A write to a place of the host fails, or stays in the private home folder.
     for folder in folders {
         let write = format!(
@@ -1286,48 +1285,81 @@ fn caches_with_programs_belong_to_the_sessions() {
 /// VERIFIES shipped-files:starting-set-of-tools
 #[test]
 fn login_of_a_tool_that_comes_later_stays_hidden() {
+    // The other tools of this kind keep no login in a file of the home folder.
+    for name in ["nix", "uv", "cargo"] {
+        later_login_stays_hidden(name, |_| format!("tools = [\"{name}\"]\n"));
+    }
+
+    // A line of the user opens such a file.
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.write(UV_SETTINGS, "opened\n");
+    fx.config(&format!(
+        "tools = [\"uv\"]\n[jail]\nshow = [\"{UV_SETTINGS}\"]\n"
+    ));
+    let read = format!("cat {UV_SETTINGS}");
+    assert_eq!(fx.jail(&project, &read).go().exits(0).stdout, "opened\n");
+}
+
+/// The settings of uv, where the address of an index can hold a password.
+const UV_SETTINGS: &str = "~/.config/uv/uv.toml";
+
+/// VERIFIES shipped-files:starting-set-of-tools
+#[test]
+fn login_of_a_large_files_tool_that_comes_later_stays_hidden() {
+    // git-annex keeps no login in a file of the home folder.
+    for name in ["dvc", "rclone"] {
+        later_login_stays_hidden(name, |fx| {
+            format!(
+                "[projects.\"~/Projects/foo\"]\n\
+                 large_files = {{ tool = \"{name}\", storage = \"nextcloud\" }}\n{}{}",
+                Storage::new(fx, "nextcloud").table,
+                // Only the file of DVC closes its folder below this one.
+                if name == "dvc" {
+                    "[jail]\nshow = [\"~/shown/\"]\n"
+                } else {
+                    ""
+                }
+            )
+        });
+    }
+}
+
+/// Requires that a session of the tool finds no login that the host creates later.
+#[track_caller]
+fn later_login_stays_hidden(name: &str, config: impl Fn(&Fixture) -> String) {
     // The logins of uv, cargo, and rclone, the tokens that the user keeps in a file
-    // beside the settings of Nix, and two of DVC: the passwords of its remotes, and
-    // the login of a remote on Google Drive.
+    // beside the settings of Nix, and those of DVC: the passwords of its remotes in
+    // both folders of its settings, and the login of a remote on Google Drive.
     let logins = [
         "~/.local/share/uv/credentials/credentials.toml",
         "~/.cargo/credentials.toml",
         RCLONE,
         "~/.config/nix/tokens.conf",
         "~/.config/dvc/config",
+        "~/shown/dvc/config",
+        UV_SETTINGS,
         "~/.cache/pydrive2fs/made-up-client/default.json",
     ];
-    // The other tools keep no login in a file of the home folder.
-    for name in ["nix", "uv", "cargo", "dvc", "rclone"] {
-        // The folders of the logins can exist before the session.
-        for exists in [true, false] {
-            let fx = Fixture::new();
-            let project = fx.repository("~/Projects/foo");
-            if exists {
-                for login in logins {
-                    let login = Path::new(login);
-                    fx.mkdir(login.parent().expect("a folder"));
-                }
-            }
-            if ["dvc", "rclone"].contains(&name) {
-                let storage = Storage::new(&fx, "nextcloud");
-                fx.config(&format!(
-                    "[projects.\"~/Projects/foo\"]\n\
-                     large_files = {{ tool = \"{name}\", storage = \"nextcloud\" }}\n{}",
-                    storage.table
-                ));
-            } else {
-                fx.config(&format!("tools = [\"{name}\"]\n"));
-            }
-            let mut session = fx.session(&project);
-            assert!(session.can("true"), "{name}");
+    // The logins can exist before the session.
+    for exists in [true, false] {
+        let fx = Fixture::new();
+        let project = fx.repository("~/Projects/foo");
+        if exists {
             for login in logins {
-                fx.replace(login, &format!("{}\n", fx.secret("login")));
+                fx.write(login, &format!("{}\n", fx.secret("login")));
             }
-            fx.follow(&project, &mut session);
-            let search = "grep -rls 'plante[d]-' ~ /tmp /run || true";
-            assert_eq!(session.run(search), (0, String::new()), "{name}, {exists}");
         }
+        fx.set_env("DVC_GLOBAL_CONFIG_DIR", fx.mkdir("~/shown/dvc"));
+        fx.config(&config(&fx));
+        let mut session = fx.session(&project);
+        assert!(session.can("true"), "{name}");
+        for login in logins {
+            fx.replace(login, &format!("{}\n", fx.secret("login")));
+        }
+        fx.follow(&project, &mut session);
+        let search = "grep -rls 'plante[d]-' ~ /tmp /run || true";
+        assert_eq!(session.run(search), (0, String::new()), "{name}, {exists}");
     }
 }
 
@@ -1336,6 +1368,14 @@ fn login_of_a_tool_that_comes_later_stays_hidden() {
 fn direnv_trust_stays_in_the_jail() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
+    fx.write("~/Projects/bar/.envrc", "export WHO=neighbor\n");
+    // A line of the configuration shows this folder outside the projects.
+    fx.write("~/shown/.envrc", "export WHO=shown\n");
+    let settings = "~/.config/direnv";
+    fx.write(format!("{settings}/direnvrc"), "export RC=loaded\n");
+    fx.write(format!("{settings}/lib/one.sh"), "export LIB=loaded\n");
+    let secret = format!("{}\n", fx.secret("private"));
+    fx.write(format!("{settings}/private"), &secret);
     // The user allowed a file of another project.
     fx.write(
         format!("~/.local/share/direnv/allow/{}", "0".repeat(64)),
@@ -1346,22 +1386,83 @@ fn direnv_trust_stays_in_the_jail() {
             .dir(&project)
             .go()
     };
-    fx.config("tools = [\"direnv\"]\n");
+    fx.config("tools = [\"direnv\"]\n[jail]\nshow = [\"~/shown/\"]\n");
     fx.setup();
     let trust = || {
         let mut state = fx.home_state();
-        state.retain(|path, _| path.to_string_lossy().contains("direnv"));
+        let folders = ["~/.local/share/direnv", "~/.config/direnv"].map(|folder| fx.path(folder));
+        state.retain(|path, _| folders.iter().any(|folder| path.starts_with(folder)));
         state
     };
     let before = trust();
     assert!(!before.is_empty());
 
-    let script = "echo 'export WHO=agent' > .envrc; direnv exec . sh -c 'echo $WHO'";
-    assert_eq!(fx.jail(&project, script).go().exits(0).stdout, "agent\n");
+    let script = "echo 'export WHO=agent' > .envrc; direnv exec . sh -c 'echo $WHO'
+                  direnv exec ../bar sh -c 'echo $WHO'
+                  direnv exec ~/shown sh -c 'echo $WHO'";
+    let session = fx.jail(&project, script).go().exits(0);
+    assert_eq!(session.stdout, "agent\nneighbor\nshown\n");
+
+    // Only these two kinds of files of the user load, and the variables of the
+    // caller keep their values.
+    let names = [
+        "user", "file", "f", "dir", "lib", "layout", "config", "name",
+    ];
+    let script = "direnv exec . env; cat ~/.config/direnv/private || true";
+    let start = names.iter().fold(fx.jail(&project, script), |start, name| {
+        start.env(name, "of the caller")
+    });
+    let session = start.go().exits(0).says(&["RC=loaded\n", "LIB=loaded\n"]);
+    for name in names {
+        let line = format!("{name}=of the caller");
+        let mut lines = session.stdout.lines();
+        assert!(lines.any(|other| other == line), "no {name}: {session:#?}");
+    }
 
     assert_eq!(trust(), before);
     let blocked = host().stderr_says(&["blocked", "direnv allow"]);
     assert_ne!(blocked.code, 0, "{blocked:#?}");
+}
+
+/// VERIFIES shipped-files:starting-set-of-tools
+#[test]
+fn layouts_of_direnv_belong_to_the_sessions() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let other = fx.repository("~/Projects/bar");
+    // The user keeps the layouts of direnv outside the projects, one for each.
+    let layouts = "~/.cache/direnv/layouts";
+    fx.write(
+        "~/.config/direnv/direnvrc",
+        &format!("direnv_layout_dir() {{ echo {layouts}/${{PWD##*/}}; }}\n"),
+    );
+    fx.write(format!("{layouts}/foo/program"), "of the host\n");
+    for folder in [&project, &other] {
+        fx.write(
+            folder.join(".envrc"),
+            "export LAYOUT=$(direnv_layout_dir)\nmkdir -p \"$LAYOUT\"\n",
+        );
+    }
+    let host = || {
+        let mut state = fx.home_state();
+        state.retain(|path, _| path.starts_with(fx.path("~/.cache/direnv")));
+        state
+    };
+    let before = host();
+    fx.config("tools = [\"direnv\"]\n");
+    fx.setup();
+
+    let direnv = |folder: &Path, script: &str| {
+        let script = format!("direnv exec . sh -c '{script}'");
+        fx.jail(folder, &script).go().exits(0).stdout
+    };
+    let write = "echo of the session > \"$LAYOUT/program\"";
+    direnv(&project, write);
+
+    let read = "cat \"$LAYOUT/program\" || echo none";
+    assert_eq!(direnv(&project, read), "of the session\n");
+    assert_eq!(direnv(&other, read), "none\n");
+    assert_eq!(host(), before);
 }
 
 /// Merges a pull request that the forge refuses, in a listed project and in

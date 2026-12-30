@@ -1,6 +1,5 @@
 //! The tests of `SPEC-tools.md`.
 
-use serde_json::Value;
 use toml::Table;
 
 use crate::support::Fixture;
@@ -31,37 +30,33 @@ fn listed_tool_opens_in_each_session() {
         "tools/hammer",
         "description = \"A tool\"\nkind = \"tool\"\nshow = [\"~/.hammer.conf\"]\n\
          write = [\"~/.hammer/\", \"~/.hammer.log\"]\n\
-         env = { HAMMER = \"steel\" }\ngit_config = { \"hammer.weight\" = \"2\" }\n\
+         env = { HAMMER = \"steel\", HAMMER_HOME = \"~/.hammer\", HAMMER_CACHE = \"$XDG_CACHE_HOME/hammer\" }\ngit_config = { \"hammer.weight\" = \"2\" }\n\
          session_files = [{ path = \"~/.hammer.client\", content = \"of the tool\\n\" }, { path = \"~/.hammer.new\", content = \"of the tool\\n\" }]\n",
     );
     fx.write("~/.hammer.client", "of the user\n");
     fx.write("~/.hammer.conf", "heavy\n");
     let checks = [
-        "test \"$HAMMER\" = steel",
+        "test \"$HAMMER $HAMMER_HOME $HAMMER_CACHE\" = \"steel $HOME/.hammer $HOME/.cache/hammer\"",
         "test \"$(git config hammer.weight)\" = 2",
         "grep -q heavy ~/.hammer.conf",
         "test \"$(cat ~/.hammer.client ~/.hammer.new)\" = \"$(printf 'of the tool\\nof the tool')\"",
         "echo >> ~/.hammer.conf",
         "echo one > ~/.hammer/head",
         "echo one >> ~/.hammer.log",
-        "test \"$(uv cache dir)\" = \"$CACHE\" && echo one > \"$CACHE/from-the-jail\"",
     ];
-    let cache = fx.start(&["uv", "cache", "dir"]).go().exits(0).stdout;
-    fx.set_env("CACHE", cache.trim_end());
     fx.mkdir("~/.hammer");
     fx.write("~/.hammer.log", "");
-    fx.mkdir(cache.trim_end());
 
     let sealed = fx.can(&project, &checks);
     // The home folder of the jail is writable, but nothing there stays.
     assert_eq!(sealed[..4], [false; 4]);
     assert!(!fx.exists("~/.hammer/head"));
 
-    fx.config("tools = [\"hammer\", \"uv\"]\n");
+    fx.config("tools = [\"hammer\"]\n");
     fx.setup();
     assert_eq!(
         fx.can(&project, &checks),
-        [true, true, true, true, false, true, true, true]
+        [true, true, true, true, false, true, true]
     );
     assert_eq!(fx.read("~/.hammer/head"), "one\n");
     // The client files are apart from the files of the user.
@@ -70,12 +65,55 @@ fn listed_tool_opens_in_each_session() {
         .exits(0);
     assert_eq!(fx.read("~/.hammer.client"), "of the user\n");
     assert!(!fx.exists("~/.hammer.new"));
-    let next = [
-        "grep -q one ~/.hammer/head",
-        "grep -q one ~/.hammer.log",
-        "grep -q one \"$CACHE/from-the-jail\"",
-    ];
-    assert_eq!(fx.can(&project, &next), [true; 3]);
+    let next = ["grep -q one ~/.hammer/head", "grep -q one ~/.hammer.log"];
+    assert_eq!(fx.can(&project, &next), [true; 2]);
+
+    // A value of the user stays as written.
+    fx.config("tools = [\"hammer\"]\n[jail.env]\nHAMMER_HOME = \"~/mine\"\n");
+    let session = fx.jail(&project, "echo \"$HAMMER_HOME\"").go().exits(0);
+    assert_eq!(session.stdout, "~/mine\n");
+}
+
+/// VERIFIES tools:listed-tool-opens-in-each-session
+#[test]
+fn package_cache_of_uv_belongs_to_the_sessions() {
+    // A package with one module. uv takes it from the file, with no network.
+    const WHEEL: &str = "import zipfile
+with zipfile.ZipFile('nail-1-py3-none-any.whl', 'w') as wheel:
+    wheel.writestr('nail.py', 'SIZE = \"made-up-size\"\\n')
+    about = 'nail-1.dist-info/'
+    wheel.writestr(about + 'METADATA', 'Metadata-Version: 2.1\\nName: nail\\nVersion: 1\\n')
+    wheel.writestr(about + 'WHEEL', 'Wheel-Version: 1.0\\nGenerator: test\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n')
+    wheel.writestr(about + 'RECORD', '')
+";
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.start(&["python3", "-I", "-c", WHEEL])
+        .dir(&project)
+        .go()
+        .exits(0);
+    fx.write(
+        project.join("pyproject.toml"),
+        "[project]\nname = \"foo\"\nversion = \"1\"\ndependencies = [\"nail\"]\n\
+         [tool.uv.sources]\nnail = { path = \"nail-1-py3-none-any.whl\" }\n",
+    );
+    fx.write("~/.cache/uv/of-the-host", "content\n");
+    let host = || {
+        let mut state = fx.home_state();
+        state.retain(|path, _| path.starts_with(fx.path("~/.cache/uv")));
+        state
+    };
+    let before = host();
+    fx.config("tools = [\"uv\"]\n");
+    fx.setup();
+
+    let sync = "uv sync --offline && .venv/bin/python -c 'import nail; print(nail.SIZE)'";
+    let first = fx.jail(&project, sync).go().exits(0);
+    assert_eq!(first.stdout, "made-up-size\n");
+
+    let find = "grep -rq made-up-size \"$(uv cache dir)\"";
+    assert_eq!(fx.can(&project, &[find]), [true]);
+    assert_eq!(host(), before);
 }
 
 /// VERIFIES tools:tool-file-activates-nothing
@@ -106,51 +144,6 @@ fn tool_file_activates_nothing() {
         assert!(!outcome.stdout.contains(name), "{outcome:#?}");
     }
     assert!(!fx.exists(project.join("ran")));
-}
-
-/// VERIFIES tools:tools-are-proposed-from-the-projects
-#[test]
-fn tools_are_proposed_from_the_projects() {
-    let fx = Fixture::new();
-    fx.catalog(
-        "tools/hammer",
-        "description = \"A tool\"\nkind = \"tool\"\ndetect.files = [\"*.nail\"]\n",
-    );
-    for (project, file) in [("a", "uv.lock"), ("b", ".dvc/config"), ("c", "long.nail")] {
-        let folder = fx.repository(&format!("~/Projects/{project}"));
-        fx.write(folder.join(file), "");
-    }
-    let before = fx.home_state();
-
-    let object = fx.ab(&["setup", "tools", "--json"]).go().exits(0).json();
-
-    let proposals = object["proposals"].as_array().expect("the proposals");
-    let mut found: Vec<(String, String)> = Vec::new();
-    for proposal in proposals {
-        let text = |key: &str| proposal[key].as_str().expect("a text").to_owned();
-        let lines: Table = text("configuration").parse().expect("TOML lines");
-        assert!(
-            lines.contains_key("tools") || lines.contains_key("projects"),
-            "{proposal}"
-        );
-        assert_ne!(text("evidence"), "", "{proposal}");
-        found.push((text("project"), text("tool")));
-    }
-    found.sort();
-    let expected = [("a", "uv"), ("b", "dvc"), ("c", "hammer")].map(|(project, tool)| {
-        let folder = fx.path(format!("~/Projects/{project}"));
-        (folder.to_string_lossy().into_owned(), tool.to_owned())
-    });
-    assert_eq!(found, expected);
-    let plain = fx.ab(&["setup", "tools"]).go().exits(0).stdout;
-    for proposal in proposals {
-        for key in ["project", "tool", "configuration"] {
-            for line in proposal[key].as_str().expect("a text").lines() {
-                assert!(plain.contains(line), "no {line:?} in {plain}");
-            }
-        }
-    }
-    assert_eq!(fx.home_state(), before);
 }
 
 /// The files of a project that can hold a remote, each with its text.
@@ -308,8 +301,4 @@ fn no_large_files_tool_by_default() {
             assert!(!session.contains(&name), "{tool} set {name}");
         }
     }
-    let object = fx.ab(&["setup", "tools", "--json"]).go().exits(0).json();
-    let proposals = object["proposals"].as_array().expect("the proposals");
-    let tools: Vec<&Value> = proposals.iter().map(|proposal| &proposal["tool"]).collect();
-    assert_eq!(tools, ["git-annex"]);
 }

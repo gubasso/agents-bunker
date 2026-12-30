@@ -7,6 +7,7 @@ For users:
 - [`agents.md`](./agents.md): how to start a coding agent, how to write an agent file, and what a session sees of a login.
 - [`jail.md`](./jail.md): what a session sees, how to open and close paths, and which risks remain.
 - [`projects.md`](./projects.md): what a session can write in the projects, and why git on the host is not safe there.
+- [`tools.md`](./tools.md): how a session uses the development tools, where their caches are, and which logins they show.
 
 For contributors, the documents that govern the project. `sdd docs` explains the method behind them.
 

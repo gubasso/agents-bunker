@@ -1,0 +1,4 @@
+# The facts about rclone come from https://rclone.org/docs/.
+version = 1
+description = "rclone, which copies files to and from a storage service"
+kind = "large-files"

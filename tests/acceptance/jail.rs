@@ -132,16 +132,6 @@ fn run_returns_the_status_of_the_command() {
     assert_eq!(status(&["sh", "-c", "kill -s KILL $$"]), 128 + 9);
 }
 
-/// The first version in a text that is newer than 0.8.0.
-fn newer_version(text: &str) -> Option<&str> {
-    text.split(|letter: char| !letter.is_ascii_digit() && letter != '.')
-        .map(|word| word.trim_matches('.'))
-        .find(|word| {
-            let parts: Result<Vec<u32>, _> = word.split('.').map(str::parse).collect();
-            parts.is_ok_and(|parts| parts.len() > 1 && parts.as_slice() > &[0, 8, 0][..])
-        })
-}
-
 /// VERIFIES jail:failed-start-runs-nothing
 #[test]
 fn failed_start_runs_nothing() {
@@ -181,23 +171,26 @@ fn failed_start_runs_nothing() {
     let shell = |script: &str| fx.start(&["sh", "-c", script]).go().exits(0).stdout;
     let real = shell("command -v bwrap");
     let old = format!(
-        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'bubblewrap 0.8.0'; exit; fi\nexec '{}' \"$@\"\n",
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'bubblewrap 0.11.2'; exit; fi\nexec '{}' \"$@\"\n",
         real.trim_end()
     );
     let stand_in = fx.script("bin/bwrap", &old);
-    let outcome = fx
-        .ab(&["run", "--", "touch", "ran"])
+    fx.ab(&["run", "--", "touch", "ran"])
         .dir(&project)
         .go()
         .exits(70)
-        .stderr_says(&["bwrap"]);
+        .stderr_says(&["bwrap", "0.12.0"]);
     assert!(!project.join("ran").exists(), "the command ran");
-    let oldest = newer_version(&outcome.stderr)
-        .unwrap_or_else(|| panic!("stderr names no version that works: {outcome:#?}"));
+    let stand_in = fx.script(stand_in, &old.replace("0.11.2", "0.12.0"));
+    fx.ab(&["run", "--", "touch", "oldest"])
+        .dir(&project)
+        .go()
+        .exits(0);
+    assert!(project.join("oldest").exists(), "the oldest version works");
 
     // The bit has no effect on a script, and the program can still see it.
     let broken = old
-        .replace("0.8.0", "99.0.0")
+        .replace("0.11.2", "99.0.0")
         .replace(&format!("exec '{}' \"$@\"", real.trim_end()), "exit 1");
     let stand_in = fx.script(stand_in, &broken);
     fs::set_permissions(&stand_in, Permissions::from_mode(0o4755)).expect("a mode");
@@ -227,7 +220,7 @@ fn failed_start_runs_nothing() {
         .env("PATH", folders.join(":"))
         .go()
         .exits(70)
-        .stderr_says(&["bwrap", oldest]);
+        .stderr_says(&["bwrap", "0.12.0"]);
     assert!(!project.join("ran").exists(), "the command ran");
 }
 
@@ -1198,10 +1191,20 @@ fn links_stay_links() {
     assert_eq!(fx.read(behind.join("new")), "new\n");
 
     // A line opens nothing behind a link in the projects, and the real place works.
-    let read = "cat ~/Projects/bar/deploy/config";
-    assert_eq!(fx.can(&project, &[read]), [false]);
-    fx.config("[jail]\nshow = [\"~/private/config\"]\n");
-    assert_eq!(fx.can(&project, &["grep content ~/private/config"]), [true]);
+    let read = "cat ~/Projects/bar/deploy/config ~/private/config 2>/dev/null || echo closed";
+    let outcome = fx.jail(&project, read).go().exits(0);
+    assert_eq!(outcome.stdout, "closed\n");
+    outcome
+        .stderr_says(&["/private/config"])
+        .names_file_and_folder("/Projects/bar/deploy", "config");
+    fx.config("[jail]\nshow = [\"~/Projects/bar/deploy/config\", \"~/private/config\"]\n");
+    let outcome = fx.jail(&project, "cat ~/private/config").go().exits(0);
+    assert_eq!(outcome.stdout, "content\n");
+    assert!(!outcome.stderr.contains("/private/config"), "{outcome:#?}");
+    assert!(
+        !outcome.stderr.contains("/Projects/bar/deploy"),
+        "{outcome:#?}"
+    );
 
     // A line with a wildcard follows no link, and one with no wildcard also closes
     // the place behind it.
@@ -1650,6 +1653,162 @@ fn hidden_file_moves_into_no_folder_that_a_line_shows_again() {
         nothing,
         "at the new place"
     );
+}
+
+/// VERIFIES jail:links-stay-links
+#[test]
+fn line_that_opens_nothing_behind_a_link_is_named() {
+    let fx = Fixture::new();
+    let foo = fx.repository("~/Projects/foo");
+    let bar = fx.repository("~/Projects/bar");
+    fx.write("~/private/sub/file", "text\n");
+    fx.mkdir("~/private/more");
+    fx.write("~/Projects/other/sub/file", "text\n");
+    for (name, target) in [
+        ("deploy", "~/private"),
+        ("other", "~/Projects/other"),
+        ("own", "~/Projects/foo"),
+        ("system", "/usr"),
+    ] {
+        fx.link(fx.path(target), bar.join(name));
+    }
+    fx.link(&bar, "~/.tool");
+    fx.mkdir("~/state");
+    // Each line of stderr that names a link of the neighbor.
+    let notices = |user: bool, show: &str, write: &str| {
+        let lists = format!("show = [{show}]\nwrite = [{write}]\n");
+        if user {
+            fx.config(&format!("[jail]\n{lists}"));
+        } else {
+            tool(&fx, &lists);
+            fx.config("tools = [\"demo\"]\n");
+        }
+        let outcome = fx.jail(&foo, RUNS).go().exits(0);
+        assert_eq!(outcome.stdout, format!("{RAN}\n"), "{lists}");
+        let lines = outcome.stderr.lines();
+        let named = [
+            "/bar/deploy",
+            "/bar/other",
+            "/bar/own",
+            "/bar/system",
+            "/.tool/",
+        ];
+        lines
+            .filter(|line| named.iter().any(|name| line.contains(name)))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    // The line, the link, and the real place.
+    let sub = ("Projects/bar/deploy/sub", "bar/deploy", "/private/sub");
+    let far = (".tool/deploy/sub", "/deploy", "/private/sub");
+    let other = ("Projects/bar/other/sub", "bar/other", "/Projects/other/sub");
+    let (none, open) = ("", "\"~/private/\"");
+    for user in [true, false] {
+        for ((path, link, place), show, write) in [
+            (sub, "\"~/Projects/bar/deploy/sub/\"", none),
+            (sub, none, "\"~/Projects/bar/deploy/sub/\""),
+            (far, "\"~/.tool/deploy/sub/\"", none),
+            // The session can only read the real place.
+            (sub, open, "\"~/Projects/bar/deploy/sub/\""),
+            (other, none, "\"~/Projects/bar/other/sub/\""),
+        ] {
+            let case = format!("user: {user}, show: {show}, write: {write}");
+            let lines = notices(user, show, write);
+            assert_eq!(lines.len(), 1, "{case}: {lines:?}");
+            assert!(lines[0].contains(path), "{case}: no path: {lines:?}");
+            assert!(lines[0].contains(place), "{case}: no real place: {lines:?}");
+            // The link stands apart from the path.
+            let rest = lines[0].replace(path, "");
+            assert!(rest.contains(link), "{case}: no link: {lines:?}");
+        }
+        for (show, write) in [
+            // A line with a wildcard, and one that closes.
+            ("\"~/Projects/bar/deploy/su*/\"", none),
+            ("\"~/Projects/*/deploy/sub/\"", none),
+            (none, "\"~/Projects/bar/deploy/su*/\""),
+            ("\"!~/Projects/bar/deploy/sub/\"", none),
+            // The session has the real place with the access of the line.
+            ("\"~/private/\", \"~/Projects/bar/deploy/sub/\"", none),
+            ("\"~/Projects/bar/deploy/sub/\"", open),
+            (none, "\"~/private/\", \"~/Projects/bar/deploy/sub/\""),
+            ("\"~/Projects/bar/other/sub/\"", none),
+            ("\"~/Projects/bar/system/bin/\"", none),
+            (none, "\"~/Projects/bar/own/\""),
+        ] {
+            let lines = notices(user, show, write);
+            assert!(lines.is_empty(), "{user}, {show}, {write}: {lines:?}");
+        }
+    }
+
+    // Each such line has its own message.
+    let both = "\"~/Projects/bar/deploy/sub/\", \"~/Projects/bar/deploy/more\"";
+    assert_eq!(notices(true, both, none).len(), 2);
+}
+
+/// Starts an agent with more lines in its file, in a project beside one with the
+/// link `deploy` to a private folder. A command reads and writes behind the link,
+/// and nothing of the host is read or changed there.
+#[track_caller]
+fn start_beside_a_link(more: &str) -> Outcome {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/b");
+    for name in ["login", "state/a"] {
+        let secret = format!("{}\n", fx.secret(name));
+        fx.write(format!("~/private/{name}"), &secret);
+    }
+    fx.link(fx.path("~/private"), "~/Projects/a/deploy");
+    let agent = "description = \"An agent\"\ncommand = \"sh\"\n";
+    fx.catalog("agents/sh", &format!("{agent}{more}"));
+    let host = || {
+        let mut state = fx.home_state();
+        state.retain(|path, _| path.starts_with(fx.path("~/private")));
+        state
+    };
+    let before = host();
+    let script = format!(
+        "{RUNS}; cd ~/Projects/a/deploy; mkdir -p data
+         for name in login state/a client.toml data/a; do cat $name; echo new > $name; done; true"
+    );
+    // The output holds no secret, or this fails.
+    let outcome = fx.jail(&project, &script).go();
+    assert_eq!(host(), before, "{more}");
+    outcome
+}
+
+/// Requires one line on stderr with the path, the link, and the real place.
+#[track_caller]
+fn names_the_place_behind_the_link(outcome: &Outcome, name: &str) {
+    let (path, place) = (format!("a/deploy/{name}"), format!("/private/{name}"));
+    let names = |line: &str| {
+        let rest = line.replace(&path, "");
+        line.contains(&path) && line.contains(&place) && rest.contains("a/deploy")
+    };
+    assert!(outcome.stderr.lines().any(names), "{name}: {outcome:#?}");
+}
+
+/// VERIFIES jail:links-stay-links
+#[test]
+fn login_and_client_file_behind_a_link_open_nothing() {
+    let outcome = start_beside_a_link(
+        "login = { files = [\"~/Projects/a/deploy/login\"], visible_reason = \"The agent renews it\" }\n\
+         session_files = [{ path = \"~/Projects/a/deploy/client.toml\", content = \"a = 1\\n\" }]\n",
+    );
+    let outcome = outcome.exits(0).says(&[RAN]);
+    names_the_place_behind_the_link(&outcome, "login");
+
+    // A folder of the sessions has no place there.
+    start_beside_a_link("session.folders = { \"~/Projects/a/deploy/data\" = \"data\" }\n")
+        .exits(78)
+        .never_says(&[RAN])
+        .stderr_says(&["/Projects/a/deploy"]);
+}
+
+/// VERIFIES jail:links-stay-links
+#[test]
+fn folder_of_the_host_behind_a_link_opens_nothing() {
+    let folder = "session.folders = { FOO_LOGIN = \"~/Projects/a/deploy/state\" }\n";
+    let outcome = start_beside_a_link(folder).exits(0).says(&[RAN]);
+    names_the_place_behind_the_link(&outcome, "state");
 }
 
 /// VERIFIES jail:links-stay-links
@@ -2819,6 +2978,52 @@ fn configuration_sets_variables() {
         .exits(78)
         .stderr_says(&["TOOL_MODE", "one", "two"])
         .never_says(&[RAN]);
+
+    // Two forms of one path are the same value, and a path with a variable that is
+    // not set is none.
+    fx.config("tools = [\"one\", \"two\"]\n");
+    let place = format!("{}\n", fx.path("~/a").display());
+    for other in ["$HOME/a", "$NOT_SET/a"] {
+        tool("one", "~/a");
+        tool("two", other);
+        let outcome = fx.jail(&bar, "echo \"$TOOL_MODE\"").go().exits(0);
+        assert_eq!(outcome.stdout, place, "{other}");
+    }
+
+    // An agent file counts from the start of its agent.
+    let agent = "description = \"An agent\"\ncommand = \"sh\"\nenv = { TOOL_MODE = \"third\" }\n";
+    fx.catalog("agents/starter", agent);
+    tool("one", "first");
+    fx.config("tools = [\"one\"]\n");
+    let args = ["run", "--profile", "starter", "--", "sh", "-c", RUNS];
+    let outcome = fx.ab(&args).dir(&bar).go().exits(78);
+    outcome
+        .stderr_says(&["TOOL_MODE", "one", "starter"])
+        .never_says(&[RAN]);
+}
+
+/// VERIFIES jail:read-only-inside-writable
+#[test]
+fn missing_protected_folder_behind_a_link_of_a_neighbor_stays_closed() {
+    let fx = Fixture::new();
+    let foo = fx.repository("~/Projects/foo");
+    let bar = fx.repository("~/Projects/bar");
+    let place = fx.mkdir("~/place");
+    fx.link(&place, bar.join("deploy"));
+    // Another line opens the real place.
+    let write = |name: &str, protected: &str| {
+        fx.config(&format!(
+            "[jail]\nwrite = [\"~/place/\"]\nprotected = [{protected}]\n"
+        ));
+        let script = format!("mkdir -p ~/place/{name}; echo a > ~/place/{name}/new; {RUNS}");
+        fx.jail(&foo, &script).go()
+    };
+    write("free", "").exits(0).says(&[RAN]);
+    assert!(fx.exists("~/place/free/new"));
+
+    // The session starts or not. In both cases, no command writes in the folder.
+    write("run", "\"~/Projects/bar/deploy/run\"");
+    assert!(!fx.exists("~/place/run/new"));
 }
 
 /// VERIFIES jail:configuration-sets-variables
@@ -2838,12 +3043,14 @@ fn variables_stay_off_the_host() {
     let outcome = bwrap.env("LD_LIBRARY_PATH", &library).go();
     assert_ne!(outcome.code, 0, "bwrap does not load the library");
 
-    let values = ["value-of-foo", library.to_str().unwrap(), "value-of-caller"];
+    let library = library.to_str().unwrap();
+    let values = ["value-of-foo", library, "value-of-caller", "value-of-tool"];
+    tool(&fx, &format!("env = {{ TOOL_MODE = \"{}\" }}", values[3]));
     fx.config(&format!(
-        "[projects.\"~/Projects/foo\".env]\nTEST_SERVER = \"{}\"\nLD_LIBRARY_PATH = \"{}\"\n",
+        "tools = [\"demo\"]\n[projects.\"~/Projects/foo\".env]\nTEST_SERVER = \"{}\"\nLD_LIBRARY_PATH = \"{}\"\n",
         values[0], values[1]
     ));
-    let shows = "echo \"${TEST_SERVER-no} ${LD_LIBRARY_PATH-no} ${SESSION_NAME-no}\"";
+    let shows = "echo \"${TEST_SERVER-no} ${LD_LIBRARY_PATH-no} ${SESSION_NAME-no} $TOOL_MODE\"";
     let mut sessions = [&foo, &fix].map(|folder| {
         let start = fx.ab(&["run", "--", "sh"]).dir(folder);
         Session::start(start.env("SESSION_NAME", values[2]).command())
@@ -2852,7 +3059,7 @@ fn variables_stay_off_the_host() {
         assert_eq!(session.run(shows), (0, values.join(" ") + "\n"));
     }
     let mut other = fx.session(&bar);
-    assert_eq!(other.run(shows), (0, "no no no\n".to_owned()));
+    assert_eq!(other.run(shows), (0, "no no no value-of-tool\n".to_owned()));
 
     // It reads the start commands of the test, and of no other process.
     let started = descendants();

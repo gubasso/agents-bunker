@@ -514,6 +514,16 @@ os.execvp(sys.argv[1], sys.argv[1:])";
     let next = find(&report, "terminal-injection")["remediation"].to_string();
     assert!(next.to_lowercase().contains("kernel"), "{next}");
 
+    // This version works, so only its number is wrong.
+    let real = host_tool("bwrap");
+    let old = format!(
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'bubblewrap 0.11.2'; exit; fi\nexec '{}' \"$@\"\n",
+        real.display()
+    );
+    fx.script("bin/bwrap", &old);
+    let report = refused(&[]);
+    is(&report, "jail-starts", "fail", &["bwrap", "0.12.0"]);
+
     // The start of the jail fails for another reason.
     fx.script(
         "bin/bwrap",
@@ -1230,13 +1240,53 @@ fn secret_names_in_projects_warn() {
         "!.env.local",
         "jail.show",
     ]);
+    let warns = |texts: &[&str]| is(&doctor(&fx, &["secrets"]), "secret-names", "warn", texts);
+    let passes = || is(&doctor(&fx, &["secrets"]), "secret-names", "pass", &[]);
+    warns(&["/foo/.env.local"]);
+
+    // An agent file hides the file only where the configuration lists it.
+    let show = "show = [\"!~/Projects/foo/.env.local\"]\n";
+    let agent = format!("description = \"An agent\"\ncommand = \"robot\"\n{show}");
+    fx.catalog("agents/robot", &agent);
+    warns(&["/foo/.env.local"]);
+    fx.config("agents = [\"robot\"]\n");
+    passes();
+    // The line that the warning shows.
+    let line = "[jail]\nshow = [\"!.env.local\"]\n";
+    fx.config(line);
+    passes();
+
+    fx.write(project.join("deep/.env"), "A=1\n");
+    let report = doctor(&fx, &["secrets"]);
     is(
-        &doctor(&fx, &["secrets"]),
+        &report,
         "secret-names",
         "warn",
-        &["/foo/.env.local"],
+        &["/foo/deep/.env", "!.env"],
     );
+    assert!(!report.to_string().contains(".env.local"), "{report}");
+    fs::remove_file(project.join("deep/.env")).expect("the file goes");
 
+    // A link warns where a session can read the file at its end.
+    fx.write("~/open/settings", "A=1\n");
+    fx.link(fx.path("~/open/settings"), project.join(".envrc.local"));
+    passes();
+    let open = |more: &str| fx.config(&format!("[jail]\nshow = [\"~/open/\"{more}]\n"));
+    fs::remove_file(&file).expect("the file goes");
+    open("");
+    let report = doctor(&fx, &["secrets"]);
+    is(&report, "secret-names", "warn", &["/foo/.envrc.local"]);
+    let real = fx.path("~/open/settings");
+    let lines = [
+        "!~/open/settings".to_owned(),
+        format!("!{}", real.display()),
+    ];
+    let text = report.to_string();
+    assert!(lines.iter().any(|line| text.contains(line)), "{report}");
+    open(", \"!~/open/settings\"");
+    passes();
+
+    fx.write(&file, "A=1\n");
     fx.config("[doctor]\nsecret_names = [\"*.key\"]\n");
     let report = doctor(&fx, &["secrets"]);
     is(&report, "secret-names", "warn", &["/foo/deep/other.key"]);

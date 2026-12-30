@@ -1,14 +1,17 @@
 //! Reads the configuration and each catalog file that it uses.
 
+use std::collections::BTreeMap;
+
 use crate::catalog::check::InUse;
 use crate::catalog::entries::{Catalog, Kind, read};
+use crate::catalog::types::ToolFile;
 use crate::config::check::check;
 use crate::config::types::Config;
 use crate::config::values::{Scope, Values};
 use crate::context::Context;
 use crate::domain::document::Document;
 use crate::domain::lines::Line;
-use crate::domain::problem::{Mistakes, Problem};
+use crate::domain::problem::{Fault, Mistakes, Problem, Quoted};
 
 /// The text of a configuration that sets nothing.
 const EMPTY: &str = "version = 1\n";
@@ -42,6 +45,35 @@ impl Loaded {
         lines.filter(|line| line.opens && !line.fixed.is_empty())
     }
 
+    /// The file of each tool under `tools`.
+    pub fn listed_tools(&self) -> impl Iterator<Item = &ToolFile> {
+        let names = self.config.tools.iter();
+        names.filter_map(|name| self.used.tools.get(name))
+    }
+
+    /// Refuses two different values for one variable in the files of the tools and of
+    /// the started agent.
+    /// SATISFIES jail:configuration-sets-variables
+    pub fn agree(&self, agent: Option<&str>) -> Result<(), Mistakes> {
+        let agent = agent.map(|name| (Quoted::entry("agents", name), self.used.agent(name).env()));
+        let tools = self.config.tools.iter().map(|name| {
+            let env = self.used.tools[name].env.iter().collect();
+            (Quoted::entry("tools", name), env)
+        });
+        let mut set = BTreeMap::new();
+        for (file, env) in agent.into_iter().chain(tools) {
+            for (variable, value) in env {
+                let (other, first) = set.entry(variable).or_insert_with(|| (file.clone(), value));
+                if *first != value {
+                    let (variable, files) = (variable.clone(), vec![other.clone(), file]);
+                    let fault = Fault::TwoValues { variable, files };
+                    return Err(vec![self.document.problem(&["tools"], fault)].into());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The values in use for a project.
     pub fn values(&self, scope: &Scope) -> Values {
         Values::new(
@@ -60,13 +92,27 @@ pub fn load(context: &Context<'_>) -> Result<Loaded, Mistakes> {
     let document = document(context).map_err(|problem| vec![problem])?;
     let config: Config = document.read()?;
     let catalog = catalog(context).map_err(|problem| vec![problem])?;
-    let used = check(&document, &config, &catalog)?;
-    Ok(Loaded {
+    let mut used = check(&document, &config, &catalog)?;
+    // A variable that is not set adds nothing, as in a list of paths.
+    // SATISFIES tools:listed-tool-opens-in-each-session
+    for tool in used.tools.values_mut() {
+        tool.env.retain(|_, value| {
+            let is_path = value.starts_with("~/") || value.starts_with('$');
+            let path = context.path(value).filter(|_| is_path);
+            if let Some(path) = &path {
+                *value = path.to_string_lossy().into_owned();
+            }
+            path.is_some() || !is_path
+        });
+    }
+    let loaded = Loaded {
         document,
         config,
         catalog,
         used,
-    })
+    };
+    loaded.agree(None)?;
+    Ok(loaded)
 }
 
 pub fn catalog(context: &Context<'_>) -> Result<Catalog, Problem> {
@@ -396,6 +442,48 @@ mod tests {
         );
     }
 
+    /// VERIFIES tools:listed-tool-opens-in-each-session
+    #[test]
+    fn a_path_in_a_variable_of_a_tool_is_filled_in() {
+        let files = user("tools = [\"a\"]").with(
+            &format!("{FOLDER}/tools/a.toml"),
+            "version = 1\ndescription = \"A tool\"\nkind = \"tool\"\n\
+             env = { A = \"~/a\", B = \"$XDG_CACHE_HOME/b\", C = \"$NOT_SET/c\", D = \"a $B ~/c\" }\n",
+        );
+        let loaded = load_files(&files, false).expect("a valid configuration");
+        let env = loaded.used.tools["a"].env.iter();
+        let env: Vec<_> = env.map(|(name, value)| (&**name, &**value)).collect();
+        let expected = [
+            ("A", "/home/user/a"),
+            ("B", "/home/user/.cache/b"),
+            ("D", "a $B ~/c"),
+        ];
+        assert_eq!(env, expected);
+    }
+
+    /// VERIFIES jail:configuration-sets-variables
+    #[test]
+    fn two_values_of_one_variable_name_both_files() {
+        // The values count as the session gets them.
+        for (one, two, count) in [
+            ("same", "same", 0),
+            ("same", "other", 1),
+            ("~/a", "$HOME/a", 0),
+            ("same", "$NOT_SET/a", 0),
+        ] {
+            let tool = |value: &str| {
+                format!(
+                    "version = 1\ndescription = \"A tool\"\nkind = \"tool\"\nenv = {{ A = {value:?} }}\n"
+                )
+            };
+            let files = user("tools = [\"one\", \"two\"]")
+                .with(&format!("{FOLDER}/tools/one.toml"), tool(one))
+                .with(&format!("{FOLDER}/tools/two.toml"), tool(two));
+            let message = "config.toml:2 `tools/one` and `tools/two` set the variable `A` to different values";
+            assert_eq!(mistakes(&files), vec![message; count]);
+        }
+    }
+
     #[test]
     fn a_large_files_tool_is_no_listed_tool() {
         let files = user("tools = [\"copy\"]").with(
@@ -491,9 +579,9 @@ mod tests {
             ),
             (
                 "tools",
-                "version = 1\ndescription = \"A tool\"\nkind = \"tool\"\n[login]\nfiles = [\"~/a\"]\n"
+                "version = 1\ndescription = \"A tool\"\nkind = \"tool\"\nenv.\"A=B\" = \"1\"\n"
                     .to_owned(),
-                "tools/a.toml:4 the key `login.visible_reason` is missing",
+                "tools/a.toml:4 the last part of `env.\"A=B\"` must be a variable name with no `=`",
             ),
             (
                 "services",
@@ -574,7 +662,8 @@ mod tests {
     #[test]
     fn a_configuration_uses_the_files_that_it_names() {
         let files = user(
-            "agents = [\"claude\", \"codex\", \"pi\", \"opencode\"]\ntools = [\"uv\"]\n[services.github]\n[services.web]\ntemplate = \"firecrawl\"\n\
+            "agents = [\"claude\", \"codex\", \"pi\", \"opencode\"]\ntools = [\"cargo\", \"direnv\", \"just\", \"nix\", \"prek\", \"uv\"]\n\
+             projects.\"~/a\".large_files.tool = \"dvc\"\nprojects.\"~/b\".large_files.tool = \"git-annex\"\nprojects.\"~/c\".large_files.tool = \"rclone\"\n[services.github]\n[services.web]\ntemplate = \"firecrawl\"\n\
              [services.box]\ntemplate = \"storage\"\nremote = \"cloud:\"\n[services.jira]\nurl = \"https://jira.example\"",
         );
         let loaded = load_files(&files, false).expect("a valid configuration");
@@ -717,10 +806,9 @@ mod tests {
             ("services", "test.status"),
             ("services", "nope"),
             ("tools", "kind"),
-            ("tools", "detect"),
+            ("tools", "session_files"),
             ("tools", "env.A"),
             ("tools", "git_config"),
-            ("tools", "login.visible_reason"),
             ("agents", "command"),
             ("agents", "args"),
             ("agents", "env"),

@@ -316,6 +316,22 @@ fn ambiguous_request_is_refused() {
         comment(&[kind], &body).is(403);
     }
     comment(&[form, ("content-encoding", "gzip")], "text=a").is(403);
+    let mixed = ("content-type", "multipart/mixed; boundary=cut");
+    comment(&[mixed], &part("_method")).is(403);
+    // A server can read these as a form with the field.
+    for name in ["_method", "%5Fmethod"] {
+        let body = format!("{{\"a\":\"x&{name}=DELETE&y\"}}");
+        comment(&[], &body).is(403);
+        comment(&[form], &body).is(403);
+    }
+    let kinds = [
+        "Content-Type: text/plain\r\nContent-Type: application/json",
+        "Content-Type: text/plain, application/json",
+    ];
+    for kinds in kinds {
+        let headers = with(&format!("{kinds}\r\nContent-Length: 1"));
+        assert_eq!(send(post, &headers, "a"), Some(403), "{kinds}");
+    }
     assert_eq!(server.lines(), [""; 0]);
 }
 
@@ -376,8 +392,23 @@ fn paths_match_after_decoding() {
             .is(403)
             .says(&["A token belongs to the user"]);
     }
+    // A service can drop the part of a segment from the `;` on.
+    let cut = [
+        "/api/x/%2e%2e;word/tokens/self",
+        "/api/x/..;/a",
+        "/api/x/.%2e%3Bword/a",
+        "/api/.;word/a",
+        "/api/x%2f..;word%2Fa",
+    ];
+    for path in cut {
+        get(demo.port, path).is(403);
+    }
     assert_eq!(server.lines(), [""; 0]);
 
+    let explained = |address: &str| {
+        let explain = ["service", "explain", "GET", address, "--json"];
+        fx.ab(&explain).go().json()["decision"].clone()
+    };
     // The gateway sends the path that it matched, and `service explain` reads a
     // path in the same way.
     for path in ["/%61pi/x/../a", "//api///a"] {
@@ -393,11 +424,17 @@ fn paths_match_after_decoding() {
     ] {
         get(demo.port, path).is(403);
         let address = format!("{}{path}", server.url);
-        let explain = ["service", "explain", "GET", &address, "--json"];
-        let decision = fx.ab(&explain).go().json()["decision"].clone();
-        assert_eq!(decision, "refuse", "{path}");
+        assert_eq!(explained(&address), "refuse", "{path}");
+    }
+    for path in cut {
+        let address = format!("{}{path}", server.url);
+        assert_eq!(explained(&address), "refuse", "{path}");
     }
     assert_eq!(server.lines(), [""; 0]);
+    // Another segment with a `;` has one reading.
+    for path in ["/api/a;word", "/api/..a;word", "/api/a;.."] {
+        get(demo.port, path).is(200);
+    }
     // The gateway decodes a path one time.
     get(demo.port, "/api/%2574okens/self").is(200);
     // An encoded slash can stay in the name of a project.
@@ -1187,6 +1224,42 @@ fn body_can_name_the_project() {
     );
 }
 
+/// Sends allowed queries that a service can read in another way. None of them
+/// writes a line to the log, also where the second reading is a mutation.
+fn two_readings_are_refused(port: u16) {
+    let query = "query A { viewer { login } }";
+    let change = "mutation A { archiveProject(id: 7) { id } }";
+    let url = "/graphql?query=%7Bviewer%7Blogin%7D%7D";
+    let refused = |path: &str, body: &str| {
+        let json = [("content-type", "application/json")];
+        let reply = send("POST", port, path, &json, body.to_owned());
+        reply.is(403).text()
+    };
+    for (key, value) in [
+        ("Query", json!(query)),
+        ("QUERY", json!(change)),
+        ("Variables", json!({ "project": "7" })),
+        ("operationname", json!("A")),
+    ] {
+        let body = json!({ "query": query, key: value }).to_string();
+        let in_url = format!("{url}&{key}=A");
+        for text in [refused("/graphql", &body), refused(&in_url, "")] {
+            assert!(text.contains(key), "no {key}: {text}");
+        }
+    }
+    let body = json!({ "query": query }).to_string();
+    for (name, value) in [
+        ("query", "%7Bviewer%7Blogin%7D%7D"),
+        ("query", "mutation%7BarchiveProject%7Bid%7D%7D"),
+        ("variables", "%7B%7D"),
+        ("operationName", "A"),
+    ] {
+        let text = refused(&format!("/graphql?{name}={value}"), &body);
+        let place = text.to_lowercase().contains("url");
+        assert!(text.contains(name) && place, "{name} in the URL: {text}");
+    }
+}
+
 /// VERIFIES gateway:unnamed-mutation-is-refused
 #[test]
 fn unnamed_mutation_is_refused() {
@@ -1215,6 +1288,11 @@ fn unnamed_mutation_is_refused() {
     );
 
     ask("query A { viewer { login } }").is(200);
+    let url = "/graphql?query=%7Bviewer%7Blogin%7D%7D";
+    send("POST", demo.port, url, &[], "").is(200);
+    server.forget();
+    two_readings_are_refused(demo.port);
+    assert_eq!(server.lines(), [""; 0]);
 
     // A probe, and a refusal for another reason, write no line. Then a request
     // with two such changes writes one for each.

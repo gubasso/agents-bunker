@@ -450,10 +450,7 @@ fn changed_names_open_no_neighbor(fx: &Fixture, foo: &Path) {
     fx.link(&bar_git, link.join(".git"));
     starts_closed(&link, true);
 
-    // A `commondir` names it, in the git folder or in a worktree entry.
-    let common = fx.repository("~/Projects/common");
-    fx.write(common.join(".git/commondir"), &format!("{bar_name}\n"));
-    starts_closed(&common, false);
+    // The `commondir` of a worktree entry names it.
     let entry = fx.repository("~/Projects/entry");
     fx.git(&entry, &["worktree", "add", "-q", "-b", "two", "../two"]);
     let two = fx.path("~/Projects/two");

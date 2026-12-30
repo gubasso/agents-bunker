@@ -1,0 +1,4 @@
+# just needs no path and no variable, by https://just.systems/man/en/.
+version = 1
+description = "just, which runs the recipes of a project"
+kind = "tool"

@@ -50,13 +50,30 @@ Two risks come from the right to create entries beside the main checkout:
 
 To keep new entries away from the neighbors, give the repository a folder of its own, such as `~/Projects/foo.ws/foo`.
 
+## Git in a session
+
+`.git/config` is read-only in a session. So set one-time git settings and remotes on the host.
+
+Git saves the remote branch of a new branch in `.git/config`, and it cannot do so in a session. This has these effects:
+
+- A plain `git push` sends a new branch to a branch with the same name. Each session gets the git setting `push.default` = `current` for this.
+- With `git push -u` or `push.autoSetupRemote`, the push reaches the remote. Git also prints that it cannot write `.git/config`.
+- `git status` compares with no remote branch.
+- A plain `git pull` needs the name of the remote and the branch, such as `git pull origin fix`.
+
+A `push.default` in a file, such as `~/.gitconfig`, does not count in a session. To use another value, set it in the variables of your shell:
+
+```bash
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.default GIT_CONFIG_VALUE_0=nothing
+```
+
 ## Git on the host is not safe in such a project
 
 The jail keeps `.git/hooks` and `.git/config` read-only in each main checkout that a session can write, and it creates a missing `.git/hooks`. The same holds for `hooks` and `config` of a bare repository with a linked worktree. [A repository inside another checkout](#a-repository-inside-another-checkout) has this protection only in some cases. If a part of such a path is a symbolic link, the start prints the path and does not protect it.
 
 A line of `jail.write` can name only a part of the `.git` folder of another main checkout, such as `.git/hooks/`, `.git/config`, or `.git/*`. It opens that part, and a session can then change what git on the host starts. If a line opens the checkout or its `.git` folder too, the protection wins.
 
-This stops only a direct change of these files. A session has other ways to make git on the host start a command. A plain `git status` on the host can start a command of the session, or bring a private file into the project. The same holds for git-annex. Run git inside the jail in each project that a session can write:
+This stops only a direct change of these files. A session has other ways to make git on the host start a command. A plain `git status` on the host can start a command of the session, or bring a private file into the project. The same holds for [git-annex](./tools.md#git-annex). Run git inside the jail in each project that a session can write:
 
 ```bash
 agents-bunker run -- git status

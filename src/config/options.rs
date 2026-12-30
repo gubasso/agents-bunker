@@ -198,7 +198,7 @@ mod tests {
             ),
             (
                 "doctor.secret_names",
-                "doctor.secret_names\tlist of file patterns\ta file name with no `/`, where `*` stands for any text\t[\".envrc.local\", \".env.local\"]\tThe names of files in a project that can hold a secret.",
+                "doctor.secret_names\tlist of file patterns\ta file name with no `/`, where `*` stands for any text\t[\".envrc.local\", \".env.local\", \".env\"]\tThe names of files in a project that can hold a secret.",
             ),
         ] {
             assert_eq!(line(key).as_deref(), Some(expected));

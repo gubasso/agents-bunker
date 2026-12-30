@@ -1,0 +1,9 @@
+# The facts about cargo come from https://doc.rust-lang.org/cargo/guide/cargo-home.html
+# and https://rust-lang.github.io/rustup/installation/index.html.
+version = 1
+description = "cargo, the package manager of Rust"
+kind = "tool"
+# The folder `~/.cargo` can hold a login.
+show = ["~/.cargo/bin/", "~/.cargo/config.toml", "~/.rustup/"]
+write = ["$XDG_CACHE_HOME/agents-bunker/cargo/"]
+env = { CARGO_HOME = "$XDG_CACHE_HOME/agents-bunker/cargo" }

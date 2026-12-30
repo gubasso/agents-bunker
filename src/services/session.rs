@@ -16,7 +16,7 @@ use crate::domain::layout::{
     Argument, Entry, Host, Node, Open, Refusal, Role, behind_links, broken_link, layout,
     link_below, places, real, real_place,
 };
-use crate::domain::lines::SKIPPED;
+use crate::domain::lines::{List, SKIPPED};
 use crate::domain::socket;
 use crate::domain::text::{PathText, VariableName};
 use crate::error::AppError;
@@ -29,8 +29,8 @@ use crate::services::project::Project;
 /// The setting of the kernel that lets a command type into its terminal.
 const TERMINAL_SETTING: &str = "/proc/sys/dev/tty/legacy_tiocsti";
 
-/// The oldest `bwrap` that takes an open descriptor for a mount.
-const OLDEST: [u32; 3] = [0, 10, 0];
+/// The oldest `bwrap` that follows no planted link while it builds the jail.
+const OLDEST: [u32; 3] = [0, 12, 0];
 
 /// The folders of the system that each session reads.
 const SYSTEM: [&str; 11] = [
@@ -106,6 +106,7 @@ pub fn start(
     let mut variables = variables_of(&loaded, &values, variables);
     variables.extend(agents.variables(&values));
     variables.extend(folders.variables.clone());
+    add_git_settings(&loaded, &mut variables);
     let token = agents.take_token(&mut variables);
     // The mark comes last, so no file changes it.
     // SATISFIES jail:two-marks-prove-the-jail
@@ -289,6 +290,7 @@ fn load_with_agent(
     let started = agent_of(&loaded.catalog, profile, command)?;
     if let Some(name) = &started {
         add_agent(&mut loaded, name)?;
+        loaded.agree(Some(name))?;
     }
     Ok((loaded, started))
 }
@@ -407,8 +409,7 @@ impl<'a> Agents<'a> {
         Ok(all)
     }
 
-    /// The variables of the agent file. The configuration, a tool file, and a
-    /// service file win over it, and no file changes the mark of the jail.
+    /// The variables of the agent file. The configuration wins over it, and no file changes the mark of the jail.
     /// SATISFIES jail:two-marks-prove-the-jail
     fn variables(&self, values: &Values) -> Variables {
         let is_set = |name: &str| {
@@ -516,6 +517,30 @@ fn variables_of(loaded: &Loaded, values: &Values, mut variables: Variables) -> V
         }
     }
     variables
+}
+
+/// Puts the git settings of the program and of each tool before those of the caller. For
+/// git, the last one with a key wins.
+/// SATISFIES services:clones-stay-unchanged
+fn add_git_settings(loaded: &Loaded, variables: &mut Variables) {
+    let name = |part: &str, number: usize| OsString::from(format!("GIT_CONFIG_{part}_{number}"));
+    let count = OsString::from("GIT_CONFIG_COUNT");
+    let given = variables
+        .get(&count)
+        .and_then(|it| it.to_str()?.parse().ok());
+    let given = (0..given.unwrap_or(0)).map_while(|number| {
+        let of = |part| variables.get(&name(part, number)).cloned();
+        Some((of("KEY")?, of("VALUE")?))
+    });
+    let of_tools = loaded.listed_tools().flat_map(|file| &file.git_config);
+    let of_tools = of_tools.map(|(key, value)| (key.into(), value.into()));
+    let own = std::iter::once(("push.default".into(), "current".into()));
+    let all: Vec<(OsString, OsString)> = own.chain(of_tools).chain(given).collect();
+    variables.insert(count, all.len().to_string().into());
+    for (number, (key, value)) in all.into_iter().enumerate() {
+        variables.insert(name("KEY", number), key);
+        variables.insert(name("VALUE", number), value);
+    }
 }
 
 /// The places in which some session can write: the projects, and each path that a
@@ -634,7 +659,8 @@ impl<'a> Paths<'a> {
             });
             paths.lines(&lists.collect::<Vec<_>>(), hidden)?;
         }
-        paths.agents(agents, main)?;
+        paths.agents(agents)?;
+        paths.clients(agents, loaded, main)?;
         paths.note();
         Ok(paths)
     }
@@ -761,31 +787,45 @@ impl<'a> Paths<'a> {
         }
     }
 
+    /// Shows the client files of each agent and of each tool.
+    /// SATISFIES tools:listed-tool-opens-in-each-session
+    fn clients(
+        &mut self,
+        agents: &Agents<'_>,
+        loaded: &Loaded,
+        main: &Path,
+    ) -> Result<(), AppError> {
+        // The text stands inside a string of the client file.
+        let main = main.to_string_lossy().replace('\\', r"\\");
+        let main = main.replace('"', "\\\"");
+        let mut seen = BTreeSet::new();
+        let of_agents = agents.all().flat_map(Agent::files);
+        let of_agents = of_agents.flat_map(|(_, file)| &file.session_files);
+        let of_tools = loaded.listed_tools().flat_map(|file| &file.session_files);
+        for client in of_agents.chain(of_tools) {
+            let Some(path) = place(self.context, client.path.as_str())? else {
+                continue;
+            };
+            // The file of the agent that starts comes first, and wins.
+            if seen.insert(path.clone()) {
+                let text = client.content.replace("{main_checkout}", &main);
+                self.cover(&path, &Role::Client(text));
+            }
+        }
+        Ok(())
+    }
+
     /// Opens the paths of each agent file in use, and hides or shows its login.
     /// SATISFIES agents:listed-agents-open-in-each-session
-    fn agents(&mut self, agents: &Agents<'_>, main: &Path) -> Result<(), AppError> {
+    fn agents(&mut self, agents: &Agents<'_>) -> Result<(), AppError> {
         let moved = self.folders.places.keys();
         moved.for_each(|place| self.add(place, Role::Moved));
-        let mut clients = BTreeSet::new();
         for (index, agent) in agents.all().enumerate() {
             let is_started = index == 0 && agents.started.is_some();
             let (mut found, mut missing) = (false, None);
             let name = agent.files().next().map_or("", |(name, _)| name);
             let owner = format!("`agents/{}`", printable(name));
             for (_, file) in agent.files() {
-                for client in &file.session_files {
-                    let Some(path) = place(self.context, client.path.as_str())? else {
-                        continue;
-                    };
-                    // The file of the agent that starts comes first, and wins.
-                    if clients.insert(path.clone()) {
-                        // The text stands inside a string of the client file.
-                        let main = main.to_string_lossy().replace('\\', r"\\");
-                        let main = main.replace('"', "\\\"");
-                        let text = client.content.replace("{main_checkout}", &main);
-                        self.cover(&path, &Role::Client(text));
-                    }
-                }
                 for login in &file.login.files {
                     let Some(path) = place(self.context, login.as_str())? else {
                         continue;
@@ -798,6 +838,12 @@ impl<'a> Paths<'a> {
                             text: String::new(),
                             path,
                         });
+                    // SATISFIES jail:links-stay-links
+                    } else if let Some(link) =
+                        link_below(&path, &self.projects, &|it| self.node(it))
+                    {
+                        let place = end_of(self.context, &path);
+                        self.lists.add_behind(&path, &link, &place, List::Write);
                     // SATISFIES agents:needed-login-is-an-accepted-risk
                     } else if self.behind_links(&path) != Node::Missing {
                         let list = format!("`login.files` of {owner}");
@@ -1147,6 +1193,17 @@ impl<'a> Paths<'a> {
             entries.retain(|entry| stays(&end(entry)));
         }
         self.notes.extend(set.notes);
+        // SATISFIES jail:links-stay-links
+        let behind = self.lists.behind.iter().filter(|(place, list, _)| {
+            let is_in = |it: &PathBuf| place.starts_with(it);
+            let writes = self.opens(place) || set.places.iter().any(is_in);
+            match list {
+                List::Write => !(writes && self.is_free(place, &kept)),
+                List::Show => !self.shows(place) && !SYSTEM.iter().any(|it| place.starts_with(it)),
+            }
+        });
+        let behind: Vec<String> = behind.map(|(.., note)| note.clone()).collect();
+        self.notes.extend(behind);
         Ok(entries)
     }
 
@@ -1180,16 +1237,20 @@ impl<'a> Paths<'a> {
         around.peek().is_some() && around.all(|it| it != place)
     }
 
+    /// Tells whether the projects or a line show a place.
+    fn shows(&self, place: &Path) -> bool {
+        let mut projects = self.projects.iter().map(|it| end_of(self.context, it));
+        match self.lists.decide(place).role {
+            Some(Role::Masked { .. }) => false,
+            Some(Role::Shown | Role::ReadOnly | Role::Writable) => true,
+            _ => projects.any(|it| place.starts_with(it)),
+        }
+    }
+
     /// Refuses a start in a folder that neither the projects nor a list shows.
     /// SATISFIES write-set:start-folder-is-inside-the-projects
     fn judge_start(&self, start: &Path) -> Result<(), AppError> {
-        let mut projects = self.projects.iter().map(|it| end_of(self.context, it));
-        let is_shown = match self.lists.decide(start).role {
-            Some(Role::Masked { .. }) => false,
-            Some(Role::Shown | Role::ReadOnly | Role::Writable) => true,
-            _ => projects.any(|it| start.starts_with(it)),
-        };
-        if is_shown {
+        if self.shows(start) {
             return Ok(());
         }
         Err(AppError::Jail {
@@ -1572,6 +1633,9 @@ mod tests {
                 ("AGENTS_BUNKER_JAIL", "1"),
                 ("BOTH", both),
                 ("GENERAL", "yes"),
+                ("GIT_CONFIG_COUNT", "1"),
+                ("GIT_CONFIG_KEY_0", "push.default"),
+                ("GIT_CONFIG_VALUE_0", "current"),
                 ("HOME", "/h"),
                 ("SESSION_NAME", "blue"),
             ];
@@ -1660,6 +1724,29 @@ mod tests {
         for (name, value) in [("A", "base"), ("B", "child"), ("C", "configured")] {
             assert_eq!(given.variables[&OsString::from(name)], value, "{name}");
         }
+    }
+
+    /// VERIFIES jail:configuration-sets-variables
+    #[test]
+    fn an_agent_file_and_a_tool_file_agree_on_each_variable() {
+        let tool =
+            "version = 1\ndescription = \"A tool\"\nkind = \"tool\"\nenv = { A = \"one\" }\n";
+        let files = user("tools = [\"tool\"]\n").with(&format!("{FOLDER}/tools/tool.toml"), tool);
+        let files = with_agent(files, "base", "command = \"base\"\nenv = { A = \"two\" }\n");
+        // This file corrects the value of the one that it extends.
+        let child = "extends = \"base\"\ncommand = \"child\"\nenv = { A = \"one\" }\n";
+        let files = with_agent(files, "child", child);
+        for command in ["child", "other"] {
+            let given = start_command(&files, FOO, &[], None, &[command]).expect("a start");
+            assert_eq!(given.variables[&OsString::from("A")], "one", "{command}");
+        }
+        let why = start_command(&files, FOO, &[], None, &["base"]);
+        let why = why
+            .map(|given| given.command)
+            .expect_err("two values")
+            .to_string();
+        let text = "`agents/base` and `tools/tool` set the variable `A` to different values";
+        assert!(why.contains(text), "{why}");
     }
 
     /// VERIFIES jail:two-marks-prove-the-jail
@@ -1829,6 +1916,33 @@ mod tests {
         let files = with_agent(user(""), "one", file);
         let given = start_command(&files, FOO, &[], None, &["one"]).expect("a start");
         assert!(!given.arguments.iter().any(|it| it.contains(".one")));
+    }
+
+    /// VERIFIES jail:links-stay-links
+    #[test]
+    fn a_visible_login_opens_nothing_behind_a_link_of_a_neighbor() {
+        for (login, is_open) in [
+            ("~/Projects/bar/login", false),
+            ("~/Projects/bar/link/login", false),
+            ("~/.chain/login", false),
+            // No session can change this link.
+            ("~/.away/login", true),
+        ] {
+            let file = format!(
+                "command = \"one\"\n[login]\nfiles = [{login:?}]\nvisible_reason = \"needed\"\n"
+            );
+            let files = with_agent(user(""), "one", &file)
+                .with("/h/private/login", "planted")
+                .with_link("/h/Projects/bar/login", "/h/private/login")
+                .with_link("/h/Projects/bar/link", "/h/private")
+                .with_link("/h/.chain", "/h/Projects/bar/link")
+                .with_link("/h/.away", "/h/private");
+            let given = start_command(&files, FOO, &[], None, &["one"]).expect("a start");
+            let bind = ["--bind-fd", "fd:/h/private/login", "/h/private/login"];
+            assert_eq!(holds(&given, &bind), is_open, "{login}");
+            let is_named = given.arguments.iter().any(|it| it.contains("private"));
+            assert_eq!(is_named, is_open, "{login}");
+        }
     }
 
     /// VERIFIES agents:login-is-hidden-where-possible
@@ -4185,7 +4299,7 @@ mod tests {
     #[test]
     fn an_old_bwrap_does_not_work() {
         for (version, is_new) in [
-            (Some("bubblewrap 0.10.0\n"), true),
+            (Some("bubblewrap 0.12.0\n"), true),
             (Some("bubblewrap 0.13.1"), true),
             (Some("bubblewrap 1.0.0"), true),
             (Some("bubblewrap 0.9.0"), false),
@@ -4195,7 +4309,7 @@ mod tests {
         ] {
             let why = works(version).err().map(|why| why.to_string());
             assert_eq!(why.is_none(), is_new, "{version:?}");
-            assert!(why.is_none_or(|why| why.contains("`bwrap` 0.10.0 or later")));
+            assert!(why.is_none_or(|why| why.contains("`bwrap` 0.12.0 or later")));
         }
     }
 }

@@ -1,0 +1,10 @@
+# The facts about git-annex come from https://git-annex.branchable.com/git-annex/.
+version = 1
+description = "git-annex, which keeps large files outside git"
+kind = "large-files"
+
+[git_config]
+# git-annex refuses a local server without this setting.
+"annex.security.allowed-ip-addresses" = "127.0.0.2 127.0.0.3"
+# git-annex stores no login in the clone.
+"annex.cachecreds" = "false"

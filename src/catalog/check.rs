@@ -277,11 +277,7 @@ impl CatalogFile for ToolFile {
     const KIND: Kind = Kind::Tools;
 
     fn mistakes(&self) -> Vec<(Vec<String>, Fault)> {
-        let mut found = wrong_variables(&["env"], self.env.keys());
-        if !self.login.files.is_empty() && self.login.visible_reason.is_none() {
-            found.push((at(&["login", "visible_reason"]), Fault::Missing));
-        }
-        found
+        wrong_variables(&["env"], self.env.keys())
     }
 }
 

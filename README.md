@@ -11,13 +11,12 @@ agents-bunker run -- bash
 
 To start a coding agent, read [Agents](./docs/agents.md).
 
-The command can write in the repository of that folder and reads the other projects. The rest of the home folder is not there. [The jail](./docs/jail.md) states what a session sees, how to open and close paths, and which risks remain. [Projects](./docs/projects.md) states what a session can write in your projects, and why git on the host is not safe there.
+The command can write in the repository of that folder and reads the other projects. The rest of the home folder is not there. [The jail](./docs/jail.md) states what a session sees, how to open and close paths, and which risks remain. [Projects](./docs/projects.md) states what a session can write in your projects, and why git on the host is not safe there. [Tools](./docs/tools.md) states how a session uses uv, cargo, Nix, direnv, and other tools.
 
 These parts of the configuration have no effect on a session yet:
 
 - `services`, except the variables that a service sets, and `large_files` of a project. A session does not know the file of a service token, so keep such a file outside each folder that a session sees.
 - `checks/credentials` and `doctor.credential_paths`. The check `no-credentials` of `agents-bunker doctor jail`, which finds a login that a session sees at the default place of a common tool, is not there yet.
-- `git_config`, `session_files`, and `login` of a tool file. `doctor agents` lists the login, but no session opens or hides it.
 
 These commands read the configuration in `~/.config/agents-bunker/config.toml`:
 

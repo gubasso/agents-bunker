@@ -135,7 +135,9 @@ fn saves_can_be_found_and_restored() {
     assert!(!fx.exists("~/outside/a.rs"));
     fs::remove_file(link).expect("the link goes");
 
-    // A session can name the home folder in the configuration of git.
+    // The configuration of git names the home folder. A `commondir` in the git
+    // folder takes the effect of this key away.
+    assert!(!fx.exists(project.join(".git/commondir")));
     let home = fx.home.to_str().expect("a path");
     fx.git(&project, &["config", "core.worktree", home]);
     let outcome = restore(&fx, &project, &first, &[]);

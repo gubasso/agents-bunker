@@ -13,12 +13,11 @@ use crate::support::terminal::Terminal;
 use crate::support::{Fixture, until};
 
 /// Each command of the program.
-const COMMANDS: [&str; 25] = [
+const COMMANDS: [&str; 24] = [
     "run",
     "gateway",
     "status",
     "setup",
-    "setup tools",
     "setup token",
     "setup skills",
     "doctor",
@@ -432,7 +431,6 @@ fn json_is_versioned() {
         "service test demo",
         &explain,
         "setup --print",
-        "setup tools",
         "setup skills --print",
         "doctor",
         "doctor config",

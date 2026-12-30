@@ -153,6 +153,11 @@ The jail keeps the project files that can start a command read-only, such as `.c
 
 To protect more files, name them under `jail.protected_project_files`.
 
+For Claude Code, one more risk stays. A session can write a folder with the plugin file `.claude-plugin/plugin.json` into `.claude/skills` of the project. Claude Code outside the jail then starts the hooks of that folder at its next start in the project, if you trusted the project. Nobody has to use the skill. The [documentation of Claude Code](https://code.claude.com/docs/en/plugins/loading) says this, and nobody tried it. There are two ways out:
+
+- Start Claude Code through `agents-bunker`.
+- Add `.claude/skills` to `jail.protected_project_files`. This protects the folder only in a main checkout, and only where it exists at the start.
+
 ## The login of Codex
 
 A command of Codex cannot read the folder of the sessions, and its network is open. This has limits:

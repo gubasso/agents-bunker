@@ -60,6 +60,11 @@ pub enum Fault {
     NoStorage,
     /// Another service has the port.
     SamePort { other: Key },
+    /// Another file sets the variable to another value.
+    TwoValues {
+        variable: String,
+        files: Vec<Quoted>,
+    },
     /// Another key gives the credential too.
     SecondCredential { first: &'static str },
     /// The service file has no renewal of this method.
@@ -171,6 +176,12 @@ impl Problem {
             }
             Fault::NoStorage => format!("`{key}` names no storage service"),
             Fault::SamePort { other } => format!("`{key}` is the port of `{other}` too"),
+            Fault::TwoValues { variable, files } => format!(
+                "`{}` and `{}` set the variable `{}` to different values",
+                files[0],
+                files[1],
+                printable(variable)
+            ),
             Fault::SecondCredential { first } => {
                 format!("`{key}` is a second credential beside `{first}`")
             }
@@ -209,6 +220,7 @@ impl Problem {
                 "run `agents-bunker catalog list`, and write one of its names".to_owned()
             }
             Fault::SamePort { .. } => format!("set `{key}` to a free port"),
+            Fault::TwoValues { .. } => "correct one of the two files, or take it out".to_owned(),
             Fault::SecondCredential { .. } => format!("keep one of the two, or remove `{key}`"),
             Fault::NoRenewal { .. } => "use the key `token`".to_owned(),
             Fault::Relative => "set the variable to an absolute path".to_owned(),

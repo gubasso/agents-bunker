@@ -4,7 +4,7 @@
 
 ## What the host needs
 
-- `bwrap` from bubblewrap 0.10.0 or later, on the `PATH`. The Nix package brings it.
+- `bwrap` from bubblewrap 0.12.0 or later, on the `PATH`. The Nix package brings it. An older one can follow a planted link while it builds the jail. A distribution can carry the repair for CVE-2026-87766 under an older number. The program refuses that package too.
 - `git`, on the `PATH`.
 - A kernel that lets a user create user namespaces. A user namespace gives a program a view of its own without root.
 - A kernel with seccomp filters. Such a filter refuses named system calls to a program.
@@ -32,6 +32,17 @@ If the jail cannot start, the program exits with 70, names the cause, and runs n
 - The sockets of ssh-agent, gpg-agent, D-Bus, X11, and Wayland are closed, and the variables that name them are gone.
 
 `agents-bunker doctor config` runs on both sides and names each error of the configuration.
+
+### Look at a session
+
+Two commands show what a session can reach:
+
+- `agents-bunker run -- findmnt` lists the mounts of the session with their access.
+- `agents-bunker run -- bash` starts a shell in which you can look around.
+
+Both start with no agent file, except those under `agents`. So they do not show what only another agent file opens or closes.
+
+A line of `findmnt` with the source `tmpfs` and no path in brackets is usually a private folder of the session. A hidden folder is such an empty folder, also where the line says `rw`. The surest look at one path is `ls -l` in the session. A hidden file has the size 0 there.
 
 ## Open and close paths
 
@@ -144,7 +155,7 @@ A `!` line with no wildcard also closes the place at the end of a link. A line w
 
 If a command in the session can change a link on the way to a named path, the start stops with exit code 78. A named path is a folder of `jail.projects`, or a path that a line of the two lists names with no wildcard. A link beside the main checkout of the project counts too. A line of `jail.write` for a path inside `jail.projects` is the exception, because it opens nothing there. The message names the link, its real place, and the line to change. First make sure that the link leads to the right place. Then write the real place in the list, or open only the parts of the folder that do not hold the link.
 
-Below a folder of `jail.projects`, a session can make such a link itself. So a line of `show` or `write` opens nothing behind a link that stands there, also where this session cannot change the link. This holds in the configuration and in a catalog file, and also for a line that starts outside the projects and leads into them. To open the place, name its real path. A line of `show` still keeps the place read-only where another line opens it for writing. A folder of `jail.projects` behind such a link stops the start with exit code 78, also where this session cannot change the link. Write its real path there.
+Below a folder of `jail.projects`, a session can make such a link itself. So a line of `show` or `write` opens nothing behind a link that stands there, also where this session cannot change the link. This holds in the configuration and in a catalog file, and also for a line that starts outside the projects and leads into them. To open the place, name its real path. For such a line with no wildcard, the start prints one line on stderr with the path, the link, and the real place. It prints nothing where the session has the real place in another way. The same holds for a [login file that an agent file shows](./agents.md#a-visible-login). Name its real path in that field. A line of `show` still keeps the place read-only where another line opens it for writing. A folder of `jail.projects` behind such a link stops the start with exit code 78, also where this session cannot change the link. Write its real path there.
 
 If `~/Projects` is a link, `jail.projects` holds its real place, and a line of `jail.write` goes through a second link below it, the start stops with exit code 78 where the session can change the second link. Put `~/Projects` itself into `jail.projects`, or take the line out.
 

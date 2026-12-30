@@ -44,6 +44,9 @@ pub struct OnePlace {
 pub struct Places {
     pub files: Vec<Rules>,
     pub named: Vec<OnePlace>,
+    /// The real place of each line that opens nothing there because of a link below a
+    /// projects folder, the list, and what the user must know.
+    pub behind: Vec<(PathBuf, List, String)>,
     /// The first variable that names no folder. A link on the way to it that a session
     /// can change is the first mistake to tell.
     pub wrong: Option<AppError>,
@@ -153,11 +156,13 @@ impl Places {
             let follows = list == List::Write || !line.opens || is_variable;
             // SATISFIES jail:links-stay-links
             let mut way = path.ancestors().skip((!follows).into());
-            let is_behind = line.opens
-                && way
-                    .next()
-                    .and_then(|it| link_below(it, projects, host))
-                    .is_some();
+            let first = way.next().filter(|_| line.opens);
+            let first = first.and_then(|it| link_below(it, projects, host));
+            let is_behind = first.is_some();
+            let place = real(&path, follows, host).0;
+            if let Some(first) = first {
+                self.add_behind(&path, &first, &place, list);
+            }
             // The program creates a missing path of a catalog file, and none behind a link.
             // SATISFIES write-set:patterns-open-more-folders
             // SATISFIES jail:missing-path-is-handled-by-its-kind
@@ -166,7 +171,6 @@ impl Places {
             if list == List::Write && line.opens && is_skipped {
                 continue;
             }
-            let place = real(&path, follows, host).0;
             if line.is_folder && behind_links(&place, host) == Node::File {
                 continue;
             }
@@ -203,6 +207,18 @@ impl Places {
             &is_start,
         ));
         Ok(())
+    }
+
+    /// Adds a path that opens nothing, because its first link stands below a projects
+    /// folder and leads to this place.
+    /// SATISFIES jail:links-stay-links
+    pub fn add_behind(&mut self, path: &Path, link: &Path, place: &Path, list: List) {
+        let [path, link, end] = [path, link, place].map(shown);
+        let note = format!(
+            "nothing opens at {path}, because the link {link} leads to {end}, and a session can \
+             change a link. If you mean this place, name it in place of the path"
+        );
+        self.behind.push((place.to_owned(), list, note));
     }
 
     /// What the lines say about a path.

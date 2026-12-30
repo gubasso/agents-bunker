@@ -239,7 +239,6 @@ fn each_form_of_setup_needs_a_home() {
         "setup --check",
         "setup --print",
         "setup --remove --yes",
-        "setup tools",
         "setup token demo",
         "setup skills --yes",
         "setup skills --print",
@@ -496,12 +495,7 @@ fn setup_refuses_in_the_jail() {
             .exits(77)
             .stderr_says(&["user"]);
     }
-    for line in [
-        "setup --check",
-        "setup --print",
-        "setup tools",
-        "setup skills --print",
-    ] {
+    for line in ["setup --check", "setup --print", "setup skills --print"] {
         fx.jail(&project, &format!("\"$AB\" {line}")).go().exits(0);
     }
 
