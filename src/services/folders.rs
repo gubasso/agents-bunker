@@ -88,7 +88,8 @@ pub fn login_file(context: &Context<'_>, agent: &Agent<'_>, login: &str) -> Opti
 pub struct Folders {
     /// Each variable that names such a folder in the session.
     pub variables: Variables,
-    /// Each place in the jail with the folder of the host that it shows.
+    /// Each place in the jail with the folder of the host that it shows. A folder of the
+    /// caller has none, because only a line of the user opens it.
     pub places: BTreeMap<PathBuf, PathBuf>,
     /// Each path that leads to a folder of the sessions, with its links. A line of the user
     /// opens a folder of the caller.
@@ -131,6 +132,7 @@ impl Folders {
         values: &Values,
         agents: impl Iterator<Item = &'a Agent<'a>>,
         hidden: &[PathBuf],
+        ours: &[PathBuf],
     ) -> Result<Self, AppError> {
         let open = open_places(context, loaded)?;
         // SATISFIES jail:links-stay-links
@@ -145,7 +147,11 @@ impl Folders {
         let listed: Vec<PathBuf> = listed.filter_map(|it| it.ok().flatten()).collect();
         let folder = |path: PathBuf| context.files.real_folder(&path).ok();
         let home = context.path("~").and_then(folder);
-        let is_open = |own: &PathBuf| listed.contains(own) && folder(own.clone()) != home;
+        // No line opens a hidden folder or a folder of the program.
+        let is_in = |own: &Path, it: &Path| end_of(context, own).starts_with(end_of(context, it));
+        let is_closed = |own: &PathBuf| hidden.iter().chain(ours).any(|it| is_in(own, it));
+        let is_open =
+            |own: &PathBuf| listed.contains(own) && folder(own.clone()) != home && !is_closed(own);
         let (mut folders, mut seen) = (Self::default(), BTreeSet::new());
         for agent in agents {
             let all = agent.folders().into_iter();
@@ -159,16 +165,16 @@ impl Folders {
                 let is_set = values.of_variable(key).next().is_some();
                 let of_caller = (context.variable)(key).map(PathBuf::from);
                 let own = if let Some(own) = of_caller.filter(|own| !is_set || is_open(own)) {
-                    let end = end_of(context, &own);
                     // SATISFIES agents:agent-uses-no-server-outside
-                    if hidden.iter().any(|it| end.starts_with(end_of(context, it))) {
-                        let own = shown(&own);
+                    // SATISFIES program:state-folder-is-closed
+                    if is_closed(&own) {
+                        let (own, is_ours) = (shown(&own), ours.iter().any(|it| is_in(&own, it)));
+                        let copy = ", or use an own copy of the agent file with other \
+                                    `hidden_folders`";
+                        let copy = if is_ours { "" } else { copy };
                         return Err(AppError::Refused {
                             message: format!("{key} names {own}, which each session hides"),
-                            next: format!(
-                                "unset {key}, set it to another folder, or use an own copy of \
-                                 the agent file with other `hidden_folders`"
-                            ),
+                            next: format!("unset {key}, or set it to another folder{copy}"),
                         });
                     }
                     // No shipped agent file lists the variable of its own folder, so such
@@ -198,8 +204,9 @@ impl Folders {
                     Some(own.clone())
                 };
                 if let Some(shown) = shown {
-                    folders.places.insert(real(&shown)?, real(&own)?);
+                    let (place, folder) = (real(&shown)?, real(&own)?);
                     if folders.givers.contains_key(key) {
+                        folders.places.insert(place, folder);
                         folders.paths.push(shown);
                     }
                 }

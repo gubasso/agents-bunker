@@ -3,6 +3,7 @@
 use toml::Table;
 
 use super::Fixture;
+use super::fixture::{Outcome, RAN, RUNS};
 use super::forge::shipped_file;
 
 /// The configuration that shows the stand-in programs in the jail.
@@ -163,4 +164,74 @@ fn state_folder(file: &Table) -> Option<String> {
     let mut lines = lines.into_iter().flatten().filter_map(toml::Value::as_str);
     let folder = lines.find(|line| line.starts_with("~/") && line.ends_with('/'));
     folder.map(|line| line.trim_end_matches('/').to_owned())
+}
+
+/// Starts a command with an agent whose folder the caller names with a variable.
+#[track_caller]
+pub fn start_in_a_folder_of_the_caller(fx: &Fixture, folder: &str, lines: &str) -> Outcome {
+    let project = fx.path("~/Projects/foo");
+    if !project.exists() {
+        fx.repository("~/Projects/foo");
+    }
+    fx.catalog(
+        "agents/foo",
+        "description = \"An agent\"\ncommand = \"sh\"\nsession.folders = { FOO_HOME = \"data\" }\n",
+    );
+    // The first start makes the folder of the sessions.
+    fx.jail(&project, RUNS).without("FOO_HOME").go().exits(0);
+    fx.config(&format!("[jail]\n{lines}\n"));
+    fx.set_env("FOO_HOME", fx.path(folder));
+    fx.jail(&project, RUNS).go()
+}
+
+/// Requires that the start stops because of the variable of the caller. No line of
+/// a list helps, so the message shows none.
+#[track_caller]
+pub fn stops_for_the_variable(outcome: Outcome) {
+    let outcome = outcome.exits(78);
+    let outcome = outcome.never_says(&[RAN, "write = ", "show = "]);
+    outcome.stderr_says(&["FOO_HOME", "unset", "another"]);
+}
+
+/// Requires that a variable of the caller and lines of the configuration open no
+/// folder in which the program keeps a secret. Where the variable names that
+/// folder, the start stops. Where it names one above, the start stops too, or the
+/// session finds nothing and changes nothing.
+#[track_caller]
+pub fn variable_opens_no_folder_of_the_program(folder: &str, above: &str) {
+    for (value, lines) in [
+        (folder, format!("write = [\"{folder}/\"]")),
+        (above, format!("write = [\"{above}/\", \"{folder}/\"]")),
+        (
+            above,
+            format!("write = [\"{above}/\"]\nshow = [\"{folder}/\"]"),
+        ),
+    ] {
+        let fx = Fixture::new();
+        let store = |name: &str| fx.write(format!("{folder}/{name}"), &fx.secret(name));
+        let early = store("early");
+        let outcome = start_in_a_folder_of_the_caller(&fx, value, &lines);
+        if value == folder {
+            stops_for_the_variable(outcome);
+            continue;
+        }
+        if [70, 78].contains(&outcome.code) {
+            outcome.never_says(&[RAN]);
+            continue;
+        }
+        outcome.exits(0).says(&[RAN]);
+        let project = fx.path("~/Projects/foo");
+        let mut session = fx.session(&project);
+        let late = store("late");
+        fx.follow(&project, &mut session);
+        let content = || [&early, &late].map(|file| fx.read(file));
+        let before = content();
+        let case = format!("{value}, {lines}");
+        let look = format!("find {folder} -mindepth 1 -exec cat {{}} + 2>/dev/null || true");
+        assert_eq!(session.run(&look), (0, String::new()), "{case}");
+        session.run(&format!(
+            "for name in early late; do echo a > {folder}/$name; done"
+        ));
+        assert_eq!(content(), before, "{case}");
+    }
 }

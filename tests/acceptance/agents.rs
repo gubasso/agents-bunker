@@ -5,7 +5,10 @@ use std::os::unix::net::UnixListener;
 use std::path::{Component, Path, PathBuf};
 
 use crate::support::Fixture;
-use crate::support::agent::{AGENTS, Agent, BIN, CLIENTS, bin_and};
+use crate::support::agent::{
+    AGENTS, Agent, BIN, CLIENTS, bin_and, start_in_a_folder_of_the_caller, stops_for_the_variable,
+    variable_opens_no_folder_of_the_program,
+};
 use crate::support::fixture::{Outcome, RAN, RUNS, program};
 use crate::support::forge::shipped_file;
 use crate::support::http::{Answer, Server};
@@ -2767,6 +2770,9 @@ fn folder_of_the_sessions_is_closed_to_another_agent() {
         assert_eq!(fx.read(&login), format!("{secret}\n"), "{list}");
         assert!(!fx.exists(format!("{part}/hooks.json")), "{list}");
     }
+
+    let logins = format!("{CLIENTS}/claude/data");
+    variable_opens_no_folder_of_the_program(&logins, "~/.local/share");
 }
 
 /// VERIFIES agents:sessions-have-a-folder-of-their-own
@@ -2804,6 +2810,19 @@ fn folder_of_the_sessions_stays_writable_below_a_protected_one() {
             assert_eq!(can, folder != protected, "{case}: {folder}");
         }
     }
+
+    // A folder of the caller is no such folder, so the protected one wins.
+    let fx = Fixture::new();
+    let state = fx.write("~/.tool/data/state", "of the host\n");
+    let lines = "write = [\"~/.tool/data/\"]\nprotected = [\"~/.tool\"]";
+    start_in_a_folder_of_the_caller(&fx, "~/.tool/data", lines).exits(0);
+    let mut session = fx.session(fx.path("~/Projects/foo"));
+    assert!(!session.can("echo a > ~/.tool/data/new"), "a new file");
+    assert!(
+        !session.can("echo a > ~/.tool/data/state"),
+        "a changed file"
+    );
+    assert_eq!(fx.read(state), "of the host\n");
 }
 
 /// VERIFIES agents:sessions-have-a-folder-of-their-own
@@ -3480,6 +3499,9 @@ fn sessions_have_a_folder_of_their_own() {
     let start = run(&project, "tool", "echo a > ~/foo/state").env("TOOL_HOME", foo_name);
     start.env("TOOL_TOKEN", fx.secret("token")).go().exits(0);
     assert_eq!(fx.read(foo.join("state")), "a\n");
+    // No line opens the folder of the sessions for a caller that names it.
+    run(&project, "tool", "true").go().exits(0);
+    stops(with(&place)).never_says(&["write = "]);
 
     // A hidden path wins over the list too.
     fx.write(foo.join("private"), "planted\n");
@@ -3488,6 +3510,42 @@ fn sessions_have_a_folder_of_their_own() {
         .env("TOOL_HOME", foo_name)
         .go();
     assert_eq!(outcome.exits(0).stdout, "none\n");
+
+    // The same for each folder of the program, also through a link. Only a start with
+    // no variable finds the login there.
+    let fx = Fixture::new();
+    let own = format!("{CLIENTS}/foo/data");
+    let login = fx.write(format!("{own}/login"), "of the agent\n");
+    fx.link(fx.path(&own), "~/way");
+    for folder in [
+        "~/way",
+        &own,
+        "~/.local/share/agents-bunker",
+        "~/.local/state/agents-bunker",
+    ] {
+        let line = format!("write = [\"{folder}/\"]");
+        stops_for_the_variable(start_in_a_folder_of_the_caller(&fx, folder, &line));
+        assert_eq!(fx.read(&login), "of the agent\n");
+    }
+    let start = fx.jail(fx.path("~/Projects/foo"), "cat \"$FOO_HOME/login\"");
+    let outcome = start.without("FOO_HOME").go().exits(0);
+    assert_eq!(outcome.stdout, "of the agent\n");
+    // A value under `env` wins over the one of the caller, so nothing stops.
+    let lines = format!("write = [\"{own}/\"]\nenv = {{ FOO_HOME = \"/of-env\" }}");
+    start_in_a_folder_of_the_caller(&fx, &own, &lines).exits(0);
+    let start = fx.jail(fx.path("~/Projects/foo"), "echo \"$FOO_HOME\"");
+    assert_eq!(start.go().exits(0).stdout, "/of-env\n");
+
+    // The same for its real place, where the data folder is behind a link.
+    let fx = Fixture::new();
+    fx.mkdir("~/.local");
+    fx.link(fx.mkdir("disk"), "~/.local/share");
+    let own = fx.path("disk/agents-bunker/clients/foo/data");
+    let login = fx.write(own.join("login"), "of the agent\n");
+    let own = own.to_str().expect("a path of text");
+    let line = format!("write = [\"{own}/\"]");
+    stops_for_the_variable(start_in_a_folder_of_the_caller(&fx, own, &line));
+    assert_eq!(fx.read(login), "of the agent\n");
 }
 
 /// An agent that starts a shell, with a folder of its sessions at a path or in a

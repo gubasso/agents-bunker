@@ -116,7 +116,7 @@ pub fn set(variable: &dyn Fn(&str) -> Option<OsString>, name: &str) -> Option<Os
 }
 
 /// The folder that a variable names, or its default inside the home folder.
-fn folder_of(variable: &dyn Fn(&str) -> Option<OsString>, name: &str) -> Option<PathBuf> {
+pub fn folder_of(variable: &dyn Fn(&str) -> Option<OsString>, name: &str) -> Option<PathBuf> {
     let default = || Some(PathBuf::from(set(variable, "HOME")?).join(inside_home(name)?));
     set(variable, name).map(PathBuf::from).or_else(default)
 }

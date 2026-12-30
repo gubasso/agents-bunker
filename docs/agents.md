@@ -84,6 +84,8 @@ To use your settings of Codex or pi in the sessions, copy the files into the fol
 
 Never start an agent on the host with this folder. A session can put a command there, and the agent then runs it outside the jail.
 
+If `~/.local/share` is a link into a repository, the logins of the sessions stand there too. A session in that repository can then commit its own login. Keep that folder outside the projects folders.
+
 All sessions of an agent share the folder. A command that one session puts there can run in a later session of another project. It then runs in the jail, with the variables of that project.
 
 ### Your own folder

@@ -22,6 +22,12 @@ If the jail cannot start, the program exits with 70, names the cause, and runs n
 - The kernel cannot keep the signals of a session inside it, and `jail.processes` is not `manage`.
 - The command has too many arguments, because they count for the limit of `bwrap` too. Where little else counts, this is about 9000 arguments. The message of `bwrap` names the cause.
 
+### The folders of the program
+
+The program has a folder `agents-bunker` below each of `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and `XDG_STATE_HOME`. A session protects only the three folders that its own variables name. Start each session with the values of the setup, and set none of these variables for a single project. With another value, a line for a whole folder, such as `~/` or `~/.local/`, can open such a folder of the gateway or of another session.
+
+If the data folder or the state folder is in a folder of `jail.projects`, also through a link, the start stops with exit code 78. Set the variable to a folder outside the projects folders, or unset it. The default places `~/.local/share` and `~/.local/state` stop nothing for this reason.
+
 ## What a session sees
 
 - The programs and the system files of the host are read-only, such as `/usr`, `/etc`, `/var`, `/opt`, and `/nix`.

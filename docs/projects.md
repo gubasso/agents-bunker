@@ -23,7 +23,7 @@ Start a session in a folder of `jail.projects`, or in a folder that a list opens
 
 The home folder and `/tmp` are private and empty in a session, and their files are gone at the end. So a session does not start there.
 
-Never add the home folder, `/tmp`, or a folder above your projects to `jail.projects`. This opens everything in it.
+Never add the home folder, `/tmp`, or a folder above your projects to `jail.projects`. This opens everything in it. With the home folder in the list, a session that uses OpenCode does not start.
 
 ## Repositories with parts in several places
 

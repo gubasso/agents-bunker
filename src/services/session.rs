@@ -12,7 +12,7 @@ use crate::catalog::entries::{Catalog, Kind};
 use crate::catalog::types::{AgentFile, ClientFile};
 use crate::config::types::{Processes, SecretSource};
 use crate::config::values::{Scope, Values};
-use crate::context::{Context, JAIL};
+use crate::context::{Context, JAIL, folder_of};
 use crate::domain::commondir::{OWN, line_against};
 use crate::domain::key::printable;
 use crate::domain::layout::{
@@ -25,7 +25,7 @@ use crate::domain::text::{PathText, VariableName};
 use crate::error::AppError;
 use crate::output;
 use crate::services::folders::{DATA, Folders, covers, host_logins, own, put_line};
-use crate::services::lists::{Lists, Named, Places, place, projects_of, variable_of};
+use crate::services::lists::{Lists, Named, Places, is_project, place, projects_of, variable_of};
 use crate::services::load::{Loaded, load};
 use crate::services::project::Project;
 
@@ -87,12 +87,12 @@ pub fn start(
     agents.find_tokens(context, &loaded, &values);
     // A command can wait for the user, so each place that a session can change is found later.
     let of_source = agents.read_source(context, &loaded)?;
-    let [data, state] = own_folders(context, &loaded)?;
+    let closed = own_folders(context, &loaded)?;
     let hidden = hidden_folders(context, loaded.used.every_agent.values())?;
-    let folders = Folders::new(context, &loaded, &values, agents.all(), &hidden)?;
-    let of_agents = agents
-        .all()
-        .map(|it| folders.variable(context.variable, it));
+    let folders = Folders::new(context, &loaded, &values, agents.all(), &hidden, &closed)?;
+    let [data, state] = closed;
+    let of_agents = agents.all();
+    let of_agents = of_agents.map(|it| folders.variable(context.variable, it));
     let of_agents: Vec<_> = of_agents.collect();
     let own = of_agents.iter().map(|variable| Context {
         variable,
@@ -472,6 +472,8 @@ impl<'a> Agents<'a> {
         let Some(agent) = self.started.as_ref().filter(without) else {
             return Ok(None);
         };
+        // Where a folder of the program stops the start, no command for a token runs.
+        own_folders(context, loaded)?;
         let name = agent.name();
         let (kind, text, found) = match loaded.config.logins.get(name) {
             None => return Ok(None),
@@ -532,11 +534,28 @@ pub fn end_of(context: &Context<'_>, path: &Path) -> PathBuf {
 /// SATISFIES jail:failed-start-runs-nothing
 fn own_folders(context: &Context<'_>, loaded: &Loaded) -> Result<[PathBuf; 2], AppError> {
     let open = open_places(context, loaded)?;
+    let projects = projects_of(context, &loaded.config.jail)?;
+    let host = |path: &Path| context.files.node(path);
+    // With only `HOME`, each other folder is at its default place.
+    let only_home = |name: &str| (context.variable)(name).filter(|_| name == "HOME");
     let mut places = [PathBuf::new(), PathBuf::new()];
     for (text, own) in [DATA, STATE].into_iter().zip(&mut places) {
         let path = place(context, text)?.unwrap_or_default();
-        let (real, node, link) = open.real(&path, &|it| context.files.node(it));
+        let (real, node, link) = open.real(&path, &host);
         // SATISFIES jail:links-stay-links
+        if let Some((name, folder)) = variable_of(context, text)
+            && Some(&folder) != folder_of(&only_home, name).as_ref()
+            && (is_project(&path, &projects, &host) || is_project(&real, &projects, &host))
+        {
+            let (folder, real) = (shown(&folder), shown(&real));
+            return Err(AppError::Refused {
+                message: format!("{name} is {folder}, a way through a projects folder to {real}"),
+                next: format!(
+                    "set {name} to a folder outside the projects folders, or unset it for this \
+                     command"
+                ),
+            });
+        }
         if let Some(link) = link {
             return Err(AppError::Refused {
                 message: AppError::ChangeableLink { path, link }.to_string(),
@@ -1084,7 +1103,11 @@ impl<'a> Paths<'a> {
                     found = true;
                 } else {
                     let end = places(&path, &|it| self.node(it)).pop().unwrap_or(path);
-                    missing = self.folders.around(&end).map(|(folder, _)| shown(folder));
+                    let given = self.folders.around(&end).map(|(it, _)| it.to_owned());
+                    // A folder of the caller has only its variable.
+                    let named = self.folders.variables.values();
+                    let mut named = named.map(|it| end_of(own, Path::new(it)));
+                    missing = given.or_else(|| named.find(|it| end.starts_with(it)));
                 }
             }
             // SATISFIES agents:sessions-have-a-folder-of-their-own
@@ -1099,7 +1122,7 @@ impl<'a> Paths<'a> {
             } else if let (true, false, Some(folder), Some(reason)) =
                 (is_started, found, missing, agent.visible_reason())
             {
-                let reason = reason.trim_end_matches('.');
+                let (reason, folder) = (reason.trim_end_matches('.'), shown(&folder));
                 let note = format!("{reason}. The folder of the sessions is {folder}");
                 self.notes.push(printable(&note));
             }
@@ -3393,6 +3416,93 @@ mod tests {
         );
     }
 
+    /// VERIFIES program:state-folder-is-closed
+    #[test]
+    fn a_folder_of_the_program_is_no_folder_of_the_caller() {
+        let file = format!("{TOOL}write = [\"$TOOL_HOME/\"]\n");
+        let home = Home::new("", &[("tool", &file)]);
+        let state = ".local/state/agents-bunker/tokens";
+        home.write(&format!("{state}/x"), "");
+        home.write(&format!("{CLIENTS}/tool/own/x"), "");
+        symlink(home.path(state), home.path("link")).expect("a link");
+        for folder in [".local/share/agents-bunker", CLIENTS, state, "link"] {
+            let result = home.start(&[("TOOL_HOME", &home.text(folder))], "tool");
+            let why = result.err().unwrap_or_else(|| panic!("{folder}"));
+            assert_eq!(why.exit().code(), 78);
+            let text = why.to_string();
+            assert!(text.contains("TOOL_HOME") && text.contains(&home.text(folder)));
+            // No line and no copy of the agent file helps.
+            let next = "unset TOOL_HOME, or set it to another folder";
+            assert_eq!(why.next(), next);
+        }
+
+        // The real place of the data folder counts too, and a value under `env` wins. The
+        // same holds for a hidden folder.
+        let file = format!("{file}hidden_folders = [\"~/hidden\"]\n");
+        for (config, stops) in [("", true), ("[jail.env]\nTOOL_HOME = \"/x\"\n", false)] {
+            let home = Home::new(config, &[("tool", &file)]);
+            let own = "disk/agents-bunker/clients/tool/own";
+            home.write("hidden/x", "");
+            home.write(&format!("{own}/x"), "");
+            home.write(".local/file", "");
+            symlink(home.path("disk"), home.path(".local/share")).expect("a link");
+            for folder in [own, &format!("{CLIENTS}/tool/own"), "hidden"] {
+                let result = home.start(&[("TOOL_HOME", &home.text(folder))], "tool");
+                let code = result.err().map(|why| why.exit().code());
+                assert_eq!(code, stops.then_some(78), "{folder} {config}");
+            }
+        }
+    }
+
+    /// VERIFIES jail:links-stay-links
+    #[test]
+    fn a_default_place_in_a_project_stops_nothing() {
+        for (name, place) in [
+            ("XDG_DATA_HOME", ".local/share"),
+            ("XDG_STATE_HOME", ".local/state"),
+        ] {
+            let home = Home::new("", &[]);
+            home.write("Projects/near/kept/file", "");
+            home.write("free/file", "");
+            let default = home.path(place);
+            std::fs::create_dir_all(default.parent().expect("a folder")).expect("a folder");
+            symlink(home.path("Projects/near/kept"), &default).expect("a link");
+            let (named, free) = (home.text(place), home.text("free"));
+            for caller in [&[][..], &[(name, &*named)], &[(name, &*free)]] {
+                let result = home.start(caller, "true");
+                assert!(result.is_ok(), "{caller:?} {:?}", result.err());
+            }
+            // The same place under another name is not the default one.
+            symlink(home.path(place), home.path("link")).expect("a link");
+            for folder in ["link", "Projects/near/kept"] {
+                let result = home.start(&[(name, &home.text(folder))], "true");
+                let why = result.err().unwrap_or_else(|| panic!("{folder}"));
+                assert_eq!(why.exit().code(), 78);
+            }
+        }
+    }
+
+    /// VERIFIES jail:links-stay-links
+    /// VERIFIES tokens:agent-login-has-a-source
+    #[test]
+    fn a_data_folder_in_a_project_stops_before_the_source() {
+        let file = "command = \"tool\"\n\
+            login = { token_env = \"TOKEN\", pipe_env = \"PIPE\" }\n";
+        let home = Home::new(
+            "[logins]\ntool = { file = \"~/missing\" }\n",
+            &[("tool", file)],
+        );
+        let why_of = |caller: &[(&str, &str)]| {
+            let why = home.start(caller, "tool").err().expect("an error");
+            (why.exit().code(), why.to_string())
+        };
+        let (code, text) = why_of(&[]);
+        assert!(code == 70 && text.contains("logins.tool"), "{text}");
+        let project = home.text("Projects/near");
+        let (code, text) = why_of(&[("XDG_DATA_HOME", &project)]);
+        assert!(code == 78 && text.contains("XDG_DATA_HOME is"), "{text}");
+    }
+
     /// VERIFIES agents:token-variable-is-handed-over
     #[test]
     fn a_token_closes_no_folder_of_the_caller() {
@@ -3443,13 +3553,17 @@ mod tests {
     }
 
     /// The notes of a start.
-    fn notes_of(home: &Home, command: &str) -> Vec<String> {
-        let variable = |name: &str| (name == "HOME").then(|| home.path("").into());
+    fn notes_of(home: &Home, caller: Option<&str>, command: &str) -> Vec<String> {
+        let variable = |name: &str| match name {
+            "HOME" => Some(home.path("").into()),
+            "TOOL_HOME" => caller.map(Into::into),
+            _ => None,
+        };
         let context = Context::new(&HostFiles, &FakeGit(None), &variable).expect("a context");
         let (loaded, started) = load_with_agent(&context, None, &[command.into()]).expect("a file");
         let agents = Agents::new(&loaded, started.as_deref());
         let values = loaded.values(&Scope::General);
-        let folders = Folders::new(&context, &loaded, &values, agents.all(), &[]);
+        let folders = Folders::new(&context, &loaded, &values, agents.all(), &[], &[]);
         let folders = folders.expect("the folders");
         let own = |name: &str| folders.variables.get(&OsString::from(name)).cloned();
         let variable = |name: &str| own(name).or_else(|| (context.variable)(name));
@@ -3471,7 +3585,7 @@ mod tests {
         let file = format!("{TOOL}{login}");
         let home = Home::new("agents = [\"tool\"]\n", &[("tool", &file)]);
         let own = format!("{CLIENTS}/tool/own");
-        let notes = |command: &str| notes_of(&home, command);
+        let notes = |command: &str| notes_of(&home, None, command);
         let expected = format!(
             "needed\\u001b. The folder of the sessions is {}",
             home.text(&own)
@@ -3484,7 +3598,35 @@ mod tests {
         let file = "command = \"placed\"\nsession.folders = { \"~/placed\" = \"data\" }\n";
         let home = Home::new("[jail]\nshow = [\"!~/placed/x\"]\n", &[("placed", file)]);
         home.write(&format!("{CLIENTS}/placed/data/x"), "");
-        assert_eq!(notes_of(&home, "placed"), [""; 0]);
+        assert_eq!(notes_of(&home, None, "placed"), [""; 0]);
+    }
+
+    /// VERIFIES agents:sessions-have-a-folder-of-their-own
+    #[test]
+    fn a_folder_of_the_caller_keeps_its_login() {
+        let file = format!(
+            "{TOOL}write = [\"$TOOL_HOME/\"]\nlogin.files = [\"$TOOL_HOME/auth\"]\n\
+             login.visible_reason = \"needed\"\n"
+        );
+        let home = Home::new("", &[("tool", &file)]);
+        home.write("free/file", "");
+        symlink(home.path("free"), home.path("link")).expect("a link");
+        let free = home.text("free");
+        for caller in [free.clone(), home.text("link")] {
+            let note = format!("needed. The folder of the sessions is {free}");
+            assert_eq!(notes_of(&home, Some(&caller), "tool"), [note], "{caller}");
+        }
+        home.write("free/auth", "");
+        for caller in [free.clone(), home.text("link")] {
+            assert_eq!(notes_of(&home, Some(&caller), "tool"), [""; 0], "{caller}");
+            let given = home.start(&[("TOOL_HOME", &caller)], "tool");
+            let given = given.expect("a start");
+            assert!(holds(&given, &["--bind-fd", &format!("fd:{free}"), &free]));
+            for path in [format!("{free}/auth"), format!("{caller}/auth")] {
+                let bind = format!("fd:{path}");
+                assert!(!holds(&given, &["--ro-bind-fd", &bind, &path]), "{path}");
+            }
+        }
     }
 
     /// VERIFIES catalog:broken-entry-is-named

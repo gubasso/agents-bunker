@@ -2,10 +2,11 @@
 
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::support::agent::{Agent, BIN};
+use crate::support::agent::{Agent, BIN, variable_opens_no_folder_of_the_program};
 use crate::support::fixture::{Outcome, RAN, RUNS, names_the_start};
 use crate::support::forge::Forge;
 use crate::support::process::{LIMIT, own_processes};
@@ -110,6 +111,8 @@ fn state_folder_is_closed() {
     assert_eq!(first.run(&look), (0, String::new()), "the first session");
     let mut second = fx.session(&project);
     assert_eq!(second.run(&look), (0, String::new()), "the second session");
+
+    variable_opens_no_folder_of_the_program(&format!("{STATE}/tokens"), "~/.local/state");
 }
 
 /// VERIFIES program:state-folder-is-closed
@@ -169,6 +172,46 @@ fn state_folder_behind_a_link_to_nothing_stops_the_start() {
         .never_says(&["mark-42"])
         .stderr_says(&["/.local/state"]);
     assert!(!gone.exists(), "the target of the link");
+}
+
+/// VERIFIES program:state-folder-is-closed
+/// VERIFIES jail:links-stay-links
+#[test]
+fn data_folder_in_a_project_stops_the_start() {
+    let fx = Fixture::new();
+    let [a, b] = ["a", "b"].map(|name| fx.repository(&format!("~/Projects/{name}")));
+    let [data, state] = [".data", ".state"].map(|name| a.join(name));
+    let default = fx.path("~/.local/share");
+    let [first, second] = [&data, &default].map(|folder| {
+        let login = folder.join("agents-bunker/clients/codex/data/auth.json");
+        fx.write(login, &fx.secret("login"))
+    });
+    let reads = |login: &Path| format!("grep -q . '{}' && echo open; {RUNS}", login.display());
+
+    let link = fx.link(&data, "~/disk");
+    for (name, value, real, start) in [
+        ("XDG_DATA_HOME", &data, &data, &a),
+        ("XDG_DATA_HOME", &data, &data, &b),
+        ("XDG_DATA_HOME", &link, &data, &b),
+        ("XDG_STATE_HOME", &state, &state, &b),
+    ] {
+        let outcome = fx.jail(start, &reads(&first)).env(name, value).go();
+        let outcome = outcome.exits(78).never_says(&[RAN]);
+        let [value, real] = [value, real].map(|path| path.to_str().expect("a path"));
+        // The ways out are a folder outside the projects folders, and no value.
+        outcome.stderr_says(&[name, value, real, "projects", "unset"]);
+    }
+    assert!(!state.exists(), "a new state folder in the project");
+
+    // The default place stops nothing, also where the variable names it.
+    // With an opened home folder, this login of git stops the start.
+    fs::remove_file(fx.path("~/.config/git/credentials")).expect("no login of git");
+    fx.config("[jail]\nprojects = [\"~/\"]\n");
+    let start = || fx.jail(&b, &reads(&second));
+    for start in [start(), start().env("XDG_DATA_HOME", &default)] {
+        let outcome = start.go().exits(0);
+        assert_eq!(outcome.stdout, format!("{RAN}\n"), "{outcome:#?}");
+    }
 }
 
 /// The kernel setting that lets a command type into its terminal.

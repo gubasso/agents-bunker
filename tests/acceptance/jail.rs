@@ -419,6 +419,32 @@ fn run_inside_the_jail_runs_as_is() {
     let outcome = fx.jail(&project, script).go().exits(0);
 
     assert_eq!(outcome.stdout, "--first second calm shared\nstatus 5\n");
+
+    // An agent finds its folder of the sessions there, also in a session of its own.
+    // No value of its variable stops a start inside, as it does on the host.
+    for name in ["one", "two"] {
+        fx.script(format!("bin/{name}"), "#!/bin/sh\neval \"$1\"\n");
+        fx.catalog(
+            &format!("agents/{name}"),
+            &format!(
+                "description = \"An agent\"\ncommand = \"{name}\"\nhidden_folders = [\"~/.hidden\"]\n\
+                 session.folders = {{ FOLDER_{name} = \"data\" }}\n"
+            ),
+        );
+        let folder = format!("~/.local/share/agents-bunker/clients/{name}/data");
+        fx.write(format!("{folder}/note"), &format!("of {name}\n"));
+    }
+    fx.mkdir("~/closed");
+    fx.mkdir("~/.hidden");
+    fx.config("agents = [\"one\", \"two\"]\n[jail]\nshow = [\"{bin}/\"]\n");
+    let script =
+        "for name in one two; do \"$AB\" run -- $name \"cat \\\"\\$FOLDER_$name/note\\\"\"; done
+        for value in ~/closed ~/.hidden '' docs ~; do
+            FOLDER_one=$value \"$AB\" run -- one 'echo ran' || echo \"no start with '$value'\"
+        done";
+    let start = fx.ab(&["run", "--", "one", script]).dir(&project);
+    let expected = format!("of one\nof two\n{}", "ran\n".repeat(5));
+    assert_eq!(start.go().exits(0).stdout, expected);
 }
 
 /// VERIFIES jail:two-marks-prove-the-jail
