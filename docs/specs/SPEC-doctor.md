@@ -38,10 +38,10 @@ A hard check that fails means that a session or a service does not work, loses a
 #### Scenario: The gateway is stopped
 
 - GIVEN a service is enabled, the gateway does not run, and its service file is missing
-- WHEN the user runs `agents-bunker doctor`
-- THEN the line of `gateway-running` says `fail`, and names `agents-bunker gateway run` and `agents-bunker setup`
+- WHEN the user runs `agents-bunker doctor`. In the test of `doctor network`, the user only runs `agents-bunker doctor network`, again while the gateway runs, and again with no enabled service
+- THEN the line of `gateway-running` says `fail`, and names `agents-bunker gateway run` and `agents-bunker setup`. In the test of `doctor network`, the first exit code is 78, the line of `gateway-running` says `fail` and names `agents-bunker gateway run`, and nothing in the home folder changed. In the second run, this line says `pass`, and in the third one, no line names this check
 
-Verify: `cargo nextest run --test acceptance -E 'test(=doctor::check_names_its_next_step)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=doctor::check_names_its_next_step) | test(=doctor::gateway_check_follows_the_gateway)'`
 
 ### `doctor:doctor-changes-nothing` — Doctor changes nothing
 

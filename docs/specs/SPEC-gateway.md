@@ -52,11 +52,11 @@ When the gateway forwards a request, the gateway MUST remove each credential tha
 
 #### Scenario: A dummy token
 
-- GIVEN a client in the jail sends `Authorization: token dummy` and `Content_Length: 5`
-- WHEN the gateway forwards the request, once with the `form` `token {token}`, and once with `Basic {basic:foo}`
-- THEN the service receives only the real credential, the second time as the base64 form of `foo:<token>`, and no header with a `_`, and the answer to the client does not hold it
+- GIVEN a client in the jail sends `Authorization: token dummy` and `Content_Length: 5`. In the test of Firecrawl, the shipped service `firecrawl` is enabled with a fake server as its `url`, and the gateway runs
+- WHEN the gateway forwards the request, once with the `form` `token {token}`, and once with `Basic {basic:foo}`. In the test of Firecrawl, a client in a session sends `POST /v2/scrape` with a body to the address in `FIRECRAWL_API_URL`, with the dummy of `FIRECRAWL_API_KEY` as `Authorization: Bearer <dummy>`
+- THEN the service receives only the real credential, the second time as the base64 form of `foo:<token>`, and no header with a `_`, and the answer to the client does not hold it. In the test of Firecrawl, the server receives only the real credential and the unchanged body, the client gets the answer, and no output of the session holds the credential, its variables included
 
-Verify: `cargo nextest run --test acceptance -E 'test(=gateway::credential_is_added_on_the_host)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=gateway::credential_is_added_on_the_host) | test(=shipped_files::firecrawl_works_from_a_session)'`
 
 ### `gateway:unmatched-request-is-refused` — A request that no rule allows is refused
 
