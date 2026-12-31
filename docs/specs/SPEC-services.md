@@ -18,7 +18,7 @@
   - [`services:list-names-each-rule` — Service list names each rule](#serviceslist-names-each-rule--service-list-names-each-rule)
   - [`services:explain-decides-without-sending` — Explain decides a request and does not send it](#servicesexplain-decides-without-sending--explain-decides-a-request-and-does-not-send-it)
   - [`services:test-sends-one-request` — Service test sends one real read](#servicestest-sends-one-request--service-test-sends-one-real-read)
-  - [`services:one-service-sets-the-client` — One service of a template sets the client](#servicesone-service-sets-the-client--one-service-of-a-template-sets-the-client)
+  - [`services:one-service-sets-the-client` — Only one service sets each client setting](#servicesone-service-sets-the-client--only-one-service-sets-each-client-setting)
   - [`services:project-names-compare-loosely` — Project names compare without case](#servicesproject-names-compare-loosely--project-names-compare-without-case)
   - [`services:ssh-server-is-verified` — The identity of an SSH server is verified](#servicesssh-server-is-verified--the-identity-of-an-ssh-server-is-verified)
 
@@ -216,9 +216,9 @@ A session can write each folder of `session.folders`, and its files stay for the
 
 #### Scenario: A file of the program in a client folder
 
-- GIVEN GitLab is enabled, and a session put a link to a file of its project in the place of the configuration file of `glab` in `GLAB_CONFIG_DIR`
-- WHEN the next session starts
-- THEN the configuration file is no link and holds the content of the service file, and the file of the project is unchanged
+- GIVEN GitLab is enabled, and a session put a link to a file of its project in the place of the configuration file of `glab` in `GLAB_CONFIG_DIR`. In the second part, `jail.write` holds `~/.tool/`, which holds the file `a.toml` of the user, `~/s` is a link to `~/.tool`, and an enabled service has the client file `~/s/a.toml`
+- WHEN the next session starts. In the second part, the user runs `agents-bunker run -- true`
+- THEN the configuration file is no link and holds the content of the service file, and the file of the project is unchanged. In the second part, the exit code is 78, stderr names `~/s/a.toml`, `~/s`, and `~/.tool`, and `~/.tool/a.toml` on the host is unchanged
 
 Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=services::session_gets_only_enabled_services) | test(=services::client_file_in_a_folder_of_the_sessions_stays_or_comes_new) | test(=shipped_files::setting_of_gh_stays_for_the_next_session)'`
 
@@ -280,17 +280,17 @@ A read can change one kind of server. Where a gitolite server gives the key the 
 
 Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=services::test_sends_one_request) | test(=services::test_of_a_git_server_reads_one_repository)'`
 
-### `services:one-service-sets-the-client` — One service of a template sets the client
+### `services:one-service-sets-the-client` — Only one service sets each client setting
 
-If two services with one template both have `client_settings` set to `true` and their service file sets a variable, a client file, or an entry of `git.config`, then the program MUST reject the configuration and name both.
+If two enabled services with `client_settings` set the same variable, client file, or entry of `git.config` to different values, then the program MUST reject the configuration. The message names both services, what they share, and `client_settings = false` for one of them as the way out. This holds for two services with one template and for two with different service files. A variable under `session.folders` counts too. Two client files are the same where they have the same path, with the value of each variable in it. Two entries of `git.config` are the same where git reads them as one key.
 
 A service with `client_settings = false` sets no variable, no client file, and no entry of `git.config`. Its git addresses and its local address still work.
 
 #### Scenario: Two servers of one forge
 
-- GIVEN two services use the template `gitlab`, and the second has `client_settings = false`
-- WHEN a session starts, and later the user gives the second one `client_settings = true` and runs `agents-bunker run -- true`
-- THEN the client of the forge uses the first server, and `git fetch` passes for clones of both. The later command exits with 78, and stderr names both services
+- GIVEN two services use the template `gitlab`, and the second has `client_settings = false`. In the second part, two services have different service files, which share only the client file `~/.foo.toml`, each with its own address in it
+- WHEN a session starts, and later the user gives the second one `client_settings = true` and runs `agents-bunker run -- true`. In the second part, the user runs `agents-bunker run -- true`, and then again with `client_settings = false` for one of the two
+- THEN the client of the forge uses the first server, and `git fetch` passes for clones of both. The later command exits with 78, and stderr names both services and `client_settings = false`. In the second part, the first exit code is 78, and stderr names both services, `~/.foo.toml`, and `client_settings = false`. The second one is 0
 
 Verify: `cargo nextest run --test acceptance -E 'test(=services::one_service_sets_the_client)'`
 

@@ -28,7 +28,7 @@ Where the credential of a service and the login token of an agent come from, how
 
 The program MUST read each secret from the source that the configuration names, a `file` or a `command`.
 
-A command that asks for input, or that runs longer than 30 seconds, counts as failed. The program ends the command at this limit, with each process of its process group. The limit also holds after the end of the program that started the command, also after SIGKILL. So the command can go on for the rest of its 30 seconds, but no longer. Each command runs in the folder `/`, by `jail:configuration-sets-variables`, and a message on a failed one names that folder. The user documentation says that a relative path in the command does not work, and names the limit of 64 KiB. Where the secret is the first line, a source with one longer than 8 KiB counts as failed too. So does a command that prints more than 64 KiB to its standard output, and the message names this cause. The program does not end it earlier for this. A `file` with a variable that is unset or empty and has no default counts as a missing file, and a message that names the file also names the variable. Where systemd runs the gateway, the command for a service does not get a variable that only a shell sets. The user documentation says so. The gateway cannot see a new output of a command. After the command fails, or after the service answers 401, it runs the command again for the next request.
+A command that asks for input, or that runs longer than 30 seconds, counts as failed. The program ends the command at this limit, with each process of its process group. The limit also holds after the end of the program that started the command, also after SIGKILL. So the command can go on for the rest of its 30 seconds, but no longer. Each command runs in the folder `/`, by `jail:configuration-sets-variables`, and a message that names a failed command also names that folder. The user documentation says that a relative path in the command does not work, and names the limit of 64 KiB. Where the secret is the first line, a source with an empty one, or with one longer than 8 KiB, counts as failed too. So does a command that prints more than 64 KiB to its standard output, and the message names this cause. The program does not end it earlier for this. A `file` with a variable that is unset or empty and has no default counts as a missing file, and a message that names the file also names the variable. Where systemd runs the gateway, the command for a service does not get a variable that only a shell sets. The user documentation says so. The gateway cannot see a new output of a command. After the command fails, or after the service answers 401, it runs the command again for the next request.
 
 #### Scenario: A password manager
 
@@ -44,9 +44,9 @@ A command that asks for input, or that runs longer than 30 seconds, counts as fa
 
 #### Scenario: A locked password manager
 
-- GIVEN the source of a token is a `command` that fails while the password manager is locked, and a first request got 503
-- WHEN the user unlocks the password manager, and the client sends the request again
-- THEN the request passes, and the gateway did not restart
+- GIVEN the source of a token is a `command` that starts a script. While the password manager is locked, the script writes `made-up-1` to stdout and `made-up-2` to stderr, and fails. A second service names a `file` that is missing
+- WHEN a client sends two requests to each service, the user unlocks the password manager and creates the file, and the client sends one more request to each
+- THEN each of the first four answers is 503, names the service, and says `the command failed or asked for input` or `the file is missing`. None of them holds the command, the path of the file, `made-up-1`, or `made-up-2`, or says that the service has no token yet. The log has one new line for each service, with the command and the folder `/`, or with the file, and holds neither made-up text. The last two requests pass, and the gateway did not restart
 
 Verify: `cargo nextest run --test acceptance -E 'test(=tokens::secret_has_a_source)'`
 
@@ -162,19 +162,19 @@ A missing login file of git never stops the start. A `credentials` or `~/.git-cr
 
 - GIVEN `jail.write` holds `~/.tool/`, and `jail.show` opens `~/secrets/`, which holds `jira`, `rclone.conf`, and `login`. `~/.tool/a/s` and `~/s` are links to `~/secrets`, and `~/t` is a link to `~/.tool/a/s/jira`. In four configurations, a service names `~/.tool/a/s/jira`, a service names `~/t`, `rclone_config` names `~/.tool/a/s/rclone.conf`, and an agent file that `agents` lists hides the login file `~/.tool/a/s/login`. In two more, a service names `~/s/jira`, and that agent file hides `~/s/login`
 - WHEN the user runs `agents-bunker run -- true` with each configuration, and in each session that starts, a command reads the file in `~/secrets`
-- THEN the first four exit codes are 78. stderr names the path, the link, and the real place, and both ways out, and says to make sure first that the link leads to the right place. The last two sessions start with no message, and the reads fail
+- THEN the first four exit codes are 78. stderr names the path, the link, and the real place, and both ways out, and says to make sure first that the link leads to the right place. The last two sessions start with no message about the link, and the reads fail
 
 #### Scenario: A link that a line of `write` with a wildcard covers
 
 - GIVEN `jail.show` holds `~/`. `~/s`, `~/x/a.log/s`, `~/x/target/s`, `~/x/logs/s`, and `~/x/other/s` are links to `~/secrets`, which holds `jira`. `jail.write` holds one line, and a service names `jira` through one link
 - WHEN the user runs `agents-bunker run -- true` with `*.log` and `~/x/a.log/s`, with `target/` and `~/x/target/s`, with `**/logs/` and `~/x/logs/s`, and with `~/*.log`, which matches nothing, and `~/s`. The user then runs it with `*.log` and `~/s`, with `target/` and `~/x/other/s`, and with `~/logs/*.log` and `~/s`
-- THEN the first four exit codes are 78, and stderr names the link and both ways out, and says how a line with a wildcard counts. The last three sessions start with no message
+- THEN the first four exit codes are 78, and stderr names the link and both ways out, and says how a line with a wildcard counts. The last three sessions start with no message about the link
 
 #### Scenario: A link that a session of another project can change
 
 - GIVEN `~/.foo` is a link to `~/Projects/dotfiles/foo`, a folder in the repository `~/Projects/dotfiles`. It holds the files `jira` and `login`, and the link `s` to `~/secrets`. `~/secrets` and `~/other`, which `jail.show` opens, hold files with these names too. `~/Projects/bar` is another repository, and no line of `jail.write` opens the home folder or has a wildcard directly in it. In the first configuration, a service names `~/.foo/jira`. In the second one, a service names `~/.foo/s/jira`. In the third one, no service names a file, and an agent file hides `~/.foo/s/login`
 - WHEN with the first configuration, the user starts a session in `bar`, which reads the file, and then one in `dotfiles`. For the second one, a session in `dotfiles` points `s` to `~/other` before the user names the secret. For the third one, `s` leads to `~/secrets` again, and a session in `dotfiles` does the same before the agent file names the login. Each time, the user then starts a plain command in `bar`
-- THEN the first session starts with no message, and the read fails. The second exit code is 78, and stderr names the file and the repository. Each start in `bar` after the change of `s` has the exit code 78, and stderr names `s` and the place in `~/other`, and says to make sure first that the link leads to the right place
+- THEN the first session starts with no message about the link, and the read fails. The second exit code is 78, and stderr names the file and the repository. Each start in `bar` after the change of `s` has the exit code 78, and stderr names `s` and the place in `~/other`, and says to make sure first that the link leads to the right place
 
 #### Scenario: A link in a folder of another agent
 
@@ -198,7 +198,7 @@ Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=tokens:
 
 ### `tokens:service-with-no-token-says-so` — A service with no token says so
 
-If a service has no usable credential, then the gateway MUST answer 503, say that the service has no token yet, and name the command that sets it.
+If a service has no usable credential, then the gateway MUST answer 503 and name the service and the cause. Where the service has no source of a secret and no stored token, the answer says that it has no token yet, and names the command that sets it. In each other case, it gives the cause as a plain sentence of [the interface contract](./SPEC-tokens/interface-contract.md#the-cause-in-the-answer-503). The answer then holds no path, no name of a variable, no text of a command, and nothing of its output, because a session reads it. The log also names the service and the cause, with the file, or with the command and its folder. It holds nothing of the output either, stdout or stderr, because this can be a secret. It gets one line when the credential stops being usable or the cause changes, and none for each later request.
 
 Where the file of the service has `credential.renew`, and the user gave no secret or no first token yet, the check `first-token` warns and names the next step. `token-present` does not fail for it.
 
@@ -292,7 +292,7 @@ Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=tokens:
 
 ### `tokens:short-lived-token-is-renewed` — A short-lived token is renewed
 
-Where a service file has a `credential.renew` table and the user gives its secret, the program MUST renew the token at the interval of that table and at the start of the gateway.
+Where a service file has a `credential.renew` table and the user gives its secret, the program MUST renew the token at the interval of that table, at the start of the gateway, and when a change of the configuration adds the service or changes its secret.
 
 At the login of the user, this renewal passes or fails before the gateway opens a port. A failed renewal does not keep the gateway from starting.
 
@@ -306,7 +306,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=tokens::short_lived_token
 
 ### `tokens:failed-renewal-keeps-the-token` — A failed renewal keeps the token
 
-If a renewal fails, then the program MUST keep the current token in use and try again before that token expires.
+If a renewal fails, then the program MUST keep the current token in use and try again before that token expires. After the configuration names another secret, the token of the earlier one is no longer in use. Where the service has no usable token, the gateway tries again for the next request, at most once every 10 seconds. A request that comes while it has no usable token and a renewal runs waits for the result.
 
 #### Scenario: The service does not answer
 

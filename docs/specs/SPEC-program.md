@@ -176,7 +176,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=program::an_error_names_i
 
 ### `program:output-holds-no-secret` — No output holds a secret
 
-The program MUST print the source of a secret in place of its value in each output, log, and error.
+The program MUST print the source of a secret in place of its value in each output, log, and error. The answer 503 of `tokens:service-with-no-token-says-so` prints neither, except for `ssh-add <key>`, by `services:locked-key-comes-from-the-ssh-agent`.
 
 The one exception is the error output of a command under `logins.<agent>`, which passes unchanged, by `tokens:agent-login-has-a-source`. The user documentation says that such a command must print its secret only to the standard output.
 

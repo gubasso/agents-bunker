@@ -80,7 +80,7 @@ The user documentation says that no key turns this check off. For an own authori
 
 - GIVEN a service renews its token with a `signing_key` and has no token yet, and the server of the renewal shows a certificate of an authority that the gateway does not trust
 - WHEN the gateway starts, and then a client sends an allowed read
-- THEN the gateway opened a connection to the server of the renewal, this server received no request and no secret, and the answer to the client is 503
+- THEN the gateway opened a connection to the server of the renewal, this server received no request and no secret, and the answer to the client is 503 and says `the renewal of the token failed`
 
 #### Scenario: A server with an own authority
 

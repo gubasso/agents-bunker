@@ -232,7 +232,7 @@ After several failed starts in a short time, systemd does not try again. `agents
 
 At each login, the program also creates the missing writable paths of the jail in the runtime folder of the user, because this folder is empty after a boot. A folder that it creates there has the mode 0700.
 
-At each stop, also at a logout or a new start, the gateway closes its ports and sockets and takes no new request, also on a connection that is still open. It finishes the open requests and its own renewals of tokens for at most 30 seconds, and then ends. It starts no new renewal. The user documentation says that a longer push breaks off then and can be repeated.
+At each stop, also at a logout or a new start, the gateway closes its ports and sockets and takes no new request, also on a connection that is still open. It finishes the open requests, also one that waits for the command of its secret, and its own renewals of tokens for at most 30 seconds, and then ends. For a request that it does not finish, it closes the connection and makes up no answer. It starts no new renewal. The user documentation says that a longer push breaks off then and can be repeated.
 
 #### Scenario: A crash
 
@@ -250,7 +250,7 @@ At each stop, also at a logout or a new start, the gateway closes its ports and 
 
 - GIVEN one open request needs 10 more seconds, and another one needs 60
 - WHEN the service of the gateway stops
-- THEN a new request finds a closed port, the first answer is complete, the second one breaks off, and the gateway ends after at most 30 seconds
+- THEN a new request finds a closed port, the first answer is complete, the connection of the second one ends with no made-up answer, and the gateway ends after at most 30 seconds
 
 Verify: `cargo nextest run --test acceptance -E 'test(=setup::gateway_starts_with_the_session)'`
 

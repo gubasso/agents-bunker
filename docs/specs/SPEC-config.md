@@ -155,11 +155,19 @@ Verify: `cargo nextest run --test acceptance -E 'test(=config::secret_in_the_con
 
 When a valid configuration file changes, the gateway MUST apply the change to each request that arrives more than 5 seconds later.
 
+A service that did not change keeps its port, its socket, and its open requests. When the gateway applies the change, it closes each port and socket that the configuration no longer names, and takes no new request there, also not on a connection that is still open. It finishes each open request, also one that waits for the command of its secret, and each renewal of a token that runs. Where a service changed, an open request ends by the old settings, and each later request uses the new ones, also on a connection that is still open. An open request has no time limit here. The user documentation says so, and that `agents-bunker gateway restart` ends it after at most 30 seconds.
+
 #### Scenario: A permission closes during a session
 
 - GIVEN an agent runs, and `issues` is allowed for `acme/foo`
 - WHEN the user sets it to `false` and saves the file
 - THEN after 5 seconds, the gateway refuses a new issue of the agent, and the session still runs
+
+#### Scenario: A change during open requests
+
+- GIVEN four services, each with an open request whose answer needs 10 more seconds, on a connection that the client keeps
+- WHEN in one save, the user refuses the action of that request for the first service, takes the table of the second one out, gives the third one another `port`, and leaves the fourth one as it is. After 5 seconds, a client opens a new connection to each old port and to the new one. After each open answer, its client sends the same request again on its connection
+- THEN the four open answers are complete. The first service refuses the request on both connections. The old ports of the second and the third one are closed before their open answers end, and their old connections take no new request. The new port of the third one and both connections to the fourth one pass the request
 
 Verify: `cargo nextest run --test acceptance -E 'test(=config::gateway_applies_a_change_at_once)'`
 
