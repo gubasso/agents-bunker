@@ -64,7 +64,7 @@ With `--check`, the program prints the same list and each open step, changes not
 - WHEN the user runs `agents-bunker setup --check`
 - THEN the output lists each file, each service, and `agents-bunker setup token gitlab`, no file changed, and the exit code is 0
 
-Verify: `cargo nextest run --test acceptance -E 'test(=setup::setup_shows_its_changes_first)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=setup::setup_shows_its_changes_first) | test(=setup::look_before_the_setup_shows_the_first_token)'`
 
 ### `setup:setup-needs-no-root` — Setup needs no root
 

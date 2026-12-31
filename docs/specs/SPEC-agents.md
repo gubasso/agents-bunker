@@ -70,7 +70,7 @@ The start of an agent puts its agent file in use for that session only. The logi
 - WHEN the user runs `agents-bunker run -- codex`, and then `agents-bunker run --profile my-codex -- codex`
 - THEN the first session uses the file `codex`, and the second one uses `my-codex`
 
-Verify: `cargo nextest run --test acceptance -E 'test(=agents::profile_is_chosen_by_name_or_command)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=agents::profile_is_chosen_by_name_or_command) | test(=agents::file_with_the_name_of_the_command_counts)'`
 
 ### `agents:agent-file-extends-another` — An agent file can extend another
 
@@ -84,7 +84,7 @@ A path is closed where one of the two files closes it, except a place that `jail
 - WHEN the user runs `agents-bunker run -- my-wrapper`, and then `agents-bunker run -- claude`
 - THEN the first jail opens the folders of `codex` and the one of the wrapper, and `~/.claude.json` there holds only the content of the wrapper. The second one opens the folders of the shipped file `claude`, `claude` gets the `args` of the user, and `~/.claude.json` there holds only the content of `agents/claude.toml`
 
-Verify: `cargo nextest run --test acceptance -E 'test(=agents::agent_file_extends_another)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=agents::agent_file_extends_another) | test(=agents::agent_file_extends_the_shipped_one_of_its_name)'`
 
 ### `agents:agent-file-holds-only-its-own-needs` — An agent file holds only the needs of its agent
 
@@ -132,7 +132,7 @@ Where the settings of an agent stand in a repository, the user documentation say
 - WHEN for each shipped agent file, a session runs, the host creates the login file of that agent at its default place, and a command in the session searches for its content
 - THEN no search finds it
 
-Verify: `cargo nextest run --test acceptance -E 'test(=agents::login_is_hidden_where_possible)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=agents::login_is_hidden_where_possible) | test(=agents::token_closes_the_folder_of_logins) | test(=agents::login_that_comes_later_stays_hidden) | test(=agents::reason_covers_only_the_login_of_the_sessions)'`
 
 ### `agents:token-variable-is-handed-over` — A login token leaves the environment
 
@@ -182,7 +182,7 @@ The jail shows the login file itself and never a copy, because a copy is out of 
 - WHEN the user starts that agent with `XDG_DATA_HOME` set to the existing folder `/srv/a, b`, and then to the existing folder `/srv/a"b`
 - THEN the first time, the agent gets one argument, `--deny={"/srv/a, b/agents-bunker/clients/foo/data"=1}`, and the path in the argument exists in the session. The second time, the exit code is 78, stderr names the path, and no agent starts
 
-Verify: `cargo nextest run --test acceptance -E 'test(=agents::needed_login_is_an_accepted_risk)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=agents::needed_login_is_an_accepted_risk) | test(=agents::folder_of_the_sessions_stands_in_an_argument) | test(=agents::login_that_an_agent_renews_is_the_one_of_the_host) | test(=agents::sessions_share_one_login)'`
 
 ### `agents:agent-uses-no-server-outside` — An agent uses no server outside the jail
 
@@ -220,7 +220,7 @@ Such a server runs the tools of the agent, so its commands would run outside the
 - WHEN a session with no list for these folders starts and ends, the user opens both for writing, a server of OpenCode starts on the host during the next session, and a command there searches both folders for the password
 - THEN no `opencode` folder exists after the first session, the second one starts, and the search finds nothing
 
-Verify: `cargo nextest run --test acceptance -E 'test(=agents::agent_uses_no_server_outside)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=agents::agent_uses_no_server_outside) | test(=agents::codex_uses_no_server_outside) | test(=agents::each_session_hides_the_server_of_another_agent) | test(=agents::list_or_variable_opens_no_hidden_folder) | test(=agents::missing_hidden_folder_stops_nothing)'`
 
 ### `agents:session-changes-no-code-of-its-agent` — A session changes no code of its agent on the host
 
@@ -240,7 +240,7 @@ This covers settings, extensions, plugins, the scripts of hooks, and the program
 - WHEN a session of Claude Code reads each of the four files, writes to each, and then writes `projects/a` and `sessions/a` there, first with the shipped file, and then with and without a token, with an agent file of the user that extends `claude` and holds `write = ["$CLAUDE_CONFIG_DIR/", "$CLAUDE_CONFIG_DIR/sessions/"]`
 - THEN each read passes, each write to one of the four files fails, and `projects/a` is on the host each time. `sessions/a` is not there after the first session, and it is there after each other one
 
-Verify: `cargo nextest run --test acceptance -E 'test(=agents::session_changes_no_code_of_its_agent)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=agents::session_changes_no_code_of_its_agent) | test(=agents::session_reads_the_scripts_of_its_agent)'`
 
 ### `agents:sessions-have-a-folder-of-their-own` — The sessions of an agent have a folder of their own
 
@@ -288,7 +288,7 @@ Where a login file of the agent belongs in the folder, none of them is there, an
 - WHEN the caller sets `TOOL_HOME` to `~/foo` and starts the agent, and then starts it with the variable unset
 - THEN the first session cannot read the content of `~/foo/private`, and the second one reads `private` in the folder of the sessions
 
-Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=agents::sessions_have_a_folder_of_their_own) | test(=agents::folder_of_the_sessions_is_closed_to_another_agent) | test(=agents::folder_of_the_sessions_stays_writable_below_a_protected_one)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=agents::sessions_have_a_folder_of_their_own) | test(=agents::folder_of_the_sessions_is_closed_to_another_agent) | test(=agents::folder_of_the_sessions_stays_writable_below_a_protected_one) | test(=agents::folder_of_the_sessions_stands_behind_a_link_to_another_disk) | test(=agents::login_of_the_host_stays_hidden_below_an_opened_folder) | test(=agents::folder_of_the_sessions_wins_over_an_opened_folder) | test(=agents::one_login_file_is_enough) | test(=agents::line_for_a_folder_of_the_caller_belongs_into_the_agent_file) | test(=agents::token_closes_the_folder_of_logins) | test(=agents::line_of_the_user_takes_the_variable_of_the_caller) | test(=agents::shipped_agents_use_the_folder_of_their_sessions)'`
 
 ### `agents:agent-project-files-are-protected` — The settings of the agent in a project are protected
 

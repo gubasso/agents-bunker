@@ -81,7 +81,7 @@ Only that file decides the settings. So the program starts rclone, also for a ch
 - WHEN the user runs `agents-bunker doctor storage`, and again with `encrypted = false`
 - THEN the first exit code is 78, and the output names the salt and the folder names, and the second run does not name them
 
-Verify: `cargo nextest run --test acceptance -E 'test(=storage::remote_is_encrypted)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=storage::remote_is_encrypted) | test(=storage::remote_with_a_part_missing_is_not_encrypted)'`
 
 ### `storage:delete-is-refused-by-default` — A delete is refused by default
 

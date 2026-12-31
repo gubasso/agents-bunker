@@ -88,11 +88,11 @@ If the gateway cannot tell the action of a request, or the project of a write, t
 
 #### Scenario: A request with no clear project
 
-- GIVEN a client sends a write that names its object by an id of the service. In the test of two projects, a rule with the action `push` has the path `/projects/{project}/commits/**`, another one with this action has the path `/repos/{project}`, and `push` is allowed for `acme/*` and for `acme/bar/commits/x/commits/y`, and refused for `acme/foo` and for `acme/bar/commits/x`. In the test of the limits, one rule allows each read of `/api/**`, and another one each read of `/files/{project}/**`
-- WHEN the gateway cannot find the project of that id. In the test of two projects, a client sends a `POST` to `/projects/acme/foo/commits/x/commits/y`, to `/projects/acme/bar/commits/x/commits/y/commits/z`, to `/repos/acme/foo/`, and to `/projects/acme/baz/commits/x/commits/y`. In the test of the limits, it reads a path below `/api/` with 4096 bytes and one with 4097, and then a path with 64 segments after `/files/` and one with 65, both with no `/` at the end
-- THEN the answer is 403, and the reason says that the project is unknown. In the test of two projects, the first three answers are 403, and the reasons name `acme/foo`, `acme/bar/commits/x`, and `acme/foo`. The fourth request passes. In the test of the limits, the first and the third read pass. The second and the fourth answer are 403, and the reasons name the limit of 4096 bytes and the limit of 64 projects. The service received none of the refused requests
+- GIVEN a client sends a write that names its object by an id of the service. In the test of two projects, a rule with the action `push` has the path `/projects/{project}/commits/**`, another one with this action has the path `/repos/{project}`, and `push` is allowed for `acme/*` and for `acme/bar/commits/x/commits/y`, and refused for `acme/foo` and for `acme/bar/commits/x`. In the test of the shortest project, the same holds, and `push` is also refused for `acme/foo/commits/x`. In the test of the limits, one rule allows each read of `/api/**`, and another one each read of `/files/{project}/**`
+- WHEN the gateway cannot find the project of that id. In the test of two projects, a client sends a `POST` to `/projects/acme/foo/commits/x/commits/y`, to `/projects/acme/bar/commits/x/commits/y/commits/z`, to `/repos/acme/foo/`, and to `/projects/acme/baz/commits/x/commits/y`. In the test of the shortest project, it sends only the first of these requests. In the test of the limits, it reads a path below `/api/` with 4096 bytes and one with 4097, and then a path with 64 segments after `/files/` and one with 65, both with no `/` at the end
+- THEN the answer is 403, and the reason says that the project is unknown. In the test of two projects, the first three answers are 403, and the reasons name `acme/foo`, `acme/bar/commits/x`, and `acme/foo`. The fourth request passes. In the test of the shortest project, the answer is 403, and the reason names the setting `projects."acme/foo".allow.push` and not the one of `acme/foo/commits/x`. In the test of the limits, the first and the third read pass. The second and the fourth answer are 403, and the reasons name the limit of 4096 bytes and the limit of 64 projects. The service received none of the refused requests
 
-Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=gateway::unclear_request_is_refused) | test(=gateway::path_with_two_projects_needs_both) | test(=gateway::path_has_limits)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=gateway::unclear_request_is_refused) | test(=gateway::path_with_two_projects_needs_both) | test(=gateway::path_has_limits) | test(=gateway::shortest_refused_project_is_named)'`
 
 ### `gateway:ambiguous-request-is-refused` — A request with two readings is refused
 
@@ -174,7 +174,7 @@ If a rule reads the body or the query of a request and the gateway cannot read a
 - WHEN a client sends a `multipart/form-data` upload that waits there, and another client sends an allowed read
 - THEN the first answer is 507 and names the disk, the service received nothing of the upload, and the read passes
 
-Verify: `cargo nextest run --test acceptance -E 'test(=gateway::hidden_body_is_refused)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=gateway::hidden_body_is_refused) | test(=gateway::full_disk_ends_only_the_upload)'`
 
 ### `gateway:refusal-names-its-reason` — A refusal names its reason and its source
 
@@ -240,7 +240,7 @@ The gateway MUST take its settings only from the configuration files of the user
 - WHEN it opens each port of the gateway
 - THEN each one is the port of an enabled service, and none changes a setting
 
-Verify: `cargo nextest run --test acceptance -E 'test(=gateway::gateway_has_no_remote_control)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=gateway::gateway_has_no_remote_control) | test(=gateway::session_changes_no_setting)'`
 
 ### `gateway:gateway-answers-its-own-probe` — The gateway answers its own probe
 

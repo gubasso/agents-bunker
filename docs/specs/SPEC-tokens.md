@@ -88,7 +88,7 @@ The check `login-source` of `agents-bunker doctor agents` covers each agent file
 - WHEN the user starts `foo` in a terminal and types `1234` after 35 seconds, and then a script starts it with no terminal. The user then adds an unknown key to `config.toml` and starts `foo` in the terminal again
 - THEN the terminal shows `PIN?` one time, and `foo` gets `one`. The second exit code is 70, and stderr holds `PIN?`. The third one is 78, and the terminal shows no new `PIN?`
 
-Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=tokens::agent_login_has_a_source) | test(=tokens::missing_login_file_is_an_open_step) | test(=tokens::next_login_of_an_agent_is_named)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=tokens::agent_login_has_a_source) | test(=tokens::missing_login_file_is_an_open_step) | test(=tokens::next_login_of_an_agent_is_named) | test(=tokens::login_file_of_others_stops_the_start) | test(=tokens::login_source_that_gives_nothing_stops_the_start) | test(=tokens::password_manager_asks_only_in_a_terminal)'`
 
 ### `tokens:secret-file-is-hidden-in-the-jail` — A secret file is hidden in the jail
 
@@ -194,7 +194,7 @@ A missing login file of git never stops the start. A `credentials` or `~/.git-cr
 - WHEN a command in the jail reads `~/token`
 - THEN the session starts, and the read fails
 
-Verify: `cargo nextest run --test acceptance -E 'test(=tokens::secret_file_is_hidden_in_the_jail)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=tokens::secret_file_is_hidden_in_the_jail) | test(=jail::git_settings_in_the_repository_of_the_session_stay) | test(=tokens::line_with_a_wildcard_opens_no_secret) | test(=tokens::list_that_names_a_secret_stops_the_start) | test(=tokens::login_of_git_is_absent_or_stops_the_start) | test(=tokens::secret_behind_a_link_that_a_session_can_change_stops_the_start) | test(=tokens::secret_behind_a_link_that_stays_is_hidden_at_its_real_place)'`
 
 ### `tokens:service-with-no-token-says-so` — A service with no token says so
 
@@ -288,7 +288,7 @@ The check `secret-files-private` fails where the mode of a file that a service n
 - WHEN the user runs `agents-bunker doctor tokens`, then `agents-bunker run -- true`, and then the first command again after `chmod go=` on both files
 - THEN the first exit code is 78, and the output names both files and `chmod go=`, the second one is 0, and `secret-files-private` passes at the end
 
-Verify: `cargo nextest run --test acceptance -E 'test(=tokens::token_state_is_visible)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=tokens::token_state_is_visible) | test(=tokens::secret_file_of_others_is_named)'`
 
 ### `tokens:short-lived-token-is-renewed` — A short-lived token is renewed
 

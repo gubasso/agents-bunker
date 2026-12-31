@@ -255,7 +255,7 @@ A table `projects."<folder>"` counts only where its name passes the test for lin
 - WHEN the user runs `agents-bunker config get services.github.allow.push`, and then the same with `--general`
 - THEN the line of the first ends in `=true`, and the line of the second ends in `=false`
 
-Verify: `cargo nextest run --test acceptance -E 'test(=config::context_comes_from_the_folder)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=config::context_comes_from_the_folder) | test(=config::processes_of_a_project_print_as_the_key_for_all) | test(=config::project_of_a_folder_needs_both_sides) | test(=config::project_table_through_a_link_of_a_session_has_no_effect) | test(=write_set::changed_link_beside_the_project_gives_no_variables) | test(=jail::place_that_one_side_names_gives_no_variable)'`
 
 ### `config:get-shows-replaced-values` — Get shows the replaced values
 

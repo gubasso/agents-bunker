@@ -104,7 +104,7 @@ Where the command keeps the terminal, ctrl-z works as with no jail, in both mode
 - WHEN the user presses ctrl-z and then types `fg`, once with `see` and once with `manage`
 - THEN the shell shows its prompt each time, and the command goes on
 
-Verify: `cargo nextest run --test acceptance -E 'test(=program::terminal_takes_no_input_from_the_jail)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=program::terminal_takes_no_input_from_the_jail) | test(=program::ctrl_z_works_behind_a_script)'`
 
 ### `program:exit-codes-are-fixed` — Exit codes are fixed
 

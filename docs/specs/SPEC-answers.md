@@ -73,8 +73,8 @@ The user documentation says that no key turns this check off. For an own authori
 #### Scenario: A server with a wrong certificate
 
 - GIVEN two services with an `https://` address, each with a credential. The first server shows a certificate of an authority that the gateway does not trust. The second one shows a certificate of a trusted authority for another name
-- WHEN a client sends an allowed read to each service, and then the user runs `agents-bunker service test` for each
-- THEN each answer is 502 and names the service and the certificate. Each exit code is 69, and the output gives the same reason. Neither server received a request or a credential
+- WHEN a client sends an allowed read to each service. In the test of `service test`, the user only runs `agents-bunker service test` for each
+- THEN each answer is 502 and names the service and the certificate. In the test of `service test`, each exit code is 69, and the output names the service and the certificate. In both tests, neither server received a request or a credential
 
 #### Scenario: A renewal at a server with a wrong certificate
 
@@ -88,7 +88,7 @@ The user documentation says that no key turns this check off. For an own authori
 - WHEN a client sends an allowed read, and then the same read to a gateway that has only `SSL_CERT_DIR`, with the folder of that file
 - THEN both reads pass, and the server received each one with the credential of the service
 
-Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=answers::untrusted_server_gets_no_request) | test(=answers::renewal_sends_no_secret_to_an_untrusted_server) | test(=answers::server_with_an_own_authority_gets_the_request)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=answers::untrusted_server_gets_no_request) | test(=answers::renewal_sends_no_secret_to_an_untrusted_server) | test(=answers::server_with_an_own_authority_gets_the_request) | test(=answers::service_test_names_an_untrusted_certificate)'`
 
 ### `answers:answer-carries-no-login` — An answer carries no login to the client
 

@@ -67,7 +67,7 @@ No shipped service file lets the request of Git LFS for a transfer pass, `POST` 
 - WHEN a client sends `POST /acme/foo.git/info/lfs/objects/batch` to each, with a JSON body that asks for a download
 - THEN each answer is 403, and no service received anything
 
-Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::forges_and_services_are_shipped)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=shipped_files::forges_and_services_are_shipped) | test(=shipped_files::jira_has_rules_for_its_addresses_only)'`
 
 ### `shipped-files:server-tools-are-limited` — A gitolite server gives its list and no change
 
@@ -139,7 +139,7 @@ A shipped tool file opens only caches and data for writing, and never the settin
 - WHEN a session writes into the folder that `UV_CACHE_DIR`, `UV_TOOL_DIR`, `CARGO_HOME`, and `PREK_HOME` name, and then into `~/.cache/uv`, `~/.local/share/uv`, `~/.cargo`, and `~/.cache/prek`. For each shipped tool file whose tool keeps a login in a file of the home folder, the host then creates that file at its default place, and a command searches for its content
 - THEN what it wrote to the first four is there in the next session, nothing changed in the last four on the host, and no search finds a login
 
-Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::starting_set_of_tools)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=shipped_files::starting_set_of_tools) | test(=shipped_files::caches_with_programs_belong_to_the_sessions) | test(=shipped_files::login_of_a_tool_that_comes_later_stays_hidden) | test(=shipped_files::login_of_a_large_files_tool_that_comes_later_stays_hidden)'`
 
 ### `shipped-files:direnv-trust-stays-in-the-jail` — direnv loads inside the jail with no change of the trust of the host
 

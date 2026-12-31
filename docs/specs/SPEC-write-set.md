@@ -58,7 +58,7 @@ The jail MUST show the folders of `jail.projects` read-only, except for the writ
 - WHEN a command in a session renames `~/x/a`, and the next session starts with another agent file
 - THEN the rename fails, and the next session sees the files of `~/x/a/ext` as before
 
-Verify: `cargo nextest run --test acceptance -E 'test(=write_set::projects_are_read_only)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=write_set::projects_are_read_only) | test(=write_set::folder_above_a_projects_folder_stays_in_place) | test(=write_set::link_that_no_list_names_stops_nothing) | test(=write_set::linked_projects_folder_that_no_list_names_shows_its_line) | test(=write_set::projects_folder_behind_a_link_below_another_one_stops_the_start)'`
 
 ### `write-set:session-writes-its-repository` — A session writes its own repository
 
@@ -120,7 +120,7 @@ The user documentation lists three limits. An agent can make a folder above the 
 - WHEN the next session starts in `foo`, and a command writes to `bar`
 - THEN the write fails
 
-Verify: `cargo nextest run --test acceptance -E 'test(=write_set::session_writes_its_repository)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=write_set::session_writes_its_repository) | test(=write_set::file_that_a_line_shows_stays_read_only_in_the_repository)'`
 
 ### `write-set:session-writes-its-folder` — A session outside a repository writes its folder
 
@@ -158,7 +158,7 @@ The user documentation states one more risk. A tool that looks for its files in 
 - WHEN the user runs `agents-bunker run -- true` in `foo` with `~/Projects/ext/a/` in `jail.show`, then with `!~/Projects/ext/a/` there, then with that `!` line in `jail.write`, and then with `~/Projects/ext/a/` in `jail.write`
 - THEN the first three exit codes are 78, and stderr names `~/Projects/ext`, `/data/ext`, and the line. The last one is 0
 
-Verify: `cargo nextest run --test acceptance -E 'test(=write_set::sibling_worktree_can_be_created)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=write_set::sibling_worktree_can_be_created) | test(=write_set::line_through_a_link_beside_the_project_stops_the_start)'`
 
 ### `write-set:patterns-open-more-folders` — Patterns open more folders
 
@@ -198,7 +198,7 @@ A path with a symbolic link below a projects folder matches no line that opens i
 - WHEN the user runs `agents-bunker run -- true`
 - THEN the exit code is 0, and stderr names neither of them
 
-Verify: `cargo nextest run --test acceptance -E 'test(=write_set::patterns_open_more_folders)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=write_set::patterns_open_more_folders) | test(=write_set::lines_match_once_at_the_start)'`
 
 ### `write-set:bad-pattern-stops-the-start` — A bad line stops the start
 
@@ -234,7 +234,7 @@ This protection stops only a direct change of what this rule names. A session ha
 - WHEN one session starts in each repository, two at once in the first, for the bare one in `w`, and in one session after the other a command writes `hooks/pre-commit` and `config.worktree`, in the first one also `commondir`, renames the git folder, and makes a commit
 - THEN in the first two repositories, only the commits pass, and later `config.worktree` is empty in both, `commondir` holds `./` in the first one, and the bare one has none, with no line on stderr about it. The seventh and the eighth start go on, create no `commondir`, and name on stderr the repository, its `config`, and the number of the line, but not `a]b`. The other four starts exit with 78, stderr names the path, for the last two also the number of the line of `config`, and nothing there changed
 
-Verify: `cargo nextest run --test acceptance -E 'test(=write_set::git_hooks_stay_protected)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=write_set::git_hooks_stay_protected) | test(=write_set::git_hooks_stay_protected_in_each_main_checkout) | test(=write_set::form_of_the_configuration_decides_on_a_commondir) | test(=write_set::missing_files_of_a_repository_come_and_stay_closed) | test(=write_set::two_first_starts_at_once_accept_each_other) | test(=write_set::wrong_commondir_stops_each_start)'`
 
 ### `write-set:protected-files-join-the-guard` — More project files can be protected
 

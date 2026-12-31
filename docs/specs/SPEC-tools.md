@@ -27,7 +27,7 @@ Where the configuration lists a tool under `tools`, the jail MUST open the paths
 - WHEN a session runs `uv sync` in a project
 - THEN it uses the package cache of the sessions, the next session finds the new packages there, and the package cache of the host is unchanged
 
-Verify: `cargo nextest run --test acceptance -E 'test(=tools::listed_tool_opens_in_each_session)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=tools::listed_tool_opens_in_each_session) | test(=tools::package_cache_of_uv_belongs_to_the_sessions)'`
 
 ### `tools:tool-file-activates-nothing` — A tool file activates nothing
 

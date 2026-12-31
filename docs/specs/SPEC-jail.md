@@ -46,7 +46,7 @@ The jail MUST show only the paths that the configuration, the used catalog files
 - WHEN the caller runs `agents-bunker run -- <command>`, and the command reads the note through each of the two numbers
 - THEN both reads fail, and a line that the caller sends to stdin reaches the command
 
-Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=jail::unlisted_path_is_absent) | test(=doctor::layout_that_does_not_hold_is_named)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=jail::unlisted_path_is_absent) | test(=doctor::layout_that_does_not_hold_is_named) | test(=jail::open_files_of_the_caller_stay_outside)'`
 
 ### `jail:run-returns-the-status-of-the-command` — Run returns the status of the command
 
@@ -76,7 +76,7 @@ If the jail cannot start, then `agents-bunker run` MUST exit with 70, name the c
 - WHEN the user runs `agents-bunker run -- touch ran` in a project
 - THEN the exit code is 70, stderr names `bwrap` with the oldest version that works, `HOME`, that folder, or the kernel and `manage`, and the project holds no file `ran`
 
-Verify: `cargo nextest run --test acceptance -E 'test(=jail::failed_start_runs_nothing)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=jail::failed_start_runs_nothing) | test(=jail::kernel_that_cannot_scope_signals_needs_manage) | test(=jail::start_with_a_missing_folder_runs_nothing)'`
 
 ### `jail:stop-signal-reaches-the-command` — A stop signal reaches the command
 
@@ -124,7 +124,7 @@ The default layout MUST show each path of the [interface contract](./SPEC-jail/i
 - WHEN a second session lists `/tmp`, connects to that socket, counts the entries of `/var/lib/systemd/coredump`, `/var/crash`, and `/var/spool/abrt` with no name in its output, and runs `stat -L -c %d:%i` on these three and on `/var/log/journal`. A third one, with `/var/log/journal/` under `jail.show`, runs that `stat` on this folder. A fourth one, with `/var/` there, does each count and each `stat` of the second one
 - THEN in the second and the fourth session, each count is 0 or the folder is missing, and `stat` prints for none of the three counted folders the line that it prints on the host. For `/var/log/journal`, the second one never prints the line of the host. The third and the fourth one print it where the host has the folder and no link is on the way to it. The second one does not see `a`, the connection fails, it cannot write to `/usr` or `/etc`, it sees only `config` in `~/.config/git`, `agents-bunker config list` and `git config user.name` give the values of the host, and `/proc/self/status` holds `NoNewPrivs` with the value 1
 
-Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=jail::layout_has_safe_defaults) | test(=jail::command_gains_no_new_privileges)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=jail::layout_has_safe_defaults) | test(=jail::command_gains_no_new_privileges) | test(=jail::sockets_in_the_runtime_folder_are_closed)'`
 
 ### `jail:user-extends-the-layout` — The configuration extends the layout
 
@@ -152,7 +152,7 @@ Where a line of `jail.show` or of a catalog file under `show` names, with no wil
 - WHEN a session starts in `foo`, and then again with `!~/data/` as the last line, and a command runs `git status`. A third session starts like the second one, but the caller sets 3100 more variables. A fourth one starts like the second one, but in `~/Projects/a.ws/a`
 - THEN the first exit code is 78, and stderr names the number and says to hide a folder in place of its files. The second session starts, the output names `.env` as changed, and the file on the host has its content. The third exit code is 78, and stderr names the number of variables. The fourth one is 78 too, and stderr names `~/Projects/a.ws` with the number there and says to delete or move what does not belong there
 
-Verify: `cargo nextest run --test acceptance -E 'test(=jail::user_extends_the_layout)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=jail::user_extends_the_layout) | test(=jail::closed_files_stay_closed_in_a_writable_folder) | test(=jail::hidden_part_and_a_pattern_have_a_way_back) | test(=jail::tracked_file_can_be_hidden_and_too_many_files_cannot)'`
 
 ### `jail:missing-path-is-handled-by-its-kind` — A missing path is handled by its kind
 
@@ -170,7 +170,7 @@ If a configured path does not exist, then the program MUST skip a path of `show`
 - WHEN a command lists `~/.tool` and writes to each of the three, once with `jail.show` empty, once with `~/` in it, and once with `["~/.tool/cache.json", "~/.tool/keys/", "!*.key"]`
 - THEN the first two sessions see only these three, the write to `settings.json` fails, and the other two files are on the host, the second one in the folder behind the link. The third session also sees `cache.json` and `keys`, and no read of `keys/a.key` shows its content
 
-Verify: `cargo nextest run --test acceptance -E 'test(=jail::missing_path_is_handled_by_its_kind)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=jail::missing_path_is_handled_by_its_kind) | test(=jail::missing_path_behind_a_link_is_created_at_its_real_place) | test(=jail::state_folder_keeps_only_its_listed_parts) | test(=jail::part_of_a_hidden_folder_can_be_a_link)'`
 
 ### `jail:links-stay-links` — A symbolic link stays a link
 
@@ -188,7 +188,7 @@ Where a path of `show` is a symbolic link, the jail MUST show the same link with
 - WHEN the user starts that agent in `~/Projects/b`, and a command reads and writes `login` and `client.toml` below `~/Projects/a/deploy`. Then the user starts the other three agents there
 - THEN the first session starts, no read gives the content of `login` of the host, `~/private` on the host is unchanged and holds no `client.toml` and no `data`, and stderr of the first start names the path of the login file, the link, and the real place. Each other exit code is 78, and stderr names the agent file, the key, the real place, and for the second and the third one the link
 
-Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=jail::links_stay_links) | test(=services::client_file_in_a_folder_of_the_sessions_stays_or_comes_new)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=jail::links_stay_links) | test(=services::client_file_in_a_folder_of_the_sessions_stays_or_comes_new) | test(=jail::folder_of_the_sessions_has_no_place_in_a_project) | test(=jail::login_and_client_file_behind_a_link_open_nothing) | test(=jail::line_that_opens_nothing_behind_a_link_is_named) | test(=jail::line_of_show_opens_nothing_behind_a_link_in_the_projects) | test(=jail::link_that_no_session_can_change_opens_its_place)'`
 
 ### `jail:read-only-inside-writable` — A folder can be read-only inside a writable one
 
@@ -242,7 +242,7 @@ The lines of `write` that open a projects folder itself or a path inside it, exc
 - WHEN a command reads `~/Projects/dotfiles/foo/login`
 - THEN the read does not give the login
 
-Verify: `cargo nextest run --test acceptance -E 'test(=jail::read_only_inside_writable)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=jail::read_only_inside_writable) | test(=jail::git_settings_in_the_repository_of_the_session_stay) | test(=jail::message_on_a_changed_link_names_the_way_out) | test(=jail::missing_place_that_a_session_can_write_stops_the_start) | test(=jail::renamed_folder_hides_and_protects_as_before)'`
 
 ### `jail:variables-can-name-folders` — A variable can name a folder
 
@@ -260,7 +260,7 @@ Where a list names an environment variable in place of a path, the jail MUST use
 - WHEN the session starts
 - THEN the exit code is 78, and stderr names `TOOL_DIR`
 
-Verify: `cargo nextest run --test acceptance -E 'test(=jail::variables_can_name_folders)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=jail::variables_can_name_folders) | test(=jail::only_the_caller_names_a_writable_folder)'`
 
 ### `jail:host-sockets-are-closed` — The sockets of the desktop and the key agents are closed
 
@@ -272,7 +272,7 @@ The jail MUST remove each variable that names a socket of ssh-agent, gpg-agent, 
 - WHEN a command in the jail runs `ssh-add -l`, and then reads the other key by its number, once with the 64-bit form of `keyctl` and once with the 32-bit form
 - THEN the first cannot reach an agent, both reads fail with `Function not implemented`, and the process goes on
 
-Verify: `cargo nextest run --test acceptance -E 'test(=jail::host_sockets_are_closed)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=jail::host_sockets_are_closed) | test(=jail::key_store_of_the_kernel_is_closed)'`
 
 ### `jail:network-and-processes-are-shared` — The network and the process table are those of the host
 
@@ -284,7 +284,7 @@ The jail MUST share the network and the process table of the host, and keep its 
 - WHEN a command in the jail opens that address, starts a process of its own, reads the link `/proc/<pid>/ns/user` of all three processes, and sends SIGTERM to each. `projects."~/Projects/bar".processes` is `manage`, and a command in a session in `~/Projects/bar` then sends SIGTERM to the first two
 - THEN the address answers, the first two reads fail with `Permission denied`, and the third one passes. The first two signals fail with `Operation not permitted`, and each other one ends its process
 
-Verify: `cargo nextest run --test acceptance -E 'test(=jail::network_and_processes_are_shared)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=jail::network_and_processes_are_shared) | test(=jail::processes_outside_the_jail_are_closed)'`
 
 ### `jail:jail-ends-with-its-parent` — The jail ends with its parent
 
@@ -308,7 +308,7 @@ Where the configuration, the started agent file, or a tool file or service file 
 - WHEN a session starts in that folder, one in its linked worktree `~/Projects/foo@fix`, and one in `~/Projects/bar`, which reads the start commands of the host while the other two run
 - THEN only the first two have both variables of the project, nothing of the library ran outside the jail, the third one finds no value of the three variables, and `bwrap` started with no variables
 
-Verify: `cargo nextest run --test acceptance -E 'test(=jail::configuration_sets_variables)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=jail::configuration_sets_variables) | test(=jail::variables_stay_off_the_host)'`
 
 ### `jail:variables-of-the-caller-pass` — The variables of the caller pass
 

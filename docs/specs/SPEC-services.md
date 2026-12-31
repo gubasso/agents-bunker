@@ -132,7 +132,7 @@ Where the server refuses the key or the repository, the gateway answers 403 with
 - WHEN an agent runs `git fetch` in a clone of it
 - THEN the fetch fails with the status 403, and the text names the server, says that it refused the key or the repository, and names no setting
 
-Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=services::git_servers_over_ssh_are_served) | test(=tokens::secret_file_is_hidden_in_the_jail)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=services::git_servers_over_ssh_are_served) | test(=tokens::secret_file_is_hidden_in_the_jail) | test(=services::refused_key_is_no_setting)'`
 
 ### `services:locked-key-comes-from-the-ssh-agent` — A locked key comes from the ssh-agent of the user
 
@@ -220,7 +220,7 @@ A session can write each folder of `session.folders`, and its files stay for the
 - WHEN the next session starts
 - THEN the configuration file is no link and holds the content of the service file, and the file of the project is unchanged
 
-Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=services::session_gets_only_enabled_services) | test(=services::client_file_in_a_folder_of_the_sessions_stays_or_comes_new)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=services::session_gets_only_enabled_services) | test(=services::client_file_in_a_folder_of_the_sessions_stays_or_comes_new) | test(=shipped_files::setting_of_gh_stays_for_the_next_session)'`
 
 ### `services:list-names-each-rule` — Service list names each rule
 
@@ -240,7 +240,7 @@ For a storage service, it prints the remote in place of an address. The text out
 - WHEN the user runs `agents-bunker service list`
 - THEN the output names each address of GitHub, that source, the remote of the storage service, and the refusal of each other request
 
-Verify: `cargo nextest run --test acceptance -E 'test(=services::list_names_each_rule)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=services::list_names_each_rule) | test(=services::list_names_each_address_and_source)'`
 
 ### `services:explain-decides-without-sending` — Explain decides a request and does not send it
 
@@ -278,7 +278,7 @@ A read can change one kind of server. Where a gitolite server gives the key the 
 - WHEN the user runs `agents-bunker service test work`, then the same with `--project tools/foo.git`, then with `--project tools/bar.git`, and then with `--project tools/foo.git` and `services.work.allow.read = false`
 - THEN the first exits with 64 and shows the command with `--project`, and the second exits with 0 and names the limit of a public repository. The third exits with 69 and names `tools/bar.git`, and the last exits with 69 and names `services.work.allow.read`. The server receives nothing from the first and the last
 
-Verify: `cargo nextest run --test acceptance -E 'test(=services::test_sends_one_request)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=services::test_sends_one_request) | test(=services::test_of_a_git_server_reads_one_repository)'`
 
 ### `services:one-service-sets-the-client` — One service of a template sets the client
 

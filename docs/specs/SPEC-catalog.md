@@ -124,4 +124,4 @@ If a catalog file in use or an agent file holds an error, then the program MUST 
 - WHEN the user runs `agents-bunker doctor config`, and again with `/projects/{project}/links/*` in its place
 - THEN the first exit code is 78, and the output names the file and the line of `path`, and says that `{project}` can stand only one time in a pattern. The second exit code is 0
 
-Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=catalog::broken_entry_is_named) | test(=catalog::hosts_with_no_socket_is_an_error) | test(=catalog::pattern_with_two_projects_is_an_error)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=catalog::broken_entry_is_named) | test(=catalog::hosts_with_no_socket_is_an_error) | test(=catalog::pattern_with_two_projects_is_an_error) | test(=catalog::broken_agent_file_stops_each_command)'`

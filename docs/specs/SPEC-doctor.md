@@ -137,7 +137,7 @@ It prints nothing for a line with no wildcard that opens a folder above the proj
 - WHEN the user runs `agents-bunker doctor jail`
 - THEN the output for each of the last two lines of `jail.write` says 0 and warns, and that for `!*.key` names `~/Projects` and `~/work`
 
-Verify: `cargo nextest run --test acceptance -E 'test(=doctor::write_patterns_are_counted)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=doctor::write_patterns_are_counted) | test(=doctor::lines_of_both_lists_are_counted)'`
 
 ### `doctor:jail-shows-no-secret` — The jail shows no known secret and no known host socket
 
@@ -165,7 +165,7 @@ A socket counts only where its rights let the user connect to it, and the check 
 - WHEN an agent runs `agents-bunker doctor jail` in the jail
 - THEN the check `no-host-sockets` fails, names only the first one, and names the `!` line for its folder
 
-Verify: `cargo nextest run --test acceptance -E 'test(=doctor::jail_shows_no_secret)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=doctor::jail_shows_no_secret) | test(=doctor::socket_counts_where_the_user_can_connect)'`
 
 ### `doctor:desktop-refuses-the-jail` — The desktop refuses the jail
 
@@ -241,7 +241,7 @@ While a file does not parse, a key is unknown, a value has a wrong type, a catal
 - WHEN the user runs `agents-bunker doctor config --json`
 - THEN the exit code is 78, `settings` is empty, `problems` names `foo`, and `problems_complete` is `false`
 
-Verify: `cargo nextest run --test acceptance -E 'test(=doctor::config_check_survives_a_broken_file)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=doctor::config_check_survives_a_broken_file) | test(=doctor::config_check_names_each_file_and_what_follows)'`
 
 ### `doctor:secret-names-in-projects-warn` — A secret file in a project warns
 
