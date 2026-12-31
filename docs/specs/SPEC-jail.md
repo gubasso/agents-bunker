@@ -121,8 +121,8 @@ The default layout MUST show each path of the [interface contract](./SPEC-jail/i
 #### Scenario: Two sessions and a temporary file
 
 - GIVEN a session wrote `/tmp/a`, a server of the user listens on the socket `$XDG_RUNTIME_DIR/foo.sock`, the caller has `NoNewPrivs` 0, and `~/.config/git` holds `config`, `credentials`, and `work.inc`
-- WHEN a second session lists `/tmp`, connects to that socket, and counts the entries of `/var/lib/systemd/coredump`, `/var/crash`, and `/var/spool/abrt` with no name in its output
-- THEN it does not see `a`, the connection fails, each count is 0 or the folder is missing, it cannot write to `/usr` or `/etc`, it sees only `config` in `~/.config/git`, `agents-bunker config list` and `git config user.name` give the values of the host, and `/proc/self/status` holds `NoNewPrivs` with the value 1
+- WHEN a second session lists `/tmp`, connects to that socket, counts the entries of `/var/lib/systemd/coredump`, `/var/crash`, and `/var/spool/abrt` with no name in its output, and runs `stat -L -c %d:%i` on these three
+- THEN it does not see `a`, the connection fails, each count is 0 or the folder is missing, `stat` prints for none of them the line that it prints on the host, it cannot write to `/usr` or `/etc`, it sees only `config` in `~/.config/git`, `agents-bunker config list` and `git config user.name` give the values of the host, and `/proc/self/status` holds `NoNewPrivs` with the value 1
 
 Verify: `cargo nextest run --test acceptance -E 'test(=jail::layout_has_safe_defaults) | test(=jail::command_gains_no_new_privileges)'`
 
