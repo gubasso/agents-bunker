@@ -111,7 +111,7 @@ With this setting, a command of Codex sees only its own processes. Codex sets no
 - WHEN Codex runs with that agent file, and runs `cat` on each of them as a shell command
 - THEN both reads fail
 
-Verify: reviewer confirms that the scenario passed with the real Codex and a real login for the release
+Verify: reviewer confirms that the scenario passed with the real Codex and a real login for each release that `tests:person-runs-the-release-checks` names
 
 ### `shipped-files:starting-set-of-tools` — The catalog has a starting set of tools
 
@@ -155,7 +155,7 @@ The project MUST prove each shipped large file tool with a copy to and from a st
 - WHEN the project prepares a release
 - THEN the release ships no tool file for it
 
-Verify: reviewer confirms that the test of each shipped large file tool ran against a real storage service for the release
+Verify: reviewer confirms that the test of each shipped large file tool ran against a real storage service for each release that `tests:person-runs-the-release-checks` names
 
 ### `shipped-files:daily-work-passes-by-default` — The daily work passes on a listed project
 
@@ -303,7 +303,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::gitlab_tok
 
 ## Unenforced
 
-| Rule                                                 | Reviewer confirms                                                                           |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `shipped-files:codex-commands-cannot-read-the-login` | The scenario passed with the real Codex and a real login for the release                    |
-| `shipped-files:shipped-tool-file-is-proven`          | The test of each shipped large file tool ran against a real storage service for the release |
+| Rule                                                 | Reviewer confirms                                                                                                                              |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `shipped-files:codex-commands-cannot-read-the-login` | The scenario passed with the real Codex and a real login for each release that `tests:person-runs-the-release-checks` names                    |
+| `shipped-files:shipped-tool-file-is-proven`          | The test of each shipped large file tool ran against a real storage service for each release that `tests:person-runs-the-release-checks` names |

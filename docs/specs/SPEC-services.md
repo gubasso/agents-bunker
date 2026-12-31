@@ -214,7 +214,7 @@ A session can write each folder of `session.folders`, and its files stay for the
 - WHEN the next session starts
 - THEN the configuration file is no link and holds the content of the service file, and the file of the project is unchanged
 
-Verify: `cargo nextest run --test acceptance -E 'test(=services::session_gets_only_enabled_services)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=services::session_gets_only_enabled_services) | test(=services::client_file_in_a_folder_of_the_sessions_stays_or_comes_new)'`
 
 ### `services:list-names-each-rule` — Service list names each rule
 

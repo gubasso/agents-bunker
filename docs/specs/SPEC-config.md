@@ -71,11 +71,11 @@ The program MUST take no setting of the jail or of the gateway from a file insid
 
 #### Scenario: A cloned repository asks for more
 
-- GIVEN a repository holds a copy of `config.toml` that opens the home folder
-- WHEN the user starts an agent in that repository
-- THEN the jail is the same as with no such file
+- GIVEN a repository holds a copy of `config.toml` that opens a closed folder in the home folder for writing, and allows a push that the configuration of the user refuses
+- WHEN the user starts an agent in that repository, and in a second test, the agent then tries this push. Each test then does the same with these lines in the configuration of the user
+- THEN the jail is the same as with no such file, so the folder stays closed, and in the second test, the gateway refuses the push. With the lines in the configuration of the user, the folder is open, and the push passes
 
-Verify: `cargo nextest run --test acceptance -E 'test(=config::project_files_change_nothing)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=config::project_files_open_no_folder) | test(=config::project_files_change_nothing)'`
 
 ### `config:configuration-is-read-only-in-the-jail` — The jail shows the configuration read-only
 
@@ -87,7 +87,7 @@ Where the configuration folder or a catalog folder in it does not exist, and a c
 
 - GIVEN `config.toml` is a link to a file in a repository that the session can write
 - WHEN an agent writes to the link, to the file behind it, or to the catalog folder of the user
-- THEN each write fails, and the gateway still refuses the push
+- THEN each write fails, and in a second test, the gateway still refuses the push after these writes
 
 #### Scenario: An agent renames the folder of the file
 
@@ -107,7 +107,7 @@ Where the configuration folder or a catalog folder in it does not exist, and a c
 - WHEN the user runs `agents-bunker run -- true`
 - THEN the exit code is 78, and stderr names `~/.config/agents-bunker`
 
-Verify: `cargo nextest run --test acceptance -E 'test(=config::configuration_is_read_only_in_the_jail)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=config::session_cannot_change_the_configuration) | test(=config::configuration_is_read_only_in_the_jail)'`
 
 ### `config:most-specific-level-wins` — The most specific level wins
 

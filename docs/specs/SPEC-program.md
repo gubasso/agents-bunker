@@ -65,8 +65,8 @@ Before each start, the program creates `$XDG_STATE_HOME/agents-bunker/` with mod
 #### Scenario: A state folder behind a link to nothing
 
 - GIVEN `~/.local/state` is a link to a folder that does not exist
-- WHEN the user runs `agents-bunker run -- true`, and then `agents-bunker gateway run`
-- THEN the first exit code is 70 and the second one is 69, stderr names `~/.local/state` each time, no command ran, and the target of the link still does not exist
+- WHEN the user runs `agents-bunker run -- true`, then `agents-bunker gateway run`, and then this command again with `HOME` set to a folder that does not exist
+- THEN the first exit code is 70 and the second one is 69, and stderr names `~/.local/state` both times. The third one is 78, and stderr names `HOME`. No command ran, and neither the target of the link nor the folder of `HOME` exists
 
 #### Scenario: A data folder in a project
 
@@ -74,7 +74,7 @@ Before each start, the program creates `$XDG_STATE_HOME/agents-bunker/` with mod
 - WHEN the user sets `XDG_DATA_HOME` to `~/Projects/a/.data`, and starts in `a` and in `b` a command that reads the first login. The user then unsets it, sets `XDG_STATE_HOME` to `~/Projects/a/.state`, which does not exist, and starts `true` in `b`. At the end, the user unsets this variable too, sets `jail.projects` to `["~/"]`, and starts in `b` a command that reads the second login
 - THEN the first two exit codes are 78, stderr names the variable, its value, and both ways out, and no command ran. The start with `XDG_STATE_HOME` ends the same way, and `~/Projects/a/.state` still does not exist. The last session starts, and its read fails
 
-Verify: `cargo nextest run --test acceptance -E 'test(=program::state_folder_is_closed) | test(=program::state_folder_stays_closed_below_a_protected_folder) | test(=program::state_folder_stays_closed_in_a_writable_home) | test(=program::state_folder_behind_a_link_to_nothing_stops_the_start) | test(=program::data_folder_in_a_project_stops_the_start)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=program::state_folder_is_closed) | test(=program::state_folder_stays_closed_below_a_protected_folder) | test(=program::state_folder_stays_closed_in_a_writable_home) | test(=program::state_folder_behind_a_link_to_nothing_stops_the_start) | test(=program::data_folder_in_a_project_stops_the_start)'`
 
 ### `program:terminal-takes-no-input-from-the-jail` — The terminal takes no input from the jail
 

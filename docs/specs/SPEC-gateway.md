@@ -42,7 +42,7 @@ While the gateway runs, the gateway MUST listen on one port of its local address
 
 - GIVEN GitHub is enabled on its port, and a gateway that the user started by hand runs
 - WHEN another machine opens that port on the network address of the host, and the user runs `agents-bunker gateway run` a second time, and once more after SIGKILL ended the gateway
-- THEN the connection is refused, and on the host, `127.0.0.3` answers and `127.0.0.1` does not. The second command exits with 69, and stderr names both ways out and `agents-bunker gateway restart`. The last one runs
+- THEN the connection is refused, and on the host, `127.0.0.3` answers and `127.0.0.1` does not. The second command exits with 69, and stderr names both ways out and `agents-bunker gateway restart`. The last one runs, and `gateway.lock` in the state folder has the mode 0600
 
 Verify: `cargo nextest run --test acceptance -E 'test(=gateway::one_local_port_per_service)'`
 

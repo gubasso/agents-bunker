@@ -288,7 +288,7 @@ Where a login file of the agent belongs in the folder, none of them is there, an
 - WHEN the caller sets `TOOL_HOME` to `~/foo` and starts the agent, and then starts it with the variable unset
 - THEN the first session cannot read the content of `~/foo/private`, and the second one reads `private` in the folder of the sessions
 
-Verify: `cargo nextest run --test acceptance -E 'test(=agents::sessions_have_a_folder_of_their_own) | test(=agents::folder_of_the_sessions_is_closed_to_another_agent) | test(=agents::folder_of_the_sessions_stays_writable_below_a_protected_one)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=agents::sessions_have_a_folder_of_their_own) | test(=agents::folder_of_the_sessions_is_closed_to_another_agent) | test(=agents::folder_of_the_sessions_stays_writable_below_a_protected_one)'`
 
 ### `agents:agent-project-files-are-protected` — The settings of the agent in a project are protected
 

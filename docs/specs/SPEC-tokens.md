@@ -88,7 +88,7 @@ The check `login-source` of `agents-bunker doctor agents` covers each agent file
 - WHEN the user starts `foo` in a terminal and types `1234` after 35 seconds, and then a script starts it with no terminal. The user then adds an unknown key to `config.toml` and starts `foo` in the terminal again
 - THEN the terminal shows `PIN?` one time, and `foo` gets `one`. The second exit code is 70, and stderr holds `PIN?`. The third one is 78, and the terminal shows no new `PIN?`
 
-Verify: `cargo nextest run --test acceptance -E 'test(=tokens::agent_login_has_a_source)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=tokens::agent_login_has_a_source) | test(=tokens::missing_login_file_is_an_open_step) | test(=tokens::next_login_of_an_agent_is_named)'`
 
 ### `tokens:secret-file-is-hidden-in-the-jail` — A secret file is hidden in the jail
 
@@ -262,11 +262,11 @@ The program MUST NOT pass a credential as an argument or a variable of a process
 
 #### Scenario: A look at the processes
 
-- GIVEN the gateway renews a made-up token
-- WHEN another process of the user lists the arguments of every process during the renewal, tries to read the memory of the gateway and to trace it, and then ends the gateway and an `agents-bunker run` with SIGABRT. It tries the read and the trace also with a program that has no such protection
-- THEN no part of the key or the token is in the list, the read and the trace fail, and the kernel writes no dump of the gateway and none of `agents-bunker run`. For the other program, the read and the trace work where the host allows it
+- GIVEN in a first test, an `agents-bunker run` runs. In a second one, the gateway runs, and in a third one, the gateway renews a made-up token, and a second service takes its token from a `command`
+- WHEN another process of the user ends the `agents-bunker run` with SIGABRT. In the second test, it tries to read the memory of the gateway and to trace it, tries both also with a program that has no such protection, and then ends the gateway with SIGABRT. In the third one, it lists the arguments of every process during the renewal, and a request to the second service after the renewal makes the gateway start the command, which writes down its own variables
+- THEN the kernel writes no dump of `agents-bunker run`. In the second test, the read and the trace of the gateway fail, and the kernel writes no dump of it. For the other program, the read and the trace work where the host allows it. In the third test, no part of the key or the renewed token is in the list or in the variables of the command
 
-Verify: `cargo nextest run --test acceptance -E 'test(=tokens::credential_is_in_no_process_list)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=tokens::run_writes_no_core_dump) | test(=tokens::gateway_is_closed_to_other_processes) | test(=tokens::credential_is_in_no_process_list)'`
 
 ### `tokens:token-state-is-visible` — The state of each token is visible
 
