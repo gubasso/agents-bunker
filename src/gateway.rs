@@ -138,6 +138,25 @@ mod tests {
     use crate::adapters::git::fake::FakeGit;
     use crate::services::load::load;
 
+    /// Tells whether this process runs only the named test of this module. If not, it runs
+    /// the test in such a process, and makes sure that it passed. A program that another
+    /// test starts can inherit a lock or a port, and hold it for a moment.
+    fn is_alone(name: &str) -> bool {
+        const AGAIN: &str = "AGAIN";
+        if std::env::var_os(AGAIN).is_some() {
+            return true;
+        }
+        let output = std::process::Command::new(std::env::current_exe().expect("the tests"))
+            .args(["--exact", &format!("gateway::tests::{name}")])
+            .env(AGAIN, "1")
+            .output()
+            .expect("a run");
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{text}");
+        assert!(text.contains("1 passed"), "{text}");
+        false
+    }
+
     fn lock_in(home: &Path) -> Result<OwnedFd, AppError> {
         let git = FakeGit::default();
         let variable = |name: &str| (name == "HOME").then(|| home.into());
@@ -152,6 +171,9 @@ mod tests {
     /// VERIFIES program:state-folder-is-closed
     #[test]
     fn one_gateway_holds_each_real_state_folder() {
+        if !is_alone("one_gateway_holds_each_real_state_folder") {
+            return;
+        }
         let folder = tempfile::tempdir().expect("a folder");
         let [home, other] = ["home", "other"].map(|name| folder.path().join(name));
         fs::create_dir(&home).expect("a folder");
@@ -205,6 +227,9 @@ mod tests {
     #[test]
     fn a_port_of_another_program_stops_no_other_service() {
         const FOLDER: &str = "/h/.config/agents-bunker";
+        if !is_alone("a_port_of_another_program_stops_no_other_service") {
+            return;
+        }
         // The system picks each port, and the test frees all except the first. With one
         // address, no number comes twice, and the configuration takes none twice.
         let every = [(); 5].map(|()| {

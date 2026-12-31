@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc eb57ea69f355768da674ec60e84072ae0e4c83ee209993a08746a936c3a16be3 # shrinks to list = [("/b/b/a", Masked { free: ["/"], is_created: true }), ("/b/b/b", Protected), ("/b", Writable)], path = "/a"
+cc 14b70ab90a4d717dbd1c7497fc8345870e3fbbc35251a81f59d32f0f95d2dd39 # shrinks to mut list = [("/w/b/a", Masked { free: ["/"], is_created: true }), ("/w/c", Private), ("/w/b/b", Protected)]
+cc 54fddae98a80bace4b7a9e8fc17c41f7f7e5087c4a5aa1f6cc8aa2a0b987a50e # shrinks to mut list = [], repositories = [[("/w/a/.git/a", Protected), ("/w/a/.git", GitFolder)]]
+cc 3e319746d7afbed8b61c3a3478cf3aa3f694879288c33652c9b00cfda022969f # shrinks to mut list = [("/w/a/b", Writable), ("/w/a/b", Private)], repositories = []

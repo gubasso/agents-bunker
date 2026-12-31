@@ -448,20 +448,22 @@ impl Rules {
         opening.filter_map(Rule::named)
     }
 
-    /// The folders in which a hidden file can move with its folder. A line with a start
-    /// or an inner slash has none, and neither has one that a later line takes back.
+    /// The folders in which a hidden file can move with its folder. It has none where a
+    /// line with a start or an inner slash closes it too, or where a later line can show
+    /// it again.
     /// SATISFIES jail:read-only-inside-writable
     fn free(&self, path: &Path, user: Option<&Self>) -> Vec<PathBuf> {
         let (line, _) = self.closest(path, List::Show).unwrap_or_default();
-        let hides_a_name = |rule: &Rule| {
-            let rest = rule.line.rest.as_ref();
-            rule.place.is_none() && rest.is_some_and(|(rest, _)| !rest.contains('/'))
+        let closes_a_place = |rule: &Rule| {
+            let rest = rule.line.rest.as_ref().filter(|_| rule.place.is_none());
+            let is_name = rest.is_some_and(|(rest, _)| !rest.contains('/'));
+            let is_here = rule.named().is_some_and(|it| it == path) || rule.matches(path, true);
+            !rule.line.opens && !is_name && is_here
         };
-        // The configuration names a place inside another folder that this line hides.
+        // Another file names a place inside another folder that this line hides.
         let is_hidden = |place: &Path| self.lines[line].matches(place, true);
-        let user = user.filter(|_| !self.of_user).into_iter();
-        let mut named = user.flat_map(Self::named);
-        if !hides_a_name(&self.lines[line])
+        let mut named = user.into_iter().chain([self]).flat_map(Self::named);
+        if self.lines.iter().any(closes_a_place)
             || self.lines[line..].iter().any(|it| it.line.opens)
             || named.any(|place| place.ancestors().skip(1).any(is_hidden))
         {
@@ -503,6 +505,8 @@ impl Decision {
         }
         writable = writable.filter(|_| !files.iter().any(|it| it.keeps(path, user)));
         let is_read_only = is_closed || pinned.is_some() && pinned >= writable;
+        // Nobody writes at a path that a line of `write` closes, also after a rename.
+        let hidden = hidden.map(|free| if is_closed { Vec::new() } else { free });
         let role = match (hidden, is_read_only, writable) {
             (Some(free), ..) => Some(Role::Masked {
                 free,

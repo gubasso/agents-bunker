@@ -59,7 +59,7 @@ impl Paths<'_> {
         self.judge_start(start)?;
         let node = |path: &Path| self.node(path);
         let end = |entry: &Entry| real(&entry.path, true, &node).0;
-        let stays = |entry: &&Entry| {
+        let is_hidden = |entry: &&mut Entry| {
             let is_shown = matches!(
                 entry.role,
                 Role::ReadOnly
@@ -74,9 +74,13 @@ impl Paths<'_> {
                     | Role::NameServers
                     | Role::Sealed
             );
-            !is_shown || !self.lists.hides(&end(entry))
+            is_shown && self.lists.hides(&end(entry))
         };
-        let mut entries: Vec<Entry> = self.entries.iter().filter(stays).cloned().collect();
+        // A hidden path opens nothing, but it still stays in its place.
+        let mut entries = self.entries.clone();
+        for entry in entries.iter_mut().filter(is_hidden) {
+            (entry.path, entry.role) = (end(entry), Role::Unwritable);
+        }
         let own = [
             &self.context.folder,
             &self.context.folder.with_file_name("git"),
@@ -132,8 +136,7 @@ impl Paths<'_> {
         let projects: Vec<PathBuf> = projects.collect();
         let is_project =
             |it: &PathBuf| projects.iter().any(|top| it.starts_with(top)) && self.opens(it);
-        let is_open = |it: &&Entry| matches!(it.role, Role::Writable | Role::State(_));
-        let open = entries.iter().filter(is_open);
+        let open = entries.iter().filter(|it| writes(&it.role));
         let open = open.map(&end).filter(is_project);
         // Inside a checkout, only a line opens a nested repository.
         let top = set.places.iter().filter(|it| start.starts_with(it)).min();
@@ -142,8 +145,7 @@ impl Paths<'_> {
         entries.extend(set.entries());
         entries.extend(self.guards(checkouts, &set.places, &mut set.notes)?);
         for text in [STATE, DATA] {
-            let own = place(self.context, text)?.unwrap_or_default();
-            let own = real(&own, true, &node).0;
+            let own = real(&place(self.context, text)?.unwrap_or_default(), true, &node).0;
             let stays = |end: &Path| {
                 !end.starts_with(&own) || end == own || self.folders.around(end).is_some()
             };

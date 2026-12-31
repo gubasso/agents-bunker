@@ -270,6 +270,9 @@ fn views(entries: &[Entry], host: &Host<'_>) -> (Vec<Way>, Views) {
             _ => views.add(way),
         }
     }
+    for way in &ways {
+        views.keep(way);
+    }
     views.close_hidden();
     (ways, views)
 }
@@ -558,13 +561,187 @@ mod tests {
             .prop_map(|parts| format!("/{}", parts.join("/")))
     }
 
+    /// A closed folder that a session can move with the folder around it.
+    fn movable() -> Role {
+        Role::Masked {
+            free: vec!["/".into()],
+            is_created: true,
+        }
+    }
+
+    /// A closed path of a line that acts only in `/w/a`.
+    fn bound() -> Role {
+        Role::Masked {
+            free: vec!["/w/a".into()],
+            is_created: true,
+        }
+    }
+
     fn role() -> impl Strategy<Value = Role> {
         prop::sample::select(vec![
-            Private, ReadOnly, Writable, Protected, Hidden, MASKED, STATE,
+            Private,
+            ReadOnly,
+            Writable,
+            Protected,
+            Hidden,
+            MASKED,
+            STATE,
+            movable(),
         ])
     }
 
+    /// A place that a mount of a folder above it covers later.
+    fn covered(mounts: &[String]) -> Option<&str> {
+        let places = mounts.iter().filter_map(|it| it.split(' ').nth(1));
+        let places: Vec<&str> = places.collect();
+        let mut earlier = places.iter().enumerate();
+        let is_covered = |(index, place): &(usize, &&str)| {
+            let mut later = places[*index..].iter().filter(|it| it != place);
+            later.any(|it| Path::new(place).starts_with(it))
+        };
+        earlier.find(is_covered).map(|(_, place)| *place)
+    }
+
+    /// What the last word of the lists gives at a path, read from the top down.
+    fn access(list: &[(&str, Role)], path: &str) -> &'static str {
+        let mut access = "none";
+        let mut folders: Vec<&Path> = Path::new(path).ancestors().collect();
+        folders.reverse();
+        for folder in folders {
+            let roles = list.iter().filter(|(place, _)| Path::new(place) == folder);
+            let roles: Vec<&Role> = roles.map(|(_, role)| role).collect();
+            let is_file = folder.ends_with("f");
+            let is_masked = roles.contains(&&movable()) || roles.contains(&&bound());
+            if roles.contains(&&Hidden) || is_file && is_masked {
+                return "none";
+            }
+            let is_closed = |it: &&&Role| matches!(it, Role::Masked { .. } | Role::Client(_));
+            if roles.iter().any(|it| is_closed(&it)) {
+                access = "none";
+            } else if roles.contains(&&ReadOnly) || roles.contains(&&Role::ConfigurationFolder) {
+                access = "ro";
+            } else if roles.contains(&&Writable) {
+                access = "rw";
+            } else if roles.contains(&&Private) {
+                access = "none";
+            }
+            let is_kept = |it: &&Role| matches!(it, Protected | Role::Guarded(_));
+            if access == "rw" && roles.into_iter().any(|it| is_kept(&it)) {
+                access = "ro";
+            }
+        }
+        access
+    }
+
+    /// A place below `/w` with its role. A client file is always a file, and a line can
+    /// hide a file or a folder.
+    fn inside() -> impl Strategy<Value = (String, Role)> {
+        let role = prop::sample::select(vec![
+            Private,
+            ReadOnly,
+            Writable,
+            Protected,
+            Hidden,
+            movable(),
+            bound(),
+            MASKED,
+            Role::ConfigurationFolder,
+            Role::Guarded(None),
+            Role::GitFolder,
+            Role::Client("text".to_owned()),
+        ]);
+        (place(), role, any::<bool>()).prop_map(|(place, role, is_file)| {
+            let is_client = matches!(role, Role::Client(_));
+            let end = if is_client || is_file && [movable(), bound()].contains(&role) {
+                "/f"
+            } else {
+                ""
+            };
+            (format!("/w{place}{end}"), role)
+        })
+    }
+
+    /// Tells whether a folder with no role of its own must stay in its place: something
+    /// in it is closed, and not only by a line or by the protection of a git folder.
+    fn stays(list: &[(&str, Role)], folder: &Path) -> bool {
+        // A command can move the folder anywhere in the mount around it.
+        let is_mount = |it: &&Path| {
+            let is_git = list.contains(&(it.to_str().expect("a text"), Role::GitFolder));
+            let above = it.parent().and_then(Path::to_str).expect("a parent");
+            is_git || access(list, above) != "rw"
+        };
+        let around = folder.ancestors().skip(1).find(is_mount);
+        let is_near = around.is_some_and(|it| it.starts_with("/w/a"));
+        let can_move = [Writable, movable(), Role::GitFolder, Role::Guarded(None)];
+        let can_move = |role: &Role| can_move.contains(role) || is_near && *role == bound();
+        let mut kept = list.iter().filter(|(_, role)| !can_move(role));
+        // Another role can open the same place.
+        kept.any(|(place, _)| Path::new(place).starts_with(folder) && access(list, place) != "rw")
+    }
+
+    /// A git folder or a guarded folder below `/w`, with one more path in it.
+    fn repository() -> impl Strategy<Value = [(String, Role); 2]> {
+        let roles = vec![
+            Protected,
+            ReadOnly,
+            Hidden,
+            movable(),
+            bound(),
+            Role::Guarded(None),
+        ];
+        let around = vec![Role::GitFolder, Role::Guarded(None)];
+        let roles = (prop::sample::select(roles), prop::sample::select(around));
+        (place(), roles).prop_map(|(place, (role, around))| {
+            let git = format!("/w{place}/.git");
+            [(format!("{git}/a"), role), (git, around)]
+        })
+    }
+
     proptest! {
+        /// VERIFIES jail:user-extends-the-layout
+        /// VERIFIES jail:read-only-inside-writable
+        /// VERIFIES write-set:git-hooks-stay-protected
+        #[test]
+        fn the_last_word_of_the_lists_stands_on_top(
+            mut list in prop::collection::vec(inside(), 0..10),
+            repositories in prop::collection::vec(repository(), 0..3),
+        ) {
+            list.extend(repositories.into_iter().flatten());
+            list.push(("/w".to_owned(), Writable));
+            let mut paths: Vec<String> = Vec::new();
+            for (place, _) in &list {
+                let folder = place.strip_suffix("/f").unwrap_or(place);
+                paths.extend([format!("{folder}/f"), format!("{folder}/a/")]);
+            }
+            let host: Vec<&str> = paths.iter().map(String::as_str).collect();
+            let host = FakeHost::new(&host);
+            let mut list: Vec<(&str, Role)> =
+                list.iter().map(|(place, role)| (place.as_str(), role.clone())).collect();
+            let layout = host.layout(&entries(&list), "/w").or_else(|_| {
+                // No session starts with a client file in a writable folder.
+                list.retain(|(_, role)| !matches!(role, Role::Client(_)));
+                host.layout(&entries(&list), "/w")
+            });
+            let mounts = mounts(&layout.expect("a layout"));
+            prop_assert_eq!(covered(&mounts), None, "{:?}", mounts);
+            for path in paths.iter().map(|path| path.trim_end_matches('/')) {
+                let shown = shown(&mounts, path);
+                let shown = if ["ro", "rw"].contains(&&*shown) { &*shown } else { "none" };
+                prop_assert_eq!(shown, access(&list, path), "{}: {:?}", path, mounts);
+            }
+            // Linux renames no mount point, and each other folder in a writable one.
+            let places: Vec<_> = mounts.iter().filter_map(|it| it.split(' ').nth(1)).collect();
+            let folders = list.iter().flat_map(|(place, _)| Path::new(place).ancestors().skip(1));
+            for folder in folders.filter(|it| it.starts_with("/w")) {
+                let name = folder.to_str().expect("a text");
+                let has_role = list.iter().any(|(place, _)| *place == name);
+                if !has_role && access(&list, name) == "rw" {
+                    let is_held = places.contains(&name);
+                    prop_assert_eq!(is_held, stays(&list, folder), "{}: {:?}", name, mounts);
+                }
+            }
+        }
+
         /// VERIFIES jail:unlisted-path-is-absent
         /// VERIFIES jail:user-extends-the-layout
         /// VERIFIES jail:read-only-inside-writable
@@ -599,13 +776,16 @@ mod tests {
                 prop_assert!(above(&ReadOnly) || above(&Protected), "{}: {:?}", path, mounts);
             }
 
+            prop_assert_eq!(covered(&mounts), None, "{:?}", mounts);
+
             // Each folder between a writable folder and a closed place in it is a
             // mount point.
             let places: Vec<&str> = mounts.iter().filter_map(|it| it.split(' ').nth(1)).collect();
             for mount in &mounts {
                 let (kind, place) = mount.split_once(' ').expect("a mount");
                 let parent = Path::new(place).parent().and_then(Path::to_str).expect("a parent");
-                if kind != "rw" && self::shown(&mounts, parent) == "rw" {
+                let can_move = list.contains(&(place, movable()));
+                if kind != "rw" && !can_move && self::shown(&mounts, parent) == "rw" {
                     prop_assert!(places.contains(&parent), "{}: {:?}", place, mounts);
                 }
             }

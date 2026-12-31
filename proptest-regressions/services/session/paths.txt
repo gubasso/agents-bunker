@@ -5,3 +5,5 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 51f2edd3ef7d6bf1435621b43e89cfc40f31ecf312280823b31c2f02bbe01f51 # shrinks to show = [], mut write = []
+cc 63818f636133fdb5bd2fc31dd4d29c94290b001b0e62365fb5437da229574629 # shrinks to show = ["!agents-bunker"], mut write = ["~/.local"]
+cc 97427fab62d8192d8db4dfaf0a0efb3dbd6c856d4c18cb795333988bd199ed25 # shrinks to list = [("x/a.key", ShowPath), ("x/a.key", ShowName)]

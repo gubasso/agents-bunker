@@ -199,9 +199,11 @@ If `~/.local/share` or `~/.local/state` is a link, a line of `write` such as `~/
 A writable folder can hold a closed path, which is a path that is read-only or hidden. A folder of `jail.projects` in it is closed too. The folders that lead to it stay in place, with these effects:
 
 - A rename out of such a folder or into it fails. `mv` still works for a file, because it copies the file. `git mv` and `git worktree move` fail there.
-- One such rename passes. It needs a hidden path that only a `!` line with no inner slash closes, such as `!*.key`. The line must act in the whole writable folder, and no line can show the path again. The path stays hidden in this session, and the next session hides it at its new place.
+- One such rename passes. It needs a hidden path that only a `!` line with no inner slash closes, such as `!*.key`. The line must act in the whole writable folder, and no line can show the path again. The path stays hidden in this session, and the next session with the same lists hides it at its new place.
 - `git worktree remove` fails for a worktree with a folder of `jail.projects` inside. A `git checkout` fails where it removes a folder above one.
 - If a part of the closed path is a symbolic link inside the writable folder, the start stops with exit code 78. Name the real path in the list.
+
+The files that the program protects in each repository, such as `.git/config` and `.git/hooks`, keep no folder in its place. The next session protects them at the new place, except in [a repository inside another checkout](./projects.md#a-repository-inside-another-checkout) that has no protection.
 
 The host and the next session trust some files and folders. If one of these does not exist, and the session could create it on the host, the start stops with exit code 78:
 
@@ -376,9 +378,10 @@ Each of these risks stays open on purpose, because a stricter form makes the pro
 - A program of the host can replace a hidden file during a session. The new file can then appear in the jail. Hide the folder in place of the file.
 - Each protection of a place behind a link counts for the place at the start of the session. If the host points the link to a new place, that place can have no protection until the next start. This covers [a secret file](#a-link-to-a-secret), a path that a `!` line hides, a hidden folder of an agent, and the [folders of the stored dumps and of the journal](#stored-dumps-and-the-journal).
 - The protection of a closed path covers the commands of its own session. Another session with weaker lists can still show the same folder with no such protection. It can move that folder or copy a hidden file to a new name, and a program of the host can move the folder too. A hidden file can then show at its new place, and a new entry can take the old one. So the weakest open session decides for a shared folder.
-  - Keep the `!` lines in the configuration, where they hold for each session.
+  - Keep the `!` lines in the configuration, where they hold for each session. Write each one with the folder in front, such as `!~/work/**/secrets`.
   - After you change the configuration to close a path, end the open sessions.
   - While a session runs, move no folder that holds a secret, and move no folder into a listed one. The session can see it at once.
+- The agent files of two agents can have different lists. A session of the agent with the stricter lists can move a hidden file with its folder to a place that the lists of the other agent open. A later session of the other agent can then read the file. It can also write the file where its lists open that place for writing.
 - You open a folder read-only, and the folder of a secret file inside it does not exist yet. An example is `~/secrets/x/jira` with `~/secrets` open and no `x` in it. A command can read a file that comes there during the session, and the next start hides it. Create the folder before the session, or keep secret files outside each opened folder.
 - A login file of git that comes later is readable until the next start in these cases. Keep both files outside each folder that a session sees.
   - You open the home folder, read-only or writable.

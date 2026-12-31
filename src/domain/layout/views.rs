@@ -33,9 +33,9 @@ pub(super) struct Views {
     files: BTreeSet<PathBuf>,
     /// The text that each [`Role::Guarded`] gets where it is missing.
     texts: BTreeMap<PathBuf, Option<&'static str>>,
-    /// The folders in which a [`Role::Masked`], a [`Role::Guarded`], or a
-    /// [`Role::GitFolder`] can move.
-    free: BTreeMap<PathBuf, Vec<PathBuf>>,
+    /// Each place of a [`Role::Masked`], a [`Role::Guarded`], or a [`Role::GitFolder`].
+    /// It can move with its folder where each of its lists names a folder around both.
+    free: BTreeMap<PathBuf, Vec<Vec<PathBuf>>>,
     /// Each place that the program protects by itself.
     own: BTreeSet<PathBuf>,
 }
@@ -110,17 +110,17 @@ impl Views {
         };
         self.set(&way.end, view);
         match &way.role {
-            Role::Masked { free, .. } => {
-                self.free.insert(way.end.clone(), free.clone());
+            Role::Masked { .. } => {
+                self.free.entry(way.end.clone()).or_default();
             }
             // SATISFIES write-set:git-hooks-stay-protected
             Role::Guarded(text) => {
-                self.free.insert(way.end.clone(), vec!["/".into()]);
+                self.free.entry(way.end.clone()).or_default();
                 self.texts.insert(way.end.clone(), *text);
                 self.own.insert(way.end.clone());
             }
             Role::GitFolder => {
-                self.free.insert(way.end.clone(), vec!["/".into()]);
+                self.free.entry(way.end.clone()).or_default();
                 self.marked.insert(way.end.clone());
                 self.own.insert(way.end.clone());
             }
@@ -134,6 +134,31 @@ impl Views {
         }
         if matches!(way.role, Role::Moved | Role::Closed { .. }) {
             self.marked.insert(way.end.clone());
+        }
+    }
+
+    /// Lets each place that can move go no further than a closed path in it can. A path
+    /// that must stay where it is keeps every such place above it too.
+    /// SATISFIES jail:read-only-inside-writable
+    /// SATISFIES program:state-folder-is-closed
+    pub(super) fn keep(&mut self, way: &Way) {
+        let limit = match &way.role {
+            Role::Masked { free, .. } => free.clone(),
+            // The next session finds these at their new place, or they close nothing.
+            Role::Guarded(_)
+            | Role::GitFolder
+            | Role::Writable
+            | Role::State(_)
+            | Role::Shown
+            | Role::Unopened
+            | Role::Covered(_)
+            | Role::GitOf(_) => return,
+            _ => Vec::new(),
+        };
+        for place in way.end.ancestors() {
+            if let Some(limits) = self.free.get_mut(place) {
+                limits.push(limit.clone());
+            }
         }
     }
 
@@ -292,9 +317,12 @@ impl Layout {
     }
 
     /// Mounts each view that differs from what stands around it.
+    ///
+    /// The map gives the one order of all mounts: a folder comes before each path in
+    /// it, so no mount covers an earlier one.
     pub(super) fn mount(&mut self, views: Views, host: &Host<'_>) {
         let mut mounted = Views::default();
-        let mut held = BTreeSet::new();
+        let mut mounts = BTreeMap::new();
         let mut sealed = Vec::new();
         for (place, view) in views.at {
             let is_missing = host(&place) == Node::Missing;
@@ -325,7 +353,6 @@ impl Layout {
             if !needs_mount {
                 continue;
             }
-            let free = views.free.get(&place).into_iter().flatten();
             let can_move = matches!(view, View::ReadOnly | View::Masked | View::Hidden)
                 || views.free.contains_key(&place);
             if can_move && shows_host {
@@ -333,21 +360,25 @@ impl Layout {
                 let folder = (!views.own.contains(&place)).then(|| folder_of(&place).to_owned());
                 *self.closed.entry(folder).or_default() += 1;
             }
-            let mut free = free.filter(|_| can_move);
             let top = place
                 .ancestors()
                 .skip(1)
                 .find(|it| mounted.at.contains_key(*it));
-            let is_free = free.any(|folder| top.is_some_and(|top| top.starts_with(folder)));
+            let is_around = |it: &PathBuf| top.is_some_and(|top| top.starts_with(it));
+            let limits = views.free.get(&place);
+            let is_free = limits.is_some_and(|it| it.iter().all(|it| it.iter().any(is_around)));
             if around == Some(&View::Writable) && !is_free {
-                self.hold(&mounted, &place, &mut held);
+                self.hold(&mounted, &place, &mut mounts);
             }
             if view == View::Sealed {
                 sealed.push(place.clone());
             }
+            let first = self.arguments.len();
             self.show(&place, &view, host);
+            mounts.insert(place.clone(), self.arguments.split_off(first));
             mounted.at.insert(place, view);
         }
+        self.arguments.extend(mounts.into_values().flatten());
         // The mount of a part needs a new entry, so this comes last.
         for place in sealed {
             self.add([OsStr::new("--remount-ro"), place.as_os_str()]);
@@ -357,16 +388,17 @@ impl Layout {
     /// Mounts each folder between a closed place and the writable folder around
     /// it onto itself, because Linux refuses to rename a mount point.
     /// SATISFIES jail:read-only-inside-writable
-    fn hold(&mut self, mounted: &Views, place: &Path, held: &mut BTreeSet<PathBuf>) {
+    fn hold(
+        &mut self,
+        mounted: &Views,
+        place: &Path,
+        mounts: &mut BTreeMap<PathBuf, Vec<Argument>>,
+    ) {
         let above = place.ancestors().skip(1);
-        let mut between: Vec<&Path> = above
-            .take_while(|folder| !mounted.at.contains_key(*folder))
-            .collect();
-        between.reverse();
-        for folder in between {
-            if held.insert(folder.to_owned()) {
-                self.bind("--bind-fd", folder);
-            }
+        for folder in above.take_while(|folder| !mounted.at.contains_key(*folder)) {
+            let first = self.arguments.len();
+            self.bind("--bind-fd", folder);
+            mounts.insert(folder.to_owned(), self.arguments.split_off(first));
         }
     }
 
@@ -438,6 +470,58 @@ mod tests {
                 "ro /h/P/foo/sub/deep",
             ],
         );
+    }
+
+    /// VERIFIES program:state-folder-is-closed
+    /// VERIFIES config:configuration-is-read-only-in-the-jail
+    /// VERIFIES jail:read-only-inside-writable
+    #[test]
+    fn a_place_moves_only_where_a_line_alone_closes_it() {
+        let line = Role::Masked {
+            free: vec!["/h/w".into()],
+            is_created: true,
+        };
+        let place = "/h/w/x/own";
+        let expected = ["rw /h/w", "rw /h/w/x", "private /h/w/x/own"];
+        for other in [Protected, MASKED, Role::ConfigurationFolder] {
+            let [first, last] = [(place, other), (place, line.clone())];
+            for [one, two] in [[&first, &last], [&last, &first]] {
+                let roles = [("/h/w", Writable), one.clone(), two.clone()];
+                check(&["/h/w/x/own/"], &roles, "/h/w", &expected);
+            }
+        }
+        // The line alone leaves the folder around it free.
+        let roles = [("/h/w", Writable), (place, line)];
+        let expected = ["rw /h/w", "private /h/w/x/own"];
+        check(&["/h/w/x/own/"], &roles, "/h/w", &expected);
+    }
+
+    /// VERIFIES write-set:git-hooks-stay-protected
+    #[test]
+    fn a_later_closed_path_opens_no_git_file() {
+        let git = [
+            ("/h/w", Writable),
+            ("/h/w/r/.git", Role::GitFolder),
+            ("/h/w/r/.git/config", Role::Guarded(None)),
+        ];
+        for (later, held) in [
+            ("/h/w/r/z", &[][..]),
+            ("/h/w/r/y/deep/z", &["rw /h/w/r/y", "rw /h/w/r/y/deep"]),
+        ] {
+            let roles = [&git[..], &[(later, Protected)]].concat();
+            let first = [
+                "rw /h/w",
+                "rw /h/w/r",
+                "rw /h/w/r/.git",
+                "ro /h/w/r/.git/config",
+            ];
+            let last = format!("ro {later}");
+            let expected = [&first[..], held, &[&*last]].concat();
+            check(&["/h/w/r/.git/config", later], &roles, "/h/w", &expected);
+        }
+        // With no other closed path, the session can still move the repository.
+        let expected = ["rw /h/w", "rw /h/w/r/.git", "ro /h/w/r/.git/config"];
+        check(&["/h/w/r/.git/config"], &git, "/h/w", &expected);
     }
 
     /// VERIFIES jail:user-extends-the-layout

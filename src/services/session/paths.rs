@@ -387,7 +387,7 @@ mod tests {
     use crate::services::load::load;
     use crate::services::session::fake::{
         CLIENTS, FOLDER, FOO, Home, LOGIN, TOOL, given, holds, laid_out, mount, names, on_the_host,
-        session, start_in, user, with_agent,
+        session, start_command, start_in, user, with_agent,
     };
     use crate::services::session::load_with_agent;
 
@@ -511,6 +511,401 @@ mod tests {
                 for path in protected {
                     prop_assert_ne!(mount(&given, path), Some("--bind-fd"), "{}: {:?}", path, given.arguments);
                 }
+            }
+        }
+    }
+
+    /// The paths that a random configuration closes in the folder `~/Projects/g`.
+    const CLOSED: [&str; 7] = [
+        "x/s",
+        "x/s/p",
+        "x/a.key",
+        "x/d/deep/a.key",
+        "x/.git/private",
+        "x/.git/info",
+        "x/.git/hooks/file",
+    ];
+
+    /// How a configuration names a path to close it.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum By {
+        ShowPath,
+        ShowName,
+        WritePath,
+        WriteName,
+        Protected,
+        Projects,
+    }
+
+    /// Tells whether one of these closers names a path in this way.
+    fn is_closed_by(list: &[(&str, By)], path: &Path, by: &[By]) -> bool {
+        let is_named = |place: &str| path.file_name() == Path::new(place).file_name();
+        list.iter().any(|(place, it)| {
+            let is_here = match it {
+                By::ShowName | By::WriteName => is_named(place),
+                _ => path == Path::new(place),
+            };
+            is_here && by.contains(it)
+        })
+    }
+
+    /// Tells whether a path must stay in its place. Only a name in `show` lets it move, and
+    /// a folder of the projects is open where nothing hides it.
+    fn must_stay(list: &[(&str, By)], path: &Path) -> bool {
+        let hides = |it: &Path| is_closed_by(list, it, &[By::ShowPath, By::ShowName]);
+        let stays = [By::ShowPath, By::WritePath, By::WriteName, By::Protected];
+        is_closed_by(list, path, &stays)
+            || is_closed_by(list, path, &[By::Projects]) && path.ancestors().any(hides)
+    }
+
+    proptest! {
+        /// VERIFIES jail:read-only-inside-writable
+        /// VERIFIES write-set:git-hooks-stay-protected
+        #[test]
+        fn a_folder_moves_only_where_each_closed_path_in_it_can(
+            list in prop::collection::vec((
+                prop::sample::select(CLOSED.to_vec()),
+                prop::sample::select(vec![
+                    By::ShowPath, By::ShowName, By::WritePath, By::WriteName, By::Protected, By::Projects,
+                ]),
+            ), 0..5),
+        ) {
+            let top = "/h/Projects/g";
+            // Each of these two takes only a folder.
+            let is_file = |place: &str| ["a.key", "file"].iter().any(|it| place.ends_with(it));
+            let list: Vec<_> =
+                list.into_iter().filter(|(place, by)| ![By::Protected, By::Projects].contains(by) || !is_file(place)).collect();
+            let lines = |path: By, name: By| {
+                let named = list.iter().filter_map(|(place, by)| match by {
+                    it if *it == path => Some(format!("!{top}/{place}")),
+                    it if *it == name => Some(format!("!{}", place.rsplit('/').next()?)),
+                    _ => None,
+                });
+                named.collect::<Vec<_>>()
+            };
+            let folders = |by: By| {
+                let named = list.iter().filter(|(_, it)| *it == by);
+                named.map(|(place, _)| format!("{top}/{place}")).collect::<Vec<_>>()
+            };
+            let (show, mut write) =
+                (lines(By::ShowPath, By::ShowName), lines(By::WritePath, By::WriteName));
+            write.insert(0, format!("{top}/"));
+            let mut projects = folders(By::Projects);
+            projects.insert(0, "/h/Projects".to_owned());
+            let protected = folders(By::Protected);
+            let config = format!(
+                "[jail]\nshow = {show:?}\nwrite = {write:?}\nprojects = {projects:?}\nprotected = {protected:?}\n"
+            );
+            let files = CLOSED.iter().fold(user(&config), |files, place| {
+                let end = if is_file(place) { "" } else { "/f" };
+                files.with(&format!("{top}/{place}{end}"), "")
+            });
+            let given = start_in(&files.with(&format!("{top}/x/.git/config"), ""), FOO, &[]);
+            let given = given.map_err(|why| TestCaseError::fail(format!("{config}{why}")))?;
+            for folder in ["x", "x/s", "x/d", "x/d/deep"].map(Path::new) {
+                let any = [
+                    By::ShowPath, By::ShowName, By::WritePath, By::WriteName, By::Protected, By::Projects,
+                ];
+                if folder.ancestors().any(|it| is_closed_by(&list, it, &any)) {
+                    continue;
+                }
+                let mut inside = CLOSED.iter().map(Path::new).filter(|it| it.starts_with(folder));
+                let stays = inside.any(|it| must_stay(&list, it));
+                let place = format!("{top}/{}", folder.display());
+                let is_held = holds(&given, &["--bind-fd", &format!("fd:{place}"), &place]);
+                prop_assert_eq!(is_held, stays, "{}: {}{:?}", place, config, given.arguments);
+            }
+        }
+    }
+
+    /// VERIFIES program:state-folder-is-closed
+    #[test]
+    fn no_line_lets_a_session_move_a_folder_of_the_program() {
+        let config = "[jail]\nshow = ['!agents-bunker']\nwrite = ['~/.local']\n";
+        // This file takes the place of the only one that hides a folder beside them.
+        let files = with_agent(user(config), "opencode", "command = 'opencode'\n")
+            .with("/h/.local/state/agents-bunker/token", "")
+            .with("/h/.local/share/agents-bunker/clients/file", "");
+        let given = start_in(&files, FOO, &[]).expect("a start");
+        for folder in ["/h/.local/state", "/h/.local/share"] {
+            let bind = ["--bind-fd", &format!("fd:{folder}"), folder];
+            assert!(holds(&given, &bind), "{folder}: {:?}", given.arguments);
+            let own = format!("{folder}/agents-bunker");
+            assert_eq!(mount(&given, &own), Some("--tmpfs"));
+        }
+    }
+
+    /// VERIFIES jail:read-only-inside-writable
+    /// VERIFIES write-set:git-hooks-stay-protected
+    #[test]
+    fn a_closed_path_keeps_each_folder_above_it() {
+        const BAR: &str = "/h/Projects/group/bar";
+        const SUB: &str = "/h/work/sub";
+        for (show, write, more, folder, is_kept) in [
+            // The protection of the program alone lets the repository move.
+            ("", "", "", BAR, false),
+            ("'!private'", "", "", BAR, false),
+            ("'!~/Projects/group/bar/.git/private'", "", "", BAR, true),
+            ("", "'!~/Projects/group/bar/.git/info'", "", BAR, true),
+            (
+                "",
+                "",
+                "protected = ['~/Projects/group/bar/.git/info']",
+                BAR,
+                true,
+            ),
+            // A folder that a line hides holds a path that must stay.
+            ("'!secrets'", "", "", SUB, false),
+            (
+                "'!secrets'",
+                "",
+                "protected = ['~/work/sub/secrets/p']",
+                SUB,
+                true,
+            ),
+            (
+                "'!secrets'",
+                "",
+                "projects = ['~/Projects', '~/work/sub/secrets/p']",
+                SUB,
+                true,
+            ),
+            (
+                "'!p'",
+                "",
+                "protected = ['~/work/sub/secrets/p']",
+                SUB,
+                true,
+            ),
+            // The same folder, for both reasons.
+            (
+                "'!secrets'",
+                "",
+                "protected = ['~/work/sub/secrets']",
+                SUB,
+                true,
+            ),
+            // Each line of `write` that closes the file, or one beside it, keeps the folder.
+            ("'!*.key'", "", "", SUB, false),
+            ("'!*.key'", "'!*.key'", "", SUB, true),
+            ("'!*.key'", "'!hooks'", "", SUB, true),
+            ("'!*.key'", "'!~/work/sub/a.key'", "", SUB, true),
+            ("'!~/work/sub/a.key'", "'!*.key'", "", SUB, true),
+            ("", "'!*.key'", "", SUB, true),
+            // Each line of one list counts, and not only the last one.
+            ("'!*.key', '!~/work/sub/a.key'", "", "", SUB, true),
+            ("'!~/work/sub/a.key', '!*.key'", "", "", SUB, true),
+            ("'!*.key', '!a.*'", "", "", SUB, false),
+            // A guarded folder holds one too.
+            ("", "", "protected_project_files = ['info']", BAR, false),
+            (
+                "'!~/Projects/group/bar/info/s'",
+                "",
+                "protected_project_files = ['info']",
+                BAR,
+                true,
+            ),
+            ("'!~/Projects/group/bar/.git/hooks/file'", "", "", BAR, true),
+        ] {
+            let config = format!(
+                "[jail]\nshow = [{show}]\nwrite = ['~/Projects/group/', '~/work/', {write}]\n{more}\n"
+            );
+            let files = ["private", "config", "info/file", "hooks/file"]
+                .iter()
+                .fold(user(&config), |files, name| {
+                    files.with(&format!("{BAR}/.git/{name}"), "")
+                })
+                .with(&format!("{SUB}/secrets/p/file"), "")
+                .with(&format!("{SUB}/a.key"), "")
+                .with(&format!("{SUB}/hooks/file"), "")
+                .with(&format!("{BAR}/info/s"), "");
+            let given = start_in(&files, FOO, &[]).expect("a start");
+            let is_mounted = holds(&given, &["--bind-fd", &format!("fd:{folder}"), folder]);
+            assert_eq!(is_mounted, is_kept, "{config}: {:?}", given.arguments);
+        }
+    }
+
+    /// VERIFIES jail:missing-path-is-handled-by-its-kind
+    /// VERIFIES jail:read-only-inside-writable
+    #[test]
+    fn a_missing_path_of_a_line_keeps_no_folder() {
+        let mut wrong = Vec::new();
+        // The lines of `show`, `write`, and `protected`, and whether `sub` stays.
+        for (show, write, protected, is_kept) in [
+            ("'!~/Projects/sub/.git/new'", "", "", false),
+            ("", "'!~/Projects/sub/.git/new'", "", false),
+            ("'!secrets', '!~/Projects/sub/secrets/new'", "", "", false),
+            ("'!secrets'", "'!~/Projects/sub/secrets/new'", "", false),
+            ("'!~/Projects/sub/plain/new'", "", "", false),
+            // The same path of a file that is there.
+            ("'!~/Projects/sub/.git/there'", "", "", true),
+            // The program creates a protected folder, so it counts before it is there.
+            ("", "", "'~/Projects/sub/.git/new'", true),
+            ("'!secrets'", "", "'~/Projects/sub/secrets/new'", true),
+            (
+                "'!~/Projects/sub/.git/new'",
+                "",
+                "'~/Projects/sub/.git/new'",
+                true,
+            ),
+        ] {
+            let config = format!(
+                "[jail]\nshow = [{show}]\nwrite = ['~/Projects/', {write}]\nprotected = [{protected}]\n"
+            );
+            let sub = "/h/Projects/sub";
+            let files = [".git/config", ".git/there", "secrets/file", "plain/file"];
+            let files = files.iter().fold(user(&config), |files, name| {
+                files.with(&format!("{sub}/{name}"), "")
+            });
+            let given = start_in(&files, FOO, &[]).expect("a start");
+            let is_held = holds(&given, &["--bind-fd", &format!("fd:{sub}"), sub]);
+            if is_held != is_kept {
+                wrong.push(config);
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        // A folder of the program that is missing at the start counts too.
+        let config = "[jail]\nshow = ['!own']\nwrite = ['~/work/']\n";
+        let sub = "/h/work/sub";
+        for name in ["XDG_STATE_HOME", "XDG_DATA_HOME"] {
+            let files = user(config).with(&format!("{sub}/own/file"), "");
+            let given = start_in(&files, FOO, &[(name, &format!("{sub}/own"))]).expect("a start");
+            let is_held = holds(&given, &["--bind-fd", &format!("fd:{sub}"), sub]);
+            assert!(is_held, "{name}: {:?}", given.arguments);
+        }
+    }
+
+    /// VERIFIES jail:read-only-inside-writable
+    /// VERIFIES agents:agent-file-extends-another
+    #[test]
+    fn a_hidden_file_stays_closed_where_another_file_opens_its_name() {
+        // The file that hides the folder, and the one that opens a place in a folder with
+        // the same name. The configuration can open one too.
+        for (of_agent, of_user) in [
+            ("'~/work/open/secrets/x'", ""),
+            ("", "'~/work/open/secrets/x'"),
+        ] {
+            let base = "command = 'base'\nshow = ['!secrets']\nwrite = ['~/work/']\n";
+            let mine = format!("extends = 'base'\ncommand = 'mine'\nwrite = [{of_agent}]\n");
+            let config = format!("[jail]\nwrite = [{of_user}]\n");
+            let start = |places: &[&str]| {
+                let files = with_agent(with_agent(user(&config), "base", base), "mine", &mine);
+                let files = places.iter().fold(files, |files, it| {
+                    files.with(&format!("/h/work/{it}/secrets/x"), "")
+                });
+                start_command(&files, FOO, &[], None, &["mine"]).expect("a start")
+            };
+            let given = start(&["sub", "open"]);
+            let sub = "/h/work/sub";
+            assert_eq!(mount(&given, &format!("{sub}/secrets/x")), Some("--tmpfs"));
+            let stays = [sub, "/h/work/open"]
+                .iter()
+                .any(|it| holds(&given, &["--bind-fd", &format!("fd:{it}"), it]));
+            // A session put the folder `sub` in the place of `open`.
+            let given = start(&["open"]);
+            let found = mount(&given, "/h/work/open/secrets/x");
+            assert!(
+                stays || found == Some("--tmpfs"),
+                "{of_agent} {of_user}: {found:?}"
+            );
+        }
+    }
+
+    /// VERIFIES jail:user-extends-the-layout
+    #[test]
+    fn a_name_closes_a_file_at_its_new_place() {
+        let config = "[jail]\nshow = ['!*.key']\nwrite = ['~/work/']\n";
+        for folder in ["sub", "moved"] {
+            let place = format!("/h/work/{folder}");
+            let file = format!("{place}/a.key");
+            let given = given(&user(config).with(&file, ""), &[]);
+            assert!(!holds(
+                &given,
+                &["--bind-fd", &format!("fd:{place}"), &place]
+            ));
+            // The empty file of the program, for reading only.
+            assert!(
+                holds(&given, &["--ro-bind", "empty", &file]),
+                "{:?}",
+                given.arguments
+            );
+        }
+    }
+
+    /// VERIFIES jail:read-only-inside-writable
+    #[test]
+    fn a_repository_stays_where_the_line_of_a_tool_acts() {
+        const BAR: &str = "/h/Projects/group/bar";
+        for (show, file, is_kept) in [
+            ("", ".git/a.key", false),
+            ("'!*.key'", ".git/a.key", true),
+            ("'!*.key'", "a.key", true),
+        ] {
+            let config = "tools = ['mine']\n[jail]\nwrite = ['~/Projects/group/']\n";
+            let tool = format!(
+                "version = 1\ndescription = 'made up'\nkind = 'tool'\n\
+                 show = [{show}]\nwrite = ['~/Projects/group/bar/']\n"
+            );
+            let files = user(config)
+                .with(&format!("{FOLDER}/tools/mine.toml"), tool)
+                .with(&format!("{BAR}/.git/config"), "")
+                .with(&format!("{BAR}/{file}"), "");
+            let given = start_in(&files, FOO, &[]).expect("a start");
+            let is_mounted = holds(&given, &["--bind-fd", &format!("fd:{BAR}"), BAR]);
+            assert_eq!(is_mounted, is_kept, "{show} {file}: {:?}", given.arguments);
+        }
+    }
+
+    /// VERIFIES config:configuration-is-read-only-in-the-jail
+    /// VERIFIES program:state-folder-is-closed
+    #[test]
+    fn a_folder_of_the_program_keeps_each_folder_above_it() {
+        let config = "version = 1\n[jail]\nshow = ['!own']\nwrite = ['~/work/']\n";
+        for (name, is_kept) in [
+            ("XDG_CONFIG_HOME", true),
+            ("XDG_STATE_HOME", true),
+            ("XDG_DATA_HOME", true),
+            ("OTHER", false),
+        ] {
+            // No file of an agent adds a folder beside those of the program.
+            let files =
+                ["/h/.config", "/h/work/sub/own"]
+                    .into_iter()
+                    .fold(user(""), |files, folder| {
+                        let folder = format!("{folder}/agents-bunker");
+                        let agent = "version = 1\ndescription = 'made up'\ncommand = 'a'\n";
+                        ["claude", "opencode"].iter().fold(
+                            files.with(&format!("{folder}/config.toml"), config),
+                            |files, it| files.with(&format!("{folder}/agents/{it}.toml"), agent),
+                        )
+                    });
+            let given = start_in(&files, FOO, &[(name, "/h/work/sub/own")]).expect("a start");
+            let is_mounted = holds(&given, &["--bind-fd", "fd:/h/work/sub", "/h/work/sub"]);
+            assert_eq!(is_mounted, is_kept, "{name}: {:?}", given.arguments);
+        }
+    }
+
+    /// VERIFIES jail:user-extends-the-layout
+    #[test]
+    fn a_later_closed_path_opens_no_earlier_one() {
+        for later in ["z", "y/deep/z"] {
+            let config = format!(
+                "[jail]\nshow = ['!*.key']\nwrite = ['~/w/']\nprotected = ['~/w/x/{later}']\n"
+            );
+            let later = format!("/h/w/x/{later}/file");
+            let files = user(&config).with("/h/w/x/a.key", "").with(&later, "");
+            let given = start_in(&files, FOO, &[]).expect("a start");
+            for (path, option) in [
+                ("/h/w/x/a.key", "--ro-bind"),
+                (&*later, "--ro-bind-fd"),
+                ("/h/w/x/file", "--bind-fd"),
+            ] {
+                assert_eq!(
+                    mount(&given, path),
+                    Some(option),
+                    "{path}: {:?}",
+                    given.arguments
+                );
             }
         }
     }

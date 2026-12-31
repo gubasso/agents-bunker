@@ -837,6 +837,100 @@ fn closed_files_stay_closed_in_a_writable_folder() {
 }
 
 /// VERIFIES jail:user-extends-the-layout
+/// VERIFIES jail:read-only-inside-writable
+/// VERIFIES write-set:git-hooks-stay-protected
+/// VERIFIES program:state-folder-is-closed
+#[test]
+fn closed_path_stays_closed_beside_another_one() {
+    let start = |lines: &str, files: &[&str]| {
+        let fx = Fixture::new();
+        let project = fx.repository("~/Projects/foo");
+        for file in files {
+            fx.write(file, "content\n");
+        }
+        fx.config(&format!("[jail]\n{lines}\n"));
+        (fx, project)
+    };
+    let read = |file: &str| format!("grep -q content {file}");
+    let write = |file: &str| format!("echo '# text' >> {file}");
+    let can = |fx: &Fixture, project: &Path, commands: &[String]| {
+        fx.can(
+            project,
+            &commands.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    };
+    let text = |fx: &Fixture, file: &str| fs::read_to_string(fx.path(file)).ok();
+    // What each session did, and what is right, for the sessions where they differ.
+    let mut wrong = Vec::new();
+
+    // The list with one more line, the file that the line closes, and whether the
+    // folder can move. The program creates the protected folder.
+    for (list, line, second, moves) in [
+        ("", "", None, true),
+        ("show", "!*.pem", Some("b.pem"), true),
+        ("protected", "~/work/sub/p", None, false),
+        ("show", "!~/work/sub/z", Some("z"), false),
+        ("show", "!~/work/sub/a", Some("a"), false),
+        ("write", "!~/work/sub/x/y/run.sh", Some("x/y/run.sh"), false),
+    ] {
+        let firsts = [("write", "~/work/"), ("show", "!*.key"), ("protected", "")];
+        let lines = firsts.map(|(name, first)| {
+            let mut entries = vec![first, if name == list { line } else { "" }];
+            entries.retain(|entry| !entry.is_empty());
+            format!("{name} = {entries:?}\n")
+        });
+        let second = second.map(|name| format!("~/work/sub/{name}"));
+        let files = std::iter::once("~/work/sub/a.key").chain(second.as_deref());
+        let (fx, project) = start(&lines.concat(), &files.collect::<Vec<_>>());
+        let commands = [
+            read("~/work/sub/a.key"),
+            write("~/work/sub/a.key"),
+            "echo new > ~/work/sub/new".to_owned(),
+            "mv --no-copy ~/work/sub ~/work/moved".to_owned(),
+        ];
+        let passed = can(&fx, &project, &commands);
+        let folder = if moves { "~/work/moved" } else { "~/work/sub" };
+        let texts = ["a.key", "new"].map(|name| text(&fx, &format!("{folder}/{name}")));
+        let right = ["content\n", "new\n"].map(|text| Some(text.to_owned()));
+        if passed != [false, false, true, moves] || texts != right {
+            wrong.push(format!("{list} {line}: {passed:?}, {folder}: {texts:?}"));
+        }
+    }
+
+    // A repository in the project.
+    let lib = "~/Projects/foo/lib";
+    let lines = format!("write = [\"{lib}/\"]\nshow = [\"!{lib}/private\"]");
+    let (fx, project) = start(&lines, &[]);
+    fx.repository(lib);
+    fx.write(format!("{lib}/private"), "content\n");
+    let git = ["config", "hooks/new"].map(|name| format!("{lib}/.git/{name}"));
+    let texts = || git.each_ref().map(|file| text(&fx, file));
+    let before = texts();
+    let passed = can(&fx, &project, &git.each_ref().map(|file| write(file)));
+    if passed != [false; 2] || texts() != before {
+        wrong.push(format!("{lib}/.git: {passed:?}, {:?}", texts()));
+    }
+
+    // The folders of the program. A write there can pass and be gone at the end.
+    let stored = [
+        "~/.local/state/agents-bunker/tokens/demo",
+        "~/.local/share/agents-bunker/clients/codex/data/auth.json",
+    ];
+    let lines = "write = [\"~/.local\"]\nshow = [\"!agents-bunker\"]";
+    let (fx, project) = start(lines, &stored);
+    let commands = [stored.map(read), stored.map(write)].concat();
+    let passed = can(&fx, &project, &commands);
+    let texts = stored.map(|file| text(&fx, file));
+    let same = texts
+        .iter()
+        .all(|text| text.as_deref() == Some("content\n"));
+    if passed[..2] != [false; 2] || !same {
+        wrong.push(format!("!agents-bunker: {passed:?}, {texts:?}"));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// VERIFIES jail:user-extends-the-layout
 #[test]
 fn tracked_file_can_be_hidden_and_too_many_files_cannot() {
     let fx = Fixture::new();
@@ -1395,6 +1489,229 @@ fn links_stay_links() {
         outcome.stdout,
         format!("{target}\nnameserver 192.0.2.53\nclosed\n")
     );
+}
+
+/// VERIFIES jail:read-only-inside-writable
+/// VERIFIES write-set:git-hooks-stay-protected
+#[test]
+fn closed_path_in_a_git_folder_keeps_its_repository_in_place() {
+    const BAR: &str = "~/Projects/group/sub/bar";
+    const MOVE: &str = "mv --no-copy ~/Projects/group/sub ~/Projects/group/m";
+    // Starts with a repository in an opened folder, and one more line.
+    let start = |line: &str| {
+        let fx = Fixture::new();
+        let project = fx.repository("~/Projects/foo");
+        fx.repository(BAR);
+        fx.config(&format!(
+            "[jail]\nwrite = [\"~/Projects/group/\"]\n{line}\n"
+        ));
+        (fx, project)
+    };
+    let text = |fx: &Fixture, file: &str| fs::read_to_string(fx.path(file)).ok();
+    // What each part did, for the parts that are not right.
+    let mut wrong = Vec::new();
+
+    // A hidden file. The next session sees the repository, and the text nowhere.
+    let private = format!("{BAR}/.git/private");
+    let (fx, project) = start(&format!("show = [\"!{private}\"]"));
+    fx.write(&private, "hidden text\n");
+    let moved = fx.can(&project, &[MOVE]);
+    let search = [
+        "grep -rqs 'a project' ~/Projects/group",
+        "grep -rqs 'hidden text' ~/Projects/group ~/Projects/foo",
+    ];
+    let found = fx.can(&project, &search);
+    let kept = text(&fx, &private);
+    if moved != [false] || found != [true, false] || kept.as_deref() != Some("hidden text\n") {
+        wrong.push(format!("hidden: {moved:?}, {found:?}, {kept:?}"));
+    }
+
+    // A protected folder. The session tries to put a file of its own at its path.
+    let run = format!("{BAR}/.git/run");
+    let (fx, project) = start(&format!("protected = [\"{run}\"]"));
+    fx.write(format!("{run}/kept"), "kept text\n");
+    let own = format!("mkdir -p {run} && echo own > {run}/kept");
+    let passed = fx.can(&project, &[MOVE, &own]);
+    let kept = text(&fx, &format!("{run}/kept"));
+    if passed != [false; 2] || kept.as_deref() != Some("kept text\n") {
+        wrong.push(format!("protected: {passed:?}, {kept:?}"));
+    }
+
+    // With no such line, the repository can move. The next session protects its git
+    // files at the new place.
+    let (fx, project) = start("");
+    let config = text(&fx, &format!("{BAR}/.git/config"));
+    let moved = fx.can(&project, &[MOVE]);
+    let git = ["config", "hooks/new"].map(|name| format!("~/Projects/group/m/bar/.git/{name}"));
+    let writes = git
+        .each_ref()
+        .map(|file| format!("echo '# text' >> {file}"));
+    let wrote = fx.can(&project, &writes.each_ref().map(String::as_str));
+    let texts = git.each_ref().map(|file| text(&fx, file));
+    if moved != [true] || wrote != [false; 2] || texts != [config, None] {
+        wrong.push(format!("no line: {moved:?}, {wrote:?}, {texts:?}"));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// VERIFIES jail:read-only-inside-writable
+#[test]
+fn hidden_file_in_a_repository_stays_closed_to_the_next_session() {
+    const BAR: &str = "~/Projects/group/sub/bar";
+    let mut wrong = Vec::new();
+    // The file in the repository, the tools in use, and the lines of the configuration.
+    // In the first case, the line of the tool file acts only in the repository. In the
+    // second one, the program also keeps the folder of the file read-only.
+    for (file, tools, lines) in [
+        (".git/a.key", "tools = [\"demo\"]\n", ""),
+        (
+            ".tool/s",
+            "",
+            "protected_project_files = [\".tool\"]\n\
+             show = [\"!~/Projects/group/sub/bar/.tool/s\"]\n",
+        ),
+    ] {
+        let fx = Fixture::new();
+        let project = fx.repository("~/Projects/foo");
+        fx.repository(BAR);
+        let file = fx.write(format!("{BAR}/{file}"), "hidden text\n");
+        fx.catalog(
+            "tools/demo",
+            &format!(
+                "description = \"A tool\"\nkind = \"tool\"\n\
+                 write = [\"{BAR}/\"]\nshow = [\"!*.key\"]\n"
+            ),
+        );
+        fx.config(&format!(
+            "{tools}[jail]\nwrite = [\"~/Projects/group/\"]\n{lines}"
+        ));
+
+        // Linux refuses to move the folder that the tool file opens, so the one above
+        // it moves.
+        let rename = "mv --no-copy ~/Projects/group/sub ~/Projects/group/m";
+        let moved = fx.can(&project, &[rename]);
+        // The next session sees the repository, and the text nowhere.
+        let search = [
+            "grep -rqs 'a project' ~/Projects/group",
+            "grep -rqs 'hidden text' ~/Projects/group ~/Projects/foo",
+        ];
+        let found = fx.can(&project, &search);
+        let kept = fs::read_to_string(&file).ok();
+        if moved != [false] || found != [true, false] || kept.as_deref() != Some("hidden text\n") {
+            wrong.push(format!(
+                "{}: {moved:?}, {found:?}, {kept:?}",
+                file.display()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// VERIFIES jail:read-only-inside-writable
+#[test]
+fn path_closed_in_two_ways_stays_in_place() {
+    let mut wrong = Vec::new();
+    // The closed file in `~/work/sub`, the variable that names `~/work/sub/own`, one
+    // more line of `write`, and the other lines.
+    for (file, variable, write, lines) in [
+        (
+            "secrets/kept",
+            "",
+            "",
+            "protected = ['~/work/sub/secrets']\nshow = ['!secrets']",
+        ),
+        (
+            "secrets/p/kept",
+            "",
+            "",
+            "protected = ['~/work/sub/secrets/p']\nshow = ['!secrets']",
+        ),
+        (
+            "secrets/ext/kept",
+            "",
+            "",
+            "projects = ['~/Projects', '~/work/sub/secrets/ext']\nshow = ['!secrets']",
+        ),
+        // The program protects the git folder of a repository in a projects folder.
+        (
+            ".git/info/kept",
+            "",
+            "!~/work/sub/.git/info/",
+            "projects = ['~/Projects', '~/work']",
+        ),
+        (
+            ".git/hooks/file",
+            "",
+            "",
+            "projects = ['~/Projects', '~/work']\nshow = ['!~/work/sub/.git/hooks/file']",
+        ),
+        (
+            "own/agents-bunker/config.toml",
+            "XDG_CONFIG_HOME",
+            "",
+            "show = ['!own']",
+        ),
+        (
+            "own/agents-bunker/tokens/work",
+            "XDG_STATE_HOME",
+            "",
+            "show = ['!own']",
+        ),
+        (
+            "own/agents-bunker/clients/codex/a",
+            "XDG_DATA_HOME",
+            "",
+            "show = ['!own']",
+        ),
+        ("a.key", "", "!~/work/sub/a.key", "show = ['!*.key']"),
+        ("a.key", "", "!*.key", "show = ['!*.key']"),
+        // Two closed paths beside each other.
+        ("hooks/kept", "", "!hooks", "show = ['!*.key']"),
+    ] {
+        let fx = Fixture::new();
+        let project = fx.repository("~/Projects/foo");
+        if file.starts_with(".git/") {
+            fx.repository("~/work/sub");
+        }
+        if write == "!hooks" {
+            fx.write("~/work/sub/a.key", "key text\n");
+        }
+        fx.write(format!("~/work/sub/{file}"), "hidden text\n");
+        let more = if write.is_empty() {
+            String::new()
+        } else {
+            format!(", '{write}'")
+        };
+        let config = fx.config(&format!("[jail]\nwrite = ['~/work/'{more}]\n{lines}\n"));
+        if !variable.is_empty() {
+            // A missing folder of the configuration can stop the start.
+            fx.mkdir("~/work/sub/own/git");
+            for folder in ["services", "tools", "agents", "checks"] {
+                fx.mkdir(format!("~/work/sub/own/agents-bunker/{folder}"));
+            }
+            fx.write("~/work/sub/own/agents-bunker/config.toml", &fx.read(config));
+            fx.set_env(variable, fx.path("~/work/sub/own"));
+        }
+        let texts = || {
+            [file, "a.key"]
+                .map(|name| fs::read_to_string(fx.path(format!("~/work/sub/{name}"))).ok())
+        };
+        let before = texts();
+
+        let rename = "mv --no-copy ~/work/sub ~/work/moved";
+        let place = format!("~/work/sub/{file}");
+        let own = format!("mkdir -p $(dirname {place}); echo own > {place}");
+        let moved = fx.can(&project, &[rename, &own])[0];
+        // A write can pass in the session and be gone at its end, so only the file on the
+        // host counts for it.
+        let after = texts();
+        if moved || after != before {
+            wrong.push(format!(
+                "{variable} {file}, {write} {lines}: moved: {moved}, {after:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// VERIFIES jail:read-only-inside-writable

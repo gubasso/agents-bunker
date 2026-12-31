@@ -85,7 +85,7 @@ agents-bunker run -- git status
 These are examples of the other ways:
 
 - A command can replace a symbolic link in the path.
-- Where a line of `jail.write` opens a folder above a project, a command can rename the folder of the project and create a new one.
+- Where a line of `jail.write` opens a folder above a project, a command can rename the folder of the project and create a new one. This fails where [a closed path](./jail.md#a-closed-path-in-a-writable-folder) in it keeps the folder in its place. The protected files of a repository keep no folder in its place.
 - [Some repositories get no `commondir`](#the-files-that-the-program-creates), usually a bare one with `bare = true` in its `config` and linked worktrees. A command can then create one, which sends git to another folder. Until the next start stops, git on the host can use the hooks and the configuration of that folder. It can also work in the wrong folder, where `git clean` deletes your files.
 - A linked worktree has no such protection, because git could then not remove it.
 - A repository that comes into an open folder during a session, for example through `git clone`, has no protection until the next session. [A repository that a session created](#a-repository-that-a-session-created) says what to do.
@@ -165,6 +165,6 @@ protected_project_files = [".envrc", ".claude/skills"]
 This has two limits:
 
 - A listed file that is missing at the start is not protected. The program does not create it.
-- A command can rename the folder of the file and create a new one.
+- A command can rename the folder of the file and create a new one. This fails where [a closed path](./jail.md#a-closed-path-in-a-writable-folder) in it keeps the folder in its place. A protected project file keeps no folder in its place.
 
 If a part of the path is a symbolic link, the start prints the path and does not protect it.

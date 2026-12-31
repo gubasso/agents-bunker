@@ -247,22 +247,24 @@ impl Places {
         let mut entries = Vec::new();
         for named in &self.named {
             let OnePlace { rule, place, .. } = named;
-            let (writes, is_folder) = (
-                rule.line.opens && rule.list == List::Write,
-                rule.line.is_folder,
-            );
+            let (opens, is_folder) = (rule.line.opens, rule.line.is_folder);
+            let writes = opens && rule.list == List::Write;
+            let is_created = !named.of_user && is_folder;
+            // Nothing is closed at a missing path, except where the program creates it.
+            let is_made = is_created && rule.list == List::Show;
+            let is_void = !opens && !is_made && host(place) == Node::Missing;
             let kind = if is_folder { Node::Folder } else { Node::File };
-            let behind = if writes {
+            let behind = if writes || is_void {
                 Role::Unopened
             } else {
                 Role::Unwritable
             };
-            let behind = named.is_behind.then_some(behind);
+            let behind = (named.is_behind || is_void).then_some(behind);
             let Some(mut role) = behind.or_else(|| self.decide(place).role) else {
                 continue;
             };
             match &mut role {
-                Role::Masked { is_created, .. } => *is_created = !named.of_user && is_folder,
+                Role::Masked { is_created: it, .. } => *it = is_created,
                 Role::Writable if !writes => role = Role::Shown,
                 Role::Writable if !named.of_user => role = Role::State(kind),
                 Role::ReadOnly if named.follows => role = Role::Followed,
