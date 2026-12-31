@@ -859,6 +859,50 @@ fn product_knowledge_is_only_in_files() {
     }
 }
 
+/// Reads a page as a client of Firecrawl does, and prints the answer with its
+/// headers.
+const SCRAPE: &str = r#"
+import os, urllib.request
+
+request = urllib.request.Request(
+    os.environ["FIRECRAWL_API_URL"] + "/v2/scrape",
+    data=b'{"url": "https://page.example/"}',
+    headers={
+        "Authorization": "Bearer " + os.environ["FIRECRAWL_API_KEY"],
+        "Content-Type": "application/json",
+    },
+)
+with urllib.request.urlopen(request, timeout=20) as answer:
+    print(answer.status, answer.headers, answer.read().decode())
+"#;
+
+/// VERIFIES gateway:credential-is-added-on-the-host
+#[test]
+fn firecrawl_works_from_a_session() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.write(project.join("scrape.py"), SCRAPE);
+    let server = Server::start(|_| Answer::json(200, &json!({ "markdown": "the page" })));
+    let (token, source) = token_file(&fx, "firecrawl");
+    let port = fx.port();
+    fx.config(&format!(
+        "[services.firecrawl]\nurl = \"{}\"\nport = {port}\ntoken = {source}\n",
+        server.url
+    ));
+    let _gateway = fx.gateway(&[port]);
+
+    // The fixture refuses the token in each output, the variables included.
+    fx.jail(&project, "env; python3 scrape.py")
+        .go()
+        .exits(0)
+        .says(&["the page"]);
+    assert_eq!(server.lines(), ["POST /v2/scrape"]);
+    let seen = &server.seen()[0];
+    let values: Vec<_> = seen.headers.get_all("authorization").iter().collect();
+    assert_eq!(values, [format!("Bearer {token}").as_str()]);
+    assert_eq!(seen.text(), "{\"url\": \"https://page.example/\"}");
+}
+
 /// VERIFIES shipped-files:forges-and-services-are-shipped
 #[test]
 #[ignore = "proves that Jira passes only the listed addresses; needs the address rules and the client file in the shipped Jira file"]

@@ -1100,6 +1100,16 @@ fn hide_a_login(fx: &Fixture, path: &str) {
     );
 }
 
+/// Requires one line on stderr, which a start prints where a service is enabled and
+/// the gateway does not run.
+#[track_caller]
+fn says_only_that_no_gateway_runs(outcome: &Outcome, case: &str) {
+    let text = outcome.stderr.to_lowercase();
+    let words = ["gateway", "not run", "agents-bunker doctor"];
+    let right = words.iter().all(|word| text.contains(word));
+    assert!(right && text.lines().count() == 1, "{case}: {outcome:#?}");
+}
+
 fn link_that_a_session_can_change() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -1144,7 +1154,11 @@ fn link_that_a_session_can_change() {
     for (kind, name) in [("token", "jira"), ("login", "login")] {
         configure(kind, &format!("~/s/{name}"));
         let outcome = fx.jail(&project, RUNS).go().exits(0).says(&[RAN]);
-        assert_eq!(outcome.stderr, "", "{name}");
+        if kind == "token" {
+            says_only_that_no_gateway_runs(&outcome, name);
+        } else {
+            assert_eq!(outcome.stderr, "", "{name}");
+        }
         let reads = [name, "rclone.conf"].map(|name| format!("grep -q . ~/secrets/{name}"));
         let reads = reads.each_ref().map(String::as_str);
         assert_eq!(fx.can(&project, &reads), [false, true], "{name}");
@@ -1192,7 +1206,7 @@ fn link_that_a_pattern_covers() {
         configure(&format!("\"{line}\""), link);
         let outcome = fx.jail(&project, RUNS).go();
         assert_eq!(outcome.code, 0, "{line}, {link}: {outcome:#?}");
-        assert_eq!(outcome.stderr, "", "{line}, {link}");
+        says_only_that_no_gateway_runs(&outcome, &format!("{line}, {link}"));
         let read = ["grep -q . ~/secrets/jira"];
         assert_eq!(fx.can(&project, &read), [false], "{line}, {link}");
     }
@@ -1358,7 +1372,7 @@ fn link_that_a_session_of_another_project_can_change() {
 
     token("~/.foo/jira");
     let outcome = fx.jail(&bar, RUNS).go().exits(0).says(&[RAN]);
-    assert_eq!(outcome.stderr, "");
+    says_only_that_no_gateway_runs(&outcome, "a link in no path");
     let reads = [
         "grep -q . ~/.foo/jira",
         "grep -q . ~/Projects/dotfiles/foo/jira",

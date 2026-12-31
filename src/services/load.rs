@@ -4,12 +4,13 @@ use std::collections::BTreeMap;
 
 use crate::catalog::check::InUse;
 use crate::catalog::entries::{Catalog, Kind, read};
-use crate::catalog::types::ToolFile;
+use crate::catalog::types::{ServiceFile, ToolFile};
 use crate::config::check::check;
 use crate::config::types::Config;
-use crate::config::values::{Scope, Values};
+use crate::config::values::{Scope, Values, placeholders};
 use crate::context::Context;
 use crate::domain::document::Document;
+use crate::domain::level::{Placeholders, fill};
 use crate::domain::lines::Line;
 use crate::domain::problem::{Fault, Mistakes, Problem, Quoted};
 use crate::domain::text::ListLine;
@@ -62,23 +63,63 @@ impl Loaded {
         names.filter_map(|name| self.used.tools.get(name))
     }
 
-    /// Refuses two different values for one variable in the files of the tools and of
-    /// the started agent.
+    /// Each service that sets the clients of a session: its name, its file, and the text
+    /// of each placeholder there.
+    /// SATISFIES services:session-gets-only-enabled-services
+    pub fn clients(&self) -> impl Iterator<Item = (&String, &ServiceFile, Placeholders)> {
+        let services = self.config.services.iter();
+        let services = services.filter(|(_, service)| service.client_settings);
+        services.filter_map(|(name, service)| {
+            let file = self.used.services.get(service.template(name))?;
+            Some((name, file, placeholders(service, file)))
+        })
+    }
+
+    /// Refuses two different values for one variable in the files of the tools, of the
+    /// services, and of the started agent. The same holds for a client file and a git
+    /// setting of two services.
     /// SATISFIES jail:configuration-sets-variables
-    pub fn agree(&self, agent: Option<&str>) -> Result<(), Mistakes> {
-        let agent = agent.map(|name| (Quoted::entry("agents", name), self.used.agent(name).env()));
+    /// SATISFIES services:one-service-sets-the-client
+    pub fn agree(&self, context: &Context<'_>, agent: Option<&str>) -> Result<(), Mistakes> {
+        let variable = |(name, value): (&String, _)| ("variable", name.clone(), value);
+        let agent = agent.map(|name| {
+            let env = self.used.agent(name).env().into_iter();
+            (
+                vec!["tools"],
+                Quoted::entry("agents", name),
+                env.map(variable).collect::<Vec<_>>(),
+                Vec::new(),
+            )
+        });
         let tools = self.config.tools.iter().map(|name| {
-            let env = self.used.tools[name].env.iter().collect();
-            (Quoted::entry("tools", name), env)
+            let env = self.used.tools[name].env.iter().map(variable).collect();
+            (vec!["tools"], Quoted::entry("tools", name), env, Vec::new())
+        });
+        // Two services with one file can have different addresses.
+        let services = self.clients().map(|(name, file, placeholders)| {
+            let env = file.session.env.iter().map(variable);
+            let files = file.session.files.iter().filter_map(|it| {
+                let path = context.path(it.path.as_str())?;
+                let path = path.to_string_lossy().into_owned();
+                Some(("client file", path, &it.content))
+            });
+            let git = file.git.config.iter();
+            let git = git.map(|(key, value)| ("git setting", git_key(key), value));
+            let all = env.chain(files).chain(git).collect();
+            let path = vec!["services", name];
+            (path, Quoted::service(name), all, placeholders)
         });
         let mut set = BTreeMap::new();
-        for (file, env) in agent.into_iter().chain(tools) {
-            for (variable, value) in env {
-                let (other, first) = set.entry(variable).or_insert_with(|| (file.clone(), value));
-                if *first != value {
-                    let (variable, files) = (variable.clone(), vec![other.clone(), file]);
-                    let fault = Fault::TwoValues { variable, files };
-                    return Err(vec![self.document.problem(&["tools"], fault)].into());
+        for (path, file, all, placeholders) in agent.into_iter().chain(tools).chain(services) {
+            for (kind, name, value) in all {
+                let value = fill(value, &placeholders);
+                let given = || (file.clone(), value.clone());
+                let (other, first) = set.entry((kind, name.clone())).or_insert_with(given);
+                // In one file, the first entry of a client file wins.
+                if *first != value && *other != file {
+                    let (what, files) = (format!("{kind} `{name}`"), vec![other.clone(), file]);
+                    let fault = Fault::TwoValues { what, files };
+                    return Err(vec![self.document.problem(&path, fault)].into());
                 }
             }
         }
@@ -122,7 +163,7 @@ pub fn load(context: &Context<'_>) -> Result<Loaded, Mistakes> {
         catalog,
         used,
     };
-    loaded.agree(None)?;
+    loaded.agree(context, None)?;
     Ok(loaded)
 }
 
@@ -136,6 +177,17 @@ fn document(context: &Context<'_>) -> Result<Document, Problem> {
         return Ok(Document::of_no_file(origin, EMPTY.to_owned()));
     }
     read(context.files, &context.file)
+}
+
+/// A key as git compares it: only the part between the first and the last dot keeps its
+/// capitals.
+fn git_key(key: &str) -> String {
+    let (first, last) = (key.find('.').unwrap_or(0), key.rfind('.').unwrap_or(0));
+    let (section, name) = (
+        key[..first].to_ascii_lowercase(),
+        key[last..].to_ascii_lowercase(),
+    );
+    format!("{section}{}{name}", &key[first..last])
 }
 
 #[cfg(test)]
@@ -305,6 +357,12 @@ mod tests {
             (
                 "[services.box]\ntemplate = \"storage\"",
                 &["config.toml:2 the key `services.box.remote` is missing"],
+            ),
+            (
+                "[services.firecrawl]\n[services.firecrawl.projects.\"acme/foo\"]",
+                &[
+                    "config.toml:3 `services.firecrawl.projects` has no use: the service has no projects",
+                ],
             ),
             (
                 "[services.nope]",
@@ -495,6 +553,128 @@ mod tests {
         }
     }
 
+    /// VERIFIES jail:configuration-sets-variables
+    #[test]
+    fn two_services_with_one_file_have_different_addresses() {
+        let one = "[services.one]\ntemplate = \"demo\"\nurl = \"http://a\"\n";
+        let two = "[services.\"b c\"]\ntemplate = \"demo\"\nurl = \"http://a\"\nport = 20002\n";
+        let message = "config.toml:2 `services.\"b c\"` and `services.one` set the variable `A` to different values. A service with `client_settings = false` sets none";
+        for (value, more, expected) in [
+            ("{gateway_url}", "", vec![message]),
+            ("{gateway_host}", "client_settings = false\n", vec![]),
+            ("same", "", vec![]),
+        ] {
+            let file = format!("{DEMO}session.env.A = {value:?}\n");
+            let files = user(&format!("{one}{more}{two}"));
+            let files = files.with(&format!("{FOLDER}/services/demo.toml"), file);
+            assert_eq!(mistakes(&files), expected, "{value}");
+        }
+    }
+
+    /// VERIFIES services:one-service-sets-the-client
+    #[test]
+    fn two_services_give_one_value_to_what_they_share() {
+        let file = |path: &str, text: &str| {
+            format!("session.files = [{{ path = {path:?}, content = {text:?} }}]\n")
+        };
+        let env = |text: &str| format!("session.env.A = {text:?}\n");
+        let git_at = |key: &str, text: &str| format!("git.config.{key:?} = {text:?}\n");
+        let git = |text: &str| git_at("a.b", text);
+        let (tilde, variable) = ("~/.config/demo/a", "$XDG_CONFIG_HOME/demo/a");
+        let at_home = "client file `/home/user/.config/demo/a`";
+        let mut wrong = Vec::new();
+        // The two files, the value of the variable, and what the services share.
+        for (one, two, config, shared) in [
+            (env("same"), env("same"), None, None),
+            (env("one"), env("two"), None, Some("variable `A`")),
+            (git("same"), git("same"), None, None),
+            (git("one"), git("two"), None, Some("git setting `a.b`")),
+            // Git reads only the middle of a key with its capitals.
+            (
+                git("one"),
+                git_at("A.B", "two"),
+                None,
+                Some("git setting `a.b`"),
+            ),
+            (
+                git_at("a.X.y.b", "one"),
+                git_at("A.X.y.B", "two"),
+                None,
+                Some("git setting `a.X.y.b`"),
+            ),
+            (git_at("a.X.b", "one"), git_at("a.x.b", "two"), None, None),
+            (file(tilde, "same"), file(tilde, "same"), None, None),
+            (file(tilde, "one"), file(tilde, "two"), None, Some(at_home)),
+            (
+                file(tilde, "one"),
+                file("~/.config/demo/b", "two"),
+                None,
+                None,
+            ),
+            // The values count as the session gets them.
+            (
+                file(tilde, "{gateway_host}"),
+                file(tilde, "{gateway_host}"),
+                None,
+                Some(at_home),
+            ),
+            (
+                file(tilde, "one"),
+                file(variable, "two"),
+                Some("/home/user/.config"),
+                Some(at_home),
+            ),
+            (
+                file(tilde, "one"),
+                file(variable, "two"),
+                None,
+                Some(at_home),
+            ),
+            (
+                file(tilde, "one"),
+                file(variable, "two"),
+                Some("/other"),
+                None,
+            ),
+        ] {
+            for more in ["", "client_settings = false\n"] {
+                let files = user(&format!(
+                    "[services.one]\nurl = \"http://a\"\n{more}\
+                     [services.two]\nurl = \"http://a\"\nport = 20002\n"
+                ));
+                let files = files
+                    .with(
+                        &format!("{FOLDER}/services/one.toml"),
+                        format!("{DEMO}{one}"),
+                    )
+                    .with(
+                        &format!("{FOLDER}/services/two.toml"),
+                        format!("{DEMO}{two}"),
+                    );
+                let context = Context {
+                    variable: &|name| match name {
+                        "HOME" => Some("/home/user".into()),
+                        "XDG_CONFIG_HOME" => config.map(Into::into),
+                        _ => None,
+                    },
+                    ..context(&files, false)
+                };
+                let found = load(&context).err().map(|it| it.problems[0].message());
+                let shared = shared.filter(|_| more.is_empty());
+                let expected = shared.map(|shared| {
+                    format!(
+                        "`services.one` and `services.two` set the {shared} to different \
+                         values. A service with `client_settings = false` sets none"
+                    )
+                });
+                if found != expected {
+                    wrong.push(format!("{one}{two}{config:?} {more}: {found:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     #[test]
     fn a_large_files_tool_is_no_listed_tool() {
         let files = user("tools = [\"copy\"]").with(
@@ -582,6 +762,16 @@ mod tests {
                 "services",
                 format!("{DEMO}session.env.\"A=B\" = \"1\"\n"),
                 "services/a.toml:7 the last part of `session.env.\"A=B\"` must be a variable name with no `=`",
+            ),
+            (
+                "services",
+                format!("{DEMO}session.env.A = \"{{gateway_socket}}\"\n"),
+                "services/a.toml:7 the value of `session.env.A` is wrong: it must be a text with no `{gateway_socket}` and no `{settings.<key>}`, which this version does not fill in, so take it out, or write the value itself",
+            ),
+            (
+                "services",
+                format!("{DEMO}[[session.files]]\npath = \"~/a\"\ncontent = \"a {{settings.b}}\"\n"),
+                "services/a.toml:9 the value of `session.files.content` is wrong: it must be a text with no `{gateway_socket}` and no `{settings.<key>}`, which this version does not fill in, so take it out, or write the value itself",
             ),
             (
                 "tools",

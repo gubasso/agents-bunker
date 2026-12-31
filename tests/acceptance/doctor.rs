@@ -16,9 +16,10 @@ use crate::support::storage::Storage;
 use crate::support::x_server::beside_x_server;
 
 /// Each check with its category and its kind.
-const CHECKS: [(&str, &str, &str); 34] = [
+const CHECKS: [(&str, &str, &str); 36] = [
     ("system-supported", "host", "hard"),
     ("setup-complete", "host", "hard"),
+    ("program-place", "host", "note"),
     ("protocols-file", "host", "soft"),
     ("nix-trusted-user", "host", "soft"),
     ("config-valid", "config", "hard"),
@@ -50,6 +51,7 @@ const CHECKS: [(&str, &str, &str); 34] = [
     ("storage-answers", "storage", "hard"),
     ("secret-names", "secrets", "soft"),
     ("login-visible", "agents", "note"),
+    ("login-source", "agents", "note"),
     ("skills-current", "agents", "soft"),
 ];
 
@@ -179,6 +181,35 @@ fn check_names_its_next_step() {
 
     let _gateway = fx.gateway(&[demo.port]);
     is(&doctor(&fx, &["network"]), "gateway-running", "pass", &[]);
+}
+
+/// VERIFIES doctor:check-names-its-next-step
+/// VERIFIES doctor:only-enabled-parts-are-checked
+#[test]
+fn gateway_check_follows_the_gateway() {
+    const ID: &str = "gateway-running";
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    fx.config(&demo.table);
+    let before = fx.home_state();
+
+    let outcome = fx.ab(&["doctor", "network"]).go().exits(78);
+    let says = |line: &str| line.contains(ID) && line.contains("fail");
+    assert!(outcome.stdout.lines().any(says), "{outcome:#?}");
+    let report = doctor(&fx, &["network"]);
+    is(&report, ID, "fail", &[]);
+    let next = find(&report, ID)["remediation"].as_str();
+    assert!(next.is_some_and(names_the_start), "{next:?}");
+    assert_eq!(fx.home_state(), before);
+
+    let gateway = fx.gateway(&[demo.port]);
+    is(&doctor(&fx, &["network"]), ID, "pass", &[]);
+    drop(gateway);
+
+    fx.config("");
+    let report = doctor(&fx, &["network"]);
+    assert!(!ids(&report).contains(&ID), "{report:#}");
 }
 
 /// VERIFIES doctor:trusted-nix-user-warns

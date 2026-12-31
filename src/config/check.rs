@@ -187,6 +187,9 @@ impl Found<'_> {
             }
         }
         self.actions(&["services", name, "allow"], &service.allow, file);
+        if !file.projects && !service.projects.is_empty() {
+            self.add(&["services", name, "projects"], Fault::NoProjects);
+        }
         for (project, table) in &service.projects {
             let path = ["services", name, "projects", project, "allow"];
             self.actions(&path, &table.allow, file);

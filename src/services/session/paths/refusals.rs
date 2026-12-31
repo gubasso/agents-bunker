@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::Paths;
 use crate::domain::key::printable;
-use crate::domain::layout::{Refusal, places};
+use crate::domain::layout::{Refusal, link_below, places};
 use crate::error::AppError;
 use crate::services::lists::{Named, variable_of};
 use crate::services::session::{COUNTS, end_of, shown};
@@ -26,6 +26,17 @@ impl Paths<'_> {
         let host = |it: &Path| self.context.files.node(it);
         let mut lists = lists.filter(|named| !named.text.starts_with('!'));
         lists.find(|named| places(&named.path, &host).contains(path))
+    }
+
+    /// A client file, and its real place where a link leads to its folder.
+    fn with_link(&self, path: &Path, folder: &Path) -> String {
+        let link = |it| link_below(it, &["/".into()], &|it| self.node(it));
+        let place = folder.join(path.file_name().unwrap_or_default());
+        let (text, place) = (shown(path), shown(&place));
+        match path.parent().and_then(link) {
+            Some(link) => format!("{text}, the link {} leads it to {place}", shown(&link)),
+            None => text,
+        }
     }
 
     /// SATISFIES jail:read-only-inside-writable
@@ -146,10 +157,12 @@ impl Paths<'_> {
             Refusal::Client { path, folder } => AppError::Refused {
                 message: format!(
                     "the jail has its own file at {}, and a session can write in the folder {}",
-                    shown(&path),
+                    self.with_link(&path, &folder),
                     shown(&folder)
                 ),
-                next: "take the folder out of the list that makes it writable".to_owned(),
+                next: "take the folder out of the list that makes it writable, or give the \
+                    file another path"
+                    .to_owned(),
             },
             Refusal::NoFolder(folder) => AppError::Jail {
                 message: format!(

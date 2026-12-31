@@ -11,11 +11,48 @@ The gateway serves a service that has all of these:
 - no `follow_redirects = true` in its service file
 - a token from a file, and not from a command, a `signing_key`, a `key`, or `rotate = true`
 
-Each other enabled service gets no port, and one line in the log of the gateway names it. A service with no `token` at all gets its port, and the gateway answers 503 until you name a file. No shipped service file has a `credential.header` today, so the gateway serves none of them.
+Each other enabled service gets no port, and one line in the log of the gateway names it. A service with no `token` at all gets its port, and the gateway answers 503 until you name a file. Of the shipped service files, the gateway serves only `firecrawl` today.
 
-A session gets the variables of `session.env` in the service file of each enabled service, with the local address in them. It gets no client file of a service yet. If a client reads its address only from such a file, give it the local address yourself.
+A session gets the [client settings](#client-settings) of each enabled service, with the local address in them.
 
 With an `http://` address, the token crosses the network with no encryption. Use such an address only for a service on this host or in a network that you trust.
+
+## Use Firecrawl
+
+1. Write the key as the first line of a file, such as `~/secrets/firecrawl`.
+2. Close the file for other users:
+
+   ```bash
+   chmod go= ~/secrets/firecrawl
+   ```
+
+3. Enable the service in `~/.config/agents-bunker/config.toml`:
+
+   ```toml
+   version = 1
+
+   [services.firecrawl]
+   token = { file = "~/secrets/firecrawl" }
+   ```
+
+4. [Start the gateway](#start-the-gateway) in a terminal of the host.
+5. Start a session in a second terminal, and read a page:
+
+   ```bash
+   agents-bunker run -- bash
+   curl "$FIRECRAWL_API_URL/v2/scrape" -H 'Content-Type: application/json' -d '{"url": "https://example.com"}'
+   ```
+
+The session gets two variables. `FIRECRAWL_API_URL` holds the local address, and `FIRECRAWL_API_KEY` holds a dummy key. The gateway puts your key in its place.
+
+The shipped file lets a session read one page with `POST /v2/scrape`, and read the usage of the account below `/v2/team/`. Each other request gets the answer 403, such as a search or a crawl. To allow more, copy the file, and add a rule for each request to the copy. This command replaces a copy that you already have:
+
+```bash
+mkdir -p ~/.config/agents-bunker/services
+agents-bunker catalog view services/firecrawl --shipped > ~/.config/agents-bunker/services/firecrawl.toml
+```
+
+A client that does not read `FIRECRAWL_API_URL` sends the dummy key to the server of Firecrawl, and its request fails. The public pages of Firecrawl name this variable for its command-line program. For another client, look in its documentation for a way to set the address.
 
 ## Add a service
 
@@ -97,6 +134,8 @@ The value of a project wins over the value of the service, and that one wins ove
 
 An action with `listed_only = true` passes only for a project that the configuration lists under `services.<name>.projects`. A table with no `allow` lists its project too, as for `acme/foo`. A name that ends in `/*` lists every project of an owner. Capitals and an end of `.git` do not count in the name of a project.
 
+In a service with projects, each action except `read` needs `listed_only = true`. A service with no projects, such as Firecrawl, has `projects = false` in its file. No action there can have `listed_only = true`, and the configuration cannot list a project for it. `agents-bunker doctor config` names each mistake of this kind.
+
 The gateway takes the project from the place of `{project}` in the `path` of a rule. If a rule of such an action has no `{project}`, it refuses each request, because its project is unknown.
 
 A name can hold a slash. So with the pattern `/projects/{project}/files/**`, the path `/projects/acme/foo/files/a/files/b` can name `acme/foo` or `acme/foo/files/a`, and both must allow the request. So the gateway refuses a write where the path of a file repeats a word of the address, such as a folder `files`, and the longer name is not allowed. The same holds for a sign after `{project}` inside a segment, such as the `-` of `{project}-*`, where a later part of the path holds this sign.
@@ -113,6 +152,38 @@ In a service file of your own, a repository with an end behind the name of its p
 
 In a service file of your own, open no address of Git LFS, such as a `POST` to an address that ends in `info/lfs/objects/batch`. An answer there can hold the token of the service itself, also for a download.
 
+## Client settings
+
+A service file can set up the clients of its service in each session:
+
+```toml
+[session.env]
+DEMO_URL = "{gateway_url}"
+DEMO_TOKEN = "dummy"
+
+[[session.files]]
+path = "~/.config/demo/client.toml"
+content = """
+server = "{gateway_host}"
+"""
+```
+
+- `{gateway_url}` stands for the local address with `http://`, such as `http://127.0.0.2:20001`. `{gateway_host}` stands for the same address without it.
+- A file under `session.files` exists only in the jail, in the place of the file of the host. Your own file does not change, and the session does not see it. If a link leads to its folder, such as a link from `~/.config/demo` into a folder of dotfiles, the session sees the link too. If a session can write in the real folder of that file, the start stops with exit code 78. The message names the file, the link, and the real place.
+- The program does not fill in `{gateway_socket}` and `{settings.<key>}` yet. A service file with one of them is an error.
+- Never write a real token there, because each session reads these texts.
+
+If two enabled services set one variable, one client file, or one entry of `git.config` to different values, the start stops with exit code 78 and names both. For a variable, the same holds for a service and a tool file, and for a service and the [agent file](./agents.md) of the command. To keep both services, take the client settings of one away:
+
+```toml
+[services.demo]
+client_settings = false
+```
+
+The gateway still serves this service. Its sessions get no variable and no client file, so give the local address to the client yourself.
+
+Two client files are the same if they have the same path, with the value of each variable in it. If two different paths reach one file through a link, the program does not see it. The file of the service whose name comes first counts then. Two entries of `git.config` are the same if git reads them as one key, such as `User.name` and `user.name`.
+
 ## Start the gateway
 
 Run this command in a terminal of the host. It needs no setup before it:
@@ -122,6 +193,12 @@ agents-bunker gateway run
 ```
 
 The gateway runs until you press Ctrl+C or end it with a signal. It prints nothing where each service has its port. A second gateway for the same state folder does not start. A gateway that runs does not see a change of the configuration, so stop it and start it again. A new token in the token file needs no restart.
+
+If a service is enabled and no gateway runs, `agents-bunker run` prints one line about it, and the session starts. The services do not answer until you start the gateway. This command on the host says whether it runs:
+
+```bash
+agents-bunker doctor network
+```
 
 Then send a request in a second terminal, or in a session:
 

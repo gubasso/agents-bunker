@@ -20,13 +20,14 @@ pub fn doctor(context: &Context<'_>, arguments: &DoctorArgs) -> Result<Exit, App
             let project = Project::find(context, project.project.as_deref(), project.general)?;
             diagnosis::config(context, &project)?
         }
-        Category::Jail | Category::Agents if project.project.is_some() || project.general => {
+        _ if project.project.is_some() || project.general => {
             return Err(AppError::Usage {
                 message: "only the category `config` takes a project".to_owned(),
                 next: "agents-bunker doctor config".to_owned(),
             });
         }
         Category::Jail => diagnosis::jail(context)?,
+        Category::Network => diagnosis::network(context),
         Category::Agents => diagnosis::agents(context),
     };
     if arguments.json {

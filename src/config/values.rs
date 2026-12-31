@@ -10,7 +10,7 @@ use crate::catalog::entries::{Catalog, Kind};
 use crate::catalog::types::ServiceFile;
 use crate::domain::document::Document;
 use crate::domain::key::{Key, printable};
-use crate::domain::level::{Given, Giver, Level, levels, variables};
+use crate::domain::level::{Given, Giver, Level, Placeholders, levels, variables};
 use crate::domain::problem::Origin;
 use crate::domain::project::{address_start, path_of, without_end};
 use crate::domain::schema::{Node, Schema};
@@ -489,8 +489,8 @@ fn variable(name: &str, given: Given<(&Document, Vec<&str>)>) -> Entry {
     }
 }
 
-/// The text of each placeholder in a variable of a service file.
-fn placeholders(service: &Service, file: &ServiceFile) -> Vec<(&'static str, String)> {
+/// The text of each placeholder in a service file.
+pub fn placeholders(service: &Service, file: &ServiceFile) -> Placeholders {
     let host = file.local_host.address();
     let host = format!("{host}:{}", u16::from(service.port.unwrap_or(file.port)));
     vec![

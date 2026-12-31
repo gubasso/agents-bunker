@@ -160,7 +160,7 @@ pub struct SetupArgs {
 
 #[derive(Debug, Args)]
 pub struct DoctorArgs {
-    /// The configuration with the files of the catalog, the lines of `jail.show` and `jail.write`, or the login files that a session can read
+    /// The configuration with the files of the catalog, the lines of `jail.show` and `jail.write`, the gateway, or the login files that a session can read
     pub category: Category,
     #[command(flatten)]
     pub project: ProjectArgs,
@@ -174,6 +174,7 @@ pub struct DoctorArgs {
 pub enum Category {
     Config,
     Jail,
+    Network,
     Agents,
 }
 

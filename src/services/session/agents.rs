@@ -325,6 +325,31 @@ mod tests {
         assert!(why.contains(text), "{why}");
     }
 
+    /// VERIFIES jail:configuration-sets-variables
+    #[test]
+    fn an_agent_file_and_a_service_file_agree_on_each_variable() {
+        let service = "version = 1\ndescription = \"A service\"\nport = 20001\n\
+            url = \"http://127.0.0.1:1\"\nrules = []\nsession.env.A = \"one\"\n\
+            test = { method = \"GET\", path = \"/\", status = 200 }\n\
+            actions.read = { default = true, listed_only = false, covers = \"Each read\" }\n";
+        let agent = "command = \"base\"\nenv = { A = \"two\" }\n";
+        let start = |more: &str, command: &str| {
+            let files = user(&format!("[services.demo]\n{more}"));
+            let files = files.with(&format!("{FOLDER}/services/demo.toml"), service);
+            let files = with_agent(files, "base", agent);
+            let given = start_command(&files, FOO, &[], None, &[command]);
+            given.map(|given| given.variables[&OsString::from("A")].clone())
+        };
+        let why = start("", "base").expect_err("two values");
+        assert_eq!(why.exit().code(), 78);
+        let text = "`agents/base` and `services.demo` set the variable `A` to different values";
+        assert!(why.to_string().contains(text), "{why}");
+        // The file of an agent counts only where the command starts it.
+        assert_eq!(start("", "other").expect("a start"), "one");
+        let given = start("client_settings = false\n", "base");
+        assert_eq!(given.expect("a start"), "two");
+    }
+
     /// VERIFIES jail:two-marks-prove-the-jail
     #[test]
     fn no_agent_file_changes_the_mark_of_the_jail() {

@@ -18,7 +18,7 @@ A tool file starts nothing. For example, `agents-bunker run -- env` in a project
 
 - A value under `env` of a tool file that starts with `~/` or with a variable, such as `$XDG_CACHE_HOME/foo`, is a path. If the variable is not set, the program leaves the value out.
 - A value that you set under `jail.env` stays as you write it, and it wins over the tool file.
-- If two tool files set one variable to different values, the start stops with exit code 78 and names both. The same holds for a tool file and the [agent file](./agents.md) of the command.
+- If two tool files set one variable to different values, the start stops with exit code 78 and names both. The same holds for a tool file and an enabled [service](./services.md#client-settings), and for a tool file and the [agent file](./agents.md) of the command.
 
 If a tool needs its login file in a session, open the file with a line of `jail.show`, or with one of `jail.write` where the tool renews the login itself. Each session can then read that login.
 

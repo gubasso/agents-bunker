@@ -306,6 +306,11 @@ impl CatalogFile for ToolFile {
     }
 }
 
+/// The placeholders that this version of the program does not fill in.
+const LATER: [&str; 2] = ["{gateway_socket}", "{settings."];
+const NO_LATER: &str = "a text with no `{gateway_socket}` and no `{settings.<key>}`, which this \
+    version does not fill in, so take it out, or write the value itself";
+
 impl CatalogFile for ServiceFile {
     const KIND: Kind = Kind::Services;
 
@@ -318,6 +323,25 @@ impl CatalogFile for ServiceFile {
         let mut found = wrong_variables(&["session", "env"], self.session.env.keys());
         if self.hosts.is_some() && !self.socket {
             found.push((at(&["hosts"]), Fault::NoSocket));
+        }
+        // A session must not get such a text as it stands.
+        let env = self.session.env.iter();
+        let env = env.map(|(name, value)| (at(&["session", "env", name]), value));
+        let files = self.session.files.iter().enumerate().map(|(index, file)| {
+            let path = at(&["session", "files", &index.to_string(), "content"]);
+            (path, &file.content)
+        });
+        let texts = env.chain(files);
+        let unfilled = texts.filter(|(_, text)| LATER.iter().any(|it| text.contains(it)));
+        found.extend(unfilled.map(|(path, _)| (path, wrong(NO_LATER))));
+        // SATISFIES catalog:broken-entry-is-named
+        for (name, action) in &self.actions {
+            let fault = match (self.projects, action.listed_only) {
+                (true, false) if name != "read" => Fault::NotListed,
+                (false, true) => Fault::ListedOnly,
+                _ => continue,
+            };
+            found.push((at(&["actions", name, "listed_only"]), fault));
         }
         if !is_method(&self.test.method) {
             found.push((at(&["test", "method"]), wrong(METHOD)));

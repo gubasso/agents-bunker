@@ -9,6 +9,7 @@ use crate::catalog::types::ClientFile;
 use crate::context::Context;
 use crate::domain::key::printable;
 use crate::domain::layout::{Node, Role, link_below, places, real};
+use crate::domain::level::{Placeholders, fill};
 use crate::domain::lines::List;
 use crate::error::AppError;
 use crate::services::folders::covers;
@@ -82,19 +83,23 @@ impl<'a> Paths<'a> {
 
     /// Hides a file at each of its places, or puts a client file at its first one.
     fn cover(&mut self, path: &Path, role: &Role) {
+        let is_secret = *role == Role::Secret;
         let mut places = places(path, &|it| self.node(it));
-        if *role != Role::Secret {
+        if !is_secret {
             places.truncate(1);
         }
         for place in places {
             let folder = place.parent().unwrap_or(&place).to_owned();
             let visible = self.beside(&folder);
-            if *role == Role::Secret {
+            if is_secret {
                 for git in self.git_folders(&folder) {
                     self.add(git, Role::GitOf(place.clone()));
                 }
             }
-            self.hide(&folder, visible, place, role.clone());
+            // The links on the way lead a client to its file.
+            // SATISFIES jail:links-stay-links
+            let file = if is_secret { place } else { path.to_owned() };
+            self.hide(&folder, visible, file, role.clone());
         }
     }
 
@@ -122,23 +127,25 @@ impl<'a> Paths<'a> {
         self.add(folder, Role::Covered(names.collect()));
     }
 
-    /// Shows the client files of each agent and of each tool.
+    /// Shows the client files of each agent, of each tool, and of each service.
+    /// SATISFIES services:session-gets-only-enabled-services
     /// SATISFIES tools:listed-tool-opens-in-each-session
     pub(super) fn clients(
         &mut self,
-        clients: &[(&Context<'_>, &ClientFile)],
+        clients: &[(&Context<'_>, &ClientFile, Placeholders)],
         main: &Path,
     ) -> Result<(), AppError> {
         // The text stands inside a string of the client file.
         let main = main.to_string_lossy().replace('\\', r"\\");
         let main = main.replace('"', "\\\"");
         let mut seen = BTreeSet::new();
-        for (context, client) in clients {
+        for (context, client, placeholders) in clients {
             let Some(path) = place(context, client.path.as_str())? else {
                 continue;
             };
             if seen.insert(end_of(context, &path)) {
                 let text = client.content.replace("{main_checkout}", &main);
+                let text = fill(&text, placeholders);
                 self.cover(&path, &Role::Client(text));
             }
         }
@@ -250,6 +257,7 @@ mod tests {
 
     use super::*;
     use crate::adapters::files::HostFiles;
+    use crate::adapters::files::fake::FakeFiles;
     use crate::adapters::git::fake::FakeGit;
     use crate::catalog::entries::Kind;
     use crate::config::values::Scope;
@@ -541,6 +549,96 @@ mod tests {
                     "{:?}",
                     given.arguments
                 );
+            }
+        }
+    }
+
+    /// The kinds of file that name a client file.
+    const KINDS: [&str; 3] = ["services", "tools", "agents"];
+
+    /// The host with an agent `demo`, and a file of the kind that names the client file.
+    fn with_client_file(kind: &str, path: &str) -> FakeFiles {
+        let service = "version = 1\ndescription = \"A service\"\nport = 20001\n\
+            url = \"http://127.0.0.1:1\"\nrules = []\n\
+            test = { method = \"GET\", path = \"/\", status = 200 }\n\
+            actions.read = { default = true, listed_only = false, covers = \"Each read\" }\n";
+        let tool = "version = 1\ndescription = \"A tool\"\nkind = \"tool\"\n";
+        let (config, base, key) = match kind {
+            "services" => ("services.demo = {}\n", service, "session.files"),
+            "tools" => ("tools = [\"demo\"]\n", tool, "session_files"),
+            _ => ("", "command = \"demo\"\n", "session_files"),
+        };
+        let text = format!("{base}{key} = [{{ path = {path:?}, content = \"text\" }}]\n");
+        if kind == "agents" {
+            return with_agent(user(config), "demo", &text);
+        }
+        user(config).with(&format!("/h/.config/agents-bunker/{kind}/demo.toml"), text)
+    }
+
+    /// VERIFIES jail:links-stay-links
+    /// VERIFIES services:session-gets-only-enabled-services
+    #[test]
+    fn a_client_file_behind_a_link_is_at_its_path() {
+        let mut wrong = Vec::new();
+        for kind in KINDS {
+            // A session can change the second link, and a session of the other project the
+            // third one.
+            for link in [
+                "/h/.config/demo",
+                "/h/Projects/foo/demo",
+                "/h/Projects/bar/demo",
+            ] {
+                let files = with_client_file(kind, &format!("{link}/a"))
+                    .with("/h/dots/demo/a", "of the host")
+                    .with("/h/dots/demo/b", "")
+                    .with_link(link, "/h/dots/demo");
+                let given = match start_command(&files, FOO, &[], None, &["demo"]) {
+                    Ok(given) => given,
+                    Err(why) => {
+                        wrong.push(format!("{kind} {link}: {why}"));
+                        continue;
+                    }
+                };
+                let has_file = holds(&given, &["data:text", "/h/dots/demo/a"]);
+                // The session sees the projects folder of the host, with the links in it.
+                let has_link = holds(&given, &["--symlink", "/h/dots/demo", link])
+                    || link.starts_with("/h/Projects") && holds(&given, &["fd:/h/Projects"]);
+                // The rest of the folder stays closed.
+                let is_open = given
+                    .arguments
+                    .iter()
+                    .any(|it| it.starts_with("fd:/h/dots"));
+                if !has_file || !has_link || is_open {
+                    wrong.push(format!("{kind} {link}: {has_file} {has_link} {is_open}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// VERIFIES jail:links-stay-links
+    #[test]
+    fn a_client_file_in_a_writable_folder_names_its_link() {
+        let real = "/h/Projects/foo/demo";
+        for (path, named) in [
+            (
+                "/h/.config/demo/a",
+                ", the link /h/.config/demo leads it to /h/Projects/foo/demo/a",
+            ),
+            ("/h/Projects/foo/demo/a", ""),
+        ] {
+            for kind in KINDS {
+                let files = with_client_file(kind, path)
+                    .with(&format!("{real}/a"), "of the host")
+                    .with_link("/h/.config/demo", real);
+                let why = start_command(&files, FOO, &[], None, &["demo"]);
+                let why = why.err().expect("a stop");
+                assert_eq!(why.exit().code(), 78, "{kind}");
+                let text = format!(
+                    "the jail has its own file at {path}{named}, and a session can write in the \
+                     folder {real}"
+                );
+                assert_eq!(why.to_string(), text, "{kind}");
             }
         }
     }

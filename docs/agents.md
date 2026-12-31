@@ -57,7 +57,7 @@ args = ["--verbose"]
 
 A file with the name of a shipped file and no such `extends` replaces the shipped file as a whole. A file that names itself where no shipped file has the name, or files that extend each other in a circle, stop the start with exit code 78.
 
-A variable of the configuration, of a tool, or of a service wins over the same variable of an agent file. An agent file wins over your shell.
+A variable of the configuration wins over the same variable of an agent file, and an agent file wins over your shell. If the file of the started agent and the file of a tool or of a service set one variable to different values, the start stops with exit code 78 and names both.
 
 A mistake in an agent file stops each command that reads the configuration, also if no session uses the file. The message names the file and the line.
 

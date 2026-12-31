@@ -3559,7 +3559,6 @@ fn configuration_sets_variables() {
 
 /// VERIFIES jail:configuration-sets-variables
 #[test]
-#[ignore = "proves that a service file and another file cannot set two values of a variable; needs the stop of `run` where both set another value"]
 fn service_file_and_another_file_agree_on_a_variable() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");

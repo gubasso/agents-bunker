@@ -64,7 +64,18 @@ pub struct Giver<'a, T> {
     pub level: Level,
     pub variables: &'a BTreeMap<String, String>,
     /// Each placeholder of the values, with its text.
-    pub placeholders: Vec<(&'static str, String)>,
+    pub placeholders: Placeholders,
+}
+
+/// Each placeholder of a file, with its text.
+pub type Placeholders = Vec<(&'static str, String)>;
+
+/// Puts the text of each placeholder in its place.
+pub fn fill(value: &str, placeholders: &Placeholders) -> String {
+    let placeholders = placeholders.iter();
+    placeholders.fold(value.to_owned(), |value, (name, text)| {
+        value.replace(name, text)
+    })
 }
 
 /// The places that give one variable, each with the value that a session gets.
@@ -77,10 +88,7 @@ pub fn variables<T: Clone>(mut givers: Vec<Giver<'_, T>>) -> BTreeMap<String, Gi
     let mut found: BTreeMap<String, Given<T>> = BTreeMap::new();
     for giver in &givers {
         for (name, value) in giver.variables {
-            let placeholders = giver.placeholders.iter();
-            let value = placeholders.fold(value.clone(), |value, (name, text)| {
-                value.replace(name, text)
-            });
+            let value = fill(value, &giver.placeholders);
             let places = found.entry(name.clone()).or_default();
             places.push((giver.level, giver.from.clone(), value));
         }

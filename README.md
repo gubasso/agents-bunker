@@ -17,7 +17,8 @@ The command can write in the repository of that folder and reads the other proje
 
 These parts of the configuration have no effect on a session yet:
 
-- `services`, except the variables that a service sets and its [secret files](./docs/jail.md#a-secret-file), which each session hides, and `large_files` of a project.
+- Each service that the [gateway does not serve yet](./docs/services.md#what-works-today), except its variables, its client files, and its [secret files](./docs/jail.md#a-secret-file), which each session hides.
+- `large_files` of a project.
 - `checks/credentials` and `doctor.credential_paths`. The check `no-credentials` of `agents-bunker doctor jail`, which finds a login that a session sees at the default place of a common tool, is not there yet.
 
 These commands read the configuration in `~/.config/agents-bunker/config.toml`:
@@ -29,6 +30,7 @@ These commands read the configuration in `~/.config/agents-bunker/config.toml`:
 - `agents-bunker catalog list` shows the service, tool, and agent files, and `agents-bunker catalog view services/github` prints one of them. To change a file, copy it to `~/.config/agents-bunker/services/github.toml` and edit the copy.
 - `agents-bunker setup --yes` creates each missing path that a session writes.
 - `agents-bunker doctor jail` counts the paths that each line of `jail.show` and `jail.write` matches, and warns about a line that matches nothing.
+- `agents-bunker doctor network` says on the host whether the gateway runs, where a service is enabled.
 - `agents-bunker doctor agents` names each login file that a session can read, with its reason.
 - `agents-bunker doctor config` names each error of the configuration with its file and its line, says when more checks follow after a correction, and names each permission that is more open than its default.
 

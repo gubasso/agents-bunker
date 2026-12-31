@@ -495,6 +495,44 @@ fn pattern_with_two_projects_is_an_error() {
 
 /// VERIFIES catalog:broken-entry-is-named
 #[test]
+fn write_that_needs_no_listed_project_is_an_error() {
+    let fx = Fixture::new();
+    // It also gives the line of the action.
+    let doctor = |projects: &str, listed_only: &str| {
+        let body = format!(
+            "[actions.write]\ndefault = true\n{listed_only}covers = \"Each write\"\n\n\
+             [[rules]]\naction = \"write\"\nmethods = [\"POST\"]\npath = \"/items\"\nreason = \"Open\"\n"
+        );
+        let demo = service(&fx, "demo", "http://demo.example", projects, &body);
+        fx.config(&demo.table);
+        let file = fx.read("~/.config/agents-bunker/services/demo.toml");
+        let head = file.lines().position(|line| line == "[actions.write]");
+        let outcome = fx.ab(&["doctor", "config"]).go();
+        (outcome, head.expect("the action") + 1)
+    };
+    let names = ["services/demo.toml", "write", "listed_only"];
+
+    let (outcome, head) = doctor("", "listed_only = false\n");
+    outcome
+        .exits(78)
+        .says(&names)
+        .says(&["listed_only = true", "projects = false"])
+        .names_line(head + 2);
+    doctor("projects = false", "listed_only = false\n")
+        .0
+        .exits(0);
+    let (outcome, head) = doctor("projects = false", "listed_only = true\n");
+    outcome
+        .exits(78)
+        .says(&names)
+        .says(&["only in a service with projects"])
+        .names_line(head + 2);
+    let (outcome, head) = doctor("projects = false", "");
+    outcome.exits(78).says(&names).names_line(head);
+}
+
+/// VERIFIES catalog:broken-entry-is-named
+#[test]
 fn broken_agent_file_stops_each_command() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");

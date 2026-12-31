@@ -79,21 +79,23 @@ impl Paths<'_> {
         // A hidden path opens nothing, but it still stays in its place.
         let mut entries = self.entries.clone();
         for entry in entries.iter_mut().filter(is_hidden) {
-            (entry.path, entry.role) = (end(entry), Role::Unwritable);
+            // The program creates a missing folder of `jail.protected`, also a hidden one.
+            // SATISFIES jail:read-only-inside-writable
+            let is_missing = node(&end(entry)) == Node::Missing;
+            let (free, is_created) = (Vec::new(), entry.role == Role::Protected);
+            let role = is_missing.then_some(Role::Masked { free, is_created });
+            (entry.path, entry.role) = (end(entry), role.unwrap_or(Role::Unwritable));
         }
-        let own = [
-            &self.context.folder,
-            &self.context.folder.with_file_name("git"),
-        ];
+        let git = self.context.folder.with_file_name("git");
+        let own = [&self.context.folder, &git];
         let mut kept: BTreeSet<PathBuf> = own.map(|it| real(it, true, &node).0).into();
         let protected = self.entries.iter().filter(|it| it.role == Role::Protected);
         kept.extend(protected.map(&end));
         let mut set = self.write_set(start, &kept);
         // An agent file opens a login that no agent can hide.
         let logins = entries.iter_mut().filter(|it| it.role == Role::Writable);
-        logins
-            .filter(|it| self.is_kept(&end(it), &kept))
-            .for_each(|it| it.role = Role::Followed);
+        let logins = logins.filter(|it| self.is_kept(&end(it), &kept));
+        logins.for_each(|it| it.role = Role::Followed);
         let is_secret = |entry: &&Entry| matches!(entry.role, Role::Secret | Role::Login);
         let secrets = self.entries.iter().filter(is_secret).map(&end).collect();
         let writes = |role: &Role| matches!(role, Role::Writable | Role::State(_));

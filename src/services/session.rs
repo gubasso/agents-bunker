@@ -21,11 +21,11 @@ use crate::domain::layout::{Argument, Node, Open, Refusal, Role, behind_links, l
 use crate::domain::socket;
 use crate::domain::text::VariableName;
 use crate::error::AppError;
-use crate::output;
 use crate::services::folders::{DATA, Folders, own};
 use crate::services::lists::{is_project, place, projects_of, variable_of};
 use crate::services::load::{Loaded, load};
 use crate::services::project::Project;
+use crate::{gateway, output};
 
 /// The setting of the kernel that lets a command type into its terminal.
 const TERMINAL_SETTING: &str = "/proc/sys/dev/tty/legacy_tiocsti";
@@ -128,7 +128,7 @@ pub fn start(
     let empty = state.join("empty");
     let of_program = [(data, Node::Folder), (empty.clone(), Node::File)];
     layout.create.extend(of_program);
-    paths.notes.iter().for_each(|note| output::note(note));
+    print_notes(context, &loaded, &paths.notes);
     let command = &agents.command(own.first().unwrap_or(context), command)?;
     let start = Start {
         layout: &layout,
@@ -156,6 +156,19 @@ pub fn start(
         },
         Cause::NoJail(why) => cannot_start(printable(&why)),
     })
+}
+
+/// Prints what the user must know, also that no gateway serves the enabled services.
+/// SATISFIES setup:status-names-each-listener
+fn print_notes(context: &Context<'_>, loaded: &Loaded, notes: &[String]) {
+    for note in notes {
+        output::note(note);
+    }
+    if !loaded.config.services.is_empty() && !gateway::is_running(context) {
+        output::note(
+            "the gateway does not run, so no service answers; see `agents-bunker doctor network`",
+        );
+    }
 }
 
 /// The message for a wrong home folder, and its next step.
@@ -286,7 +299,7 @@ fn load_with_agent(
     let started = agent_of(&loaded.catalog, profile, command)?;
     if let Some(name) = &started {
         add_agent(&mut loaded, name)?;
-        loaded.agree(Some(name))?;
+        loaded.agree(context, Some(name))?;
     }
     Ok((loaded, started))
 }
@@ -974,6 +987,43 @@ mod tests {
             );
             assert_eq!(code.0, if starts { 0 } else { 70 }, "{home:?}: {code:?}");
             assert_eq!(code.1.contains("HOME"), !starts, "{home:?}: {code:?}");
+        }
+    }
+
+    /// Runs itself again, because the note goes to the stderr of the process.
+    /// VERIFIES setup:status-names-each-listener
+    #[test]
+    fn only_a_start_on_the_host_looks_for_the_gateway() {
+        const AGAIN: &str = "AGAIN";
+        let files = user("services.firecrawl = {}\n");
+        match std::env::var(AGAIN).as_deref() {
+            Ok("host") => {
+                given(&files, &[]);
+                return;
+            }
+            Ok(_) => {
+                let git = FakeGit::default();
+                let variable = |name: &str| (name == "HOME").then(|| "/h".into());
+                let context = Context::new(&files, &git, &variable).expect("a context");
+                inside(&context, None, &["true".into()]).expect("a command");
+                return;
+            }
+            Err(_) => {}
+        }
+        let name = "services::session::tests::only_a_start_on_the_host_looks_for_the_gateway";
+        for side in ["host", "jail"] {
+            let output = std::process::Command::new(std::env::current_exe().expect("the tests"))
+                .args(["--exact", name])
+                .env(AGAIN, side)
+                .output()
+                .expect("an end");
+            let text = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{side}: {text}");
+            assert_eq!(
+                text.contains("the gateway does not run"),
+                side == "host",
+                "{text}"
+            );
         }
     }
 

@@ -139,8 +139,9 @@ impl<'a> Paths<'a> {
                 paths.lines(&lists.collect::<Vec<_>>(), hidden)?;
             }
             // In one file, the last entry wins, because the one of a shipped file comes first.
-            let files = agent.files().map(|(_, file)| file.session_files.iter());
-            clients.extend(files.flat_map(Iterator::rev).map(|client| (own, client)));
+            let files = agent.files();
+            let files = files.flat_map(|(_, file)| file.session_files.iter().rev());
+            clients.extend(files.map(|client| (own, client, Vec::new())));
         }
         // A login with no reason comes again below, with the name of its own file.
         let shown = paths.agents(loaded, agents, own)?;
@@ -184,7 +185,12 @@ impl<'a> Paths<'a> {
         // The file of the agent that starts comes first, and wins.
         // SATISFIES agents:agent-file-extends-another
         let of_tools = loaded.listed_tools().flat_map(|file| &file.session_files);
-        clients.extend(of_tools.map(|client| (context, client)));
+        clients.extend(of_tools.map(|client| (context, client, Vec::new())));
+        // SATISFIES services:session-gets-only-enabled-services
+        for (_, file, placeholders) in loaded.clients() {
+            let files = file.session.files.iter();
+            clients.extend(files.map(|client| (context, client, placeholders.clone())));
+        }
         paths.clients(&clients, main)?;
         paths.note();
         Ok(paths)
@@ -723,6 +729,32 @@ mod tests {
             let is_mounted = holds(&given, &["--bind-fd", &format!("fd:{folder}"), folder]);
             assert_eq!(is_mounted, is_kept, "{config}: {:?}", given.arguments);
         }
+    }
+
+    /// VERIFIES jail:read-only-inside-writable
+    #[test]
+    fn a_missing_protected_folder_that_a_line_hides_is_created() {
+        let mut wrong = Vec::new();
+        let sub = "/h/Projects/sub";
+        for name in ["new", "plain/new", "a/b/new", ".git/new"] {
+            for line in ["", "/"].map(|end| format!("!~/Projects/sub/{name}{end}")) {
+                let config = format!(
+                    "[jail]\nshow = ['{line}']\nwrite = ['~/Projects/']\n\
+                     protected = ['~/Projects/sub/{name}']\n"
+                );
+                let files = user(&config).with(&format!("{sub}/.git/config"), "");
+                let files = files.with(&format!("{sub}/plain/file"), "");
+                let given = start_in(&files, FOO, &[]).expect("a start");
+                let place = format!("{sub}/{name}");
+                let is_created = given.create.contains(&PathBuf::from(&place));
+                let is_hidden = holds(&given, &["--tmpfs", &place]);
+                let is_held = holds(&given, &["--bind-fd", &format!("fd:{sub}"), sub]);
+                if !(is_created && is_hidden && is_held) {
+                    wrong.push(format!("{line}: {is_created} {is_hidden} {is_held}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// VERIFIES jail:missing-path-is-handled-by-its-kind

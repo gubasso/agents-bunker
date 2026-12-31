@@ -698,7 +698,6 @@ fn sorted<T: Ord>(mut list: Vec<T>) -> Vec<T> {
 
 /// VERIFIES setup:status-names-each-listener
 #[test]
-#[ignore = "proves that a session starts and says that the gateway does not run; needs this line in `run`"]
 fn session_starts_without_the_gateway() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");

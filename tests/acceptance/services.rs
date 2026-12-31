@@ -707,7 +707,6 @@ git ls-remote ssh://git@github.com/acme/foo.git main";
 
 /// VERIFIES services:session-gets-only-enabled-services
 #[test]
-#[ignore = "proves that a session gets only the settings of the enabled services; needs the client settings of a service"]
 fn session_gets_only_enabled_services() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -717,11 +716,13 @@ fn session_gets_only_enabled_services() {
             .get("session")
             .and_then(|session| session.get("env"))
             .and_then(toml::Value::as_table);
-        env.expect("the variables of a session")
-            .keys()
-            .cloned()
+        env.into_iter()
+            .flat_map(|env| env.keys().cloned())
             .collect()
     };
+    // The configuration does not enable this one.
+    let lantern = format!("{DEMO}\n[session.env]\nLANTERN = \"lit\"\n");
+    service(&fx, "lantern", "http://127.0.0.1:1", "", &lantern);
     let (token, source) = token_file(&fx, "firecrawl");
     let port = fx.port();
     let table = format!("[services.firecrawl]\nport = {port}\ntoken = {source}\n");
@@ -745,8 +746,10 @@ fn session_gets_only_enabled_services() {
     for name in names("services/firecrawl") {
         assert!(value(&name).is_some(), "{name} is not set: {outcome:#?}");
     }
-    for name in names("services/github") {
-        assert_eq!(value(&name), None, "{name} is set");
+    // The shipped file of GitHub can have no variables yet.
+    let others = names("services/github");
+    for name in others.iter().map(String::as_str).chain(["LANTERN"]) {
+        assert_eq!(value(name), None, "{name} is set");
     }
 
     fx.config(&format!("{table}client_settings = false\n"));
@@ -757,7 +760,6 @@ fn session_gets_only_enabled_services() {
 
 /// VERIFIES services:session-gets-only-enabled-services
 #[test]
-#[ignore = "proves that a client file of a service stands in the jail only; needs the client files of a service at its local address"]
 fn client_file_is_in_the_jail_only() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -781,10 +783,85 @@ fn client_file_is_in_the_jail_only() {
     assert_eq!(fx.read("~/.config/demo/client"), "the login of the user\n");
 }
 
+/// A service whose client file has the path and the content.
+fn with_client_file(fx: &Fixture, name: &str, path: &str, content: &str) -> String {
+    let file = format!("[[session.files]]\npath = \"{path}\"\ncontent = \"{content}\"\n");
+    let body = format!("{DEMO}\n{file}");
+    service(fx, name, "http://127.0.0.1:1", "", &body).table
+}
+
+/// VERIFIES services:session-gets-only-enabled-services
+/// VERIFIES jail:links-stay-links
+#[test]
+fn client_file_behind_a_link_is_shown() {
+    // The link stands in the home folder, and then in a project that is not the one of
+    // the session. No list names the folder behind it.
+    for folder in ["~/.config/demo", "~/Projects/foo/conf"] {
+        let fx = Fixture::new();
+        fx.repository("~/Projects/foo");
+        let project = fx.repository("~/Projects/bar");
+        let host = fx.write("~/dotfiles/demo/client", "of the user");
+        fx.link(fx.path("~/dotfiles/demo"), folder);
+        let file = format!("{folder}/client");
+        fx.config(&with_client_file(&fx, "demo", &file, "of the service"));
+
+        let outcome = fx.jail(&project, &format!("cat {file}")).go().exits(0);
+
+        assert_eq!(outcome.stdout, "of the service", "{folder}");
+        let outcome = outcome.never_says(&["dotfiles", &file[1..]]);
+        assert!(outcome.stderr.lines().count() <= 1, "{outcome:#?}");
+        assert_eq!(fx.read(host), "of the user", "{folder}");
+    }
+
+    // A folder that the session can write, with no file in it, and then behind a link
+    // with a file of the user.
+    for (folder, real) in [("~/.tool", "~/.tool"), ("~/linked", "~/.tool")] {
+        let fx = Fixture::new();
+        let project = fx.repository("~/Projects/foo");
+        fx.mkdir(real);
+        if folder != real {
+            fx.link(fx.path(real), folder);
+            fx.write(format!("{real}/client"), "of the user");
+        }
+        let table = with_client_file(&fx, "demo", &format!("{folder}/client"), "of the service");
+        fx.config(&format!("{table}[jail]\nwrite = [\"{real}/\"]\n"));
+        let before = fx.home_state();
+
+        let mut outcome = fx.jail(&project, RUNS).go().exits(78).never_says(&[RAN]);
+        outcome = outcome.stderr_says(&[&format!("{}/client", &folder[1..]), &real[1..]]);
+        if folder != real {
+            outcome.names_file_and_folder(&folder[1..], "client");
+        }
+        let place = fx.path(format!("{real}/client"));
+        assert_eq!(fx.home_state().get(&place), before.get(&place), "{folder}");
+    }
+}
+
+/// VERIFIES services:one-service-sets-the-client
+#[test]
+fn two_services_give_one_client_file_the_same_content() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    // Both paths lead to one file.
+    let one = with_client_file(&fx, "one", "~/.config/demo/client", "first");
+    let show = || fx.jail(&project, "cat ~/.config/demo/client").go();
+    let two = |content: &str| with_client_file(&fx, "two", "$XDG_CONFIG_HOME/demo/client", content);
+
+    fx.config(&format!("{one}{}", two("second")));
+    let outcome = show().exits(78);
+    assert_eq!(outcome.stdout, "");
+    outcome.stderr_says(&["one", "two", "demo/client", "client_settings = false"]);
+
+    fx.config(&format!("{one}{}client_settings = false\n", two("second")));
+    assert_eq!(show().exits(0).stdout, "first");
+    fx.config(&format!("{one}{}", two("first")));
+    assert_eq!(show().exits(0).stdout, "first");
+}
+
 /// VERIFIES services:session-gets-only-enabled-services
 /// VERIFIES gateway:one-local-port-per-service
 #[test]
-#[ignore = "proves that a session gets the local address that the service file picks; needs the git address and the variables of a service in the session"]
+#[ignore = "proves that a session gets the local address that the service file picks; needs the git address of a service in the session"]
 fn session_gets_the_local_address_of_the_service_file() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -1197,7 +1274,7 @@ fn test_of_a_git_server_reads_one_repository() {
 
 /// VERIFIES services:one-service-sets-the-client
 #[test]
-#[ignore = "proves that only one service of a template sets the client; needs the shipped GitLab file and the client settings"]
+#[ignore = "proves that only one service of a template sets the client; needs the shipped GitLab file"]
 fn one_service_sets_the_client() {
     let fx = Fixture::new();
     let first = Forge::gitlab(&fx);

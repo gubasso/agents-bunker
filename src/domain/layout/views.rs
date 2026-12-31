@@ -289,12 +289,14 @@ impl Views {
 
     /// A link on the way that stands in a writable folder of the host. A masked folder
     /// around the link protects it in this session only, so it does not count. No line
-    /// stops for a link that only its wildcard matches.
+    /// stops for a link that only its wildcard matches, and no client file for one on its
+    /// way, because it has only the text of the program at each place.
     /// SATISFIES jail:read-only-inside-writable
     pub(super) fn changeable_link<'a>(&self, way: &'a Way) -> Option<&'a Path> {
         let is_link = matches!(way.node, Node::Link(_)) && way.role != Role::Shown;
         let links = way.links.iter().map(|(link, _)| link.as_path());
-        let mut links = links.chain(is_link.then_some(way.end.as_path()));
+        let links = links.chain(is_link.then_some(way.end.as_path()));
+        let mut links = links.filter(|_| !matches!(way.role, Role::Client(_)));
         let is_open = |folder: &Path| {
             let view = self.at.get(folder).filter(|view| **view != View::Masked)?;
             Some(*view == View::Writable)

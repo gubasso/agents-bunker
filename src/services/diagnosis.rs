@@ -19,6 +19,7 @@ use crate::domain::layout::Node;
 use crate::domain::lines::{Line, List, Rules};
 use crate::domain::problem::{Fault, Mistakes, Problem};
 use crate::error::AppError;
+use crate::gateway;
 
 /// The result of a check, from the best to the worst.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -93,6 +94,8 @@ const PERMISSIONS_OPENED: &str = "permissions-opened";
 const SHIPPED_FILE_CHANGED: &str = "shipped-file-changed";
 /// Runs on the host only.
 const PROJECT_TABLES: &str = "project-tables";
+/// Runs on the host only.
+const GATEWAY_RUNNING: &str = "gateway-running";
 
 /// Checks the configuration and the files of the catalog.
 /// SATISFIES doctor:config-shows-the-context
@@ -218,6 +221,45 @@ fn write_patterns(context: &Context<'_>, jail: &Jail) -> Result<Check, AppError>
         "no line needs a number".clone_into(&mut check.message);
     }
     Ok(check)
+}
+
+/// Checks on the host that the gateway runs, where at least one service needs it.
+/// SATISFIES doctor:category-runs-alone
+/// SATISFIES doctor:only-enabled-parts-are-checked
+pub fn network(context: &Context<'_>) -> Report {
+    let in_jail = context.is_in_jail();
+    let (check, is_skipped) = match load(context) {
+        Err(mistakes) => (Some(config_valid(&mistakes.problems, "network")), !in_jail),
+        Ok(loaded) => {
+            let is_needed = !in_jail && !loaded.config.services.is_empty();
+            (is_needed.then(|| gateway_running(context)), false)
+        }
+    };
+    Report {
+        in_jail,
+        checks: check.into_iter().collect(),
+        skipped: is_skipped.then_some(GATEWAY_RUNNING).into_iter().collect(),
+        config: None,
+    }
+}
+
+/// SATISFIES doctor:check-names-its-next-step
+fn gateway_running(context: &Context<'_>) -> Check {
+    let (status, message, next) = if gateway::is_running(context) {
+        (Status::Pass, "the gateway runs", None)
+    } else {
+        let next = "run `agents-bunker gateway run` in a terminal of the host";
+        let message = "the gateway does not run, so no service answers";
+        (Status::Fail, message, Some(next.to_owned()))
+    };
+    Check {
+        id: GATEWAY_RUNNING,
+        category: "network",
+        weight: Weight::Hard,
+        status,
+        message: message.to_owned(),
+        next,
+    }
 }
 
 /// Checks the agents: the listed ones, and each one whose command is on the host.
@@ -381,6 +423,43 @@ mod tests {
     use crate::adapters::files::HostFiles;
     use crate::adapters::files::fake::FakeFiles;
     use crate::adapters::git::fake::FakeGit;
+
+    /// VERIFIES doctor:category-runs-alone
+    /// VERIFIES doctor:only-enabled-parts-are-checked
+    #[test]
+    fn only_the_host_checks_the_gateway() {
+        for (config, in_jail, checks, skipped) in [
+            (
+                "services.firecrawl = {}",
+                false,
+                &[GATEWAY_RUNNING][..],
+                &[][..],
+            ),
+            ("services.firecrawl = {}", true, &[], &[]),
+            ("", false, &[], &[]),
+            ("wrong = 1", false, &["config-valid"], &[GATEWAY_RUNNING]),
+            ("wrong = 1", true, &["config-valid"], &[]),
+        ] {
+            let config = format!("version = 1\n{config}\n");
+            let files = FakeFiles::default().with("/h/.config/agents-bunker/config.toml", config);
+            let mark = format!("{}/file", crate::domain::layout::MARK);
+            let files = if in_jail {
+                files.with(&mark, "")
+            } else {
+                files
+            };
+            let git = FakeGit::default();
+            let variable = |name: &str| match name {
+                "HOME" => Some("/h".into()),
+                crate::context::JAIL => in_jail.then(|| "1".into()),
+                _ => None,
+            };
+            let context = Context::new(&files, &git, &variable).expect("a context");
+            let report = network(&context);
+            let ids: Vec<_> = report.checks.iter().map(|check| check.id).collect();
+            assert_eq!((&*ids, &*report.skipped), (checks, skipped), "{in_jail}");
+        }
+    }
 
     /// VERIFIES doctor:write-patterns-are-counted
     /// VERIFIES doctor:category-runs-alone

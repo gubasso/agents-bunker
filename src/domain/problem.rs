@@ -62,11 +62,9 @@ pub enum Fault {
     NoToken,
     /// Another service has the port.
     SamePort { other: Key },
-    /// Another file sets the variable to another value.
-    TwoValues {
-        variable: String,
-        files: Vec<Quoted>,
-    },
+    /// Another file in use sets the same variable, client file, or git setting to another
+    /// value.
+    TwoValues { what: String, files: Vec<Quoted> },
     /// Another key gives the credential too.
     SecondCredential { first: &'static str },
     /// The service file has no renewal of this method.
@@ -77,6 +75,12 @@ pub enum Fault {
     NoAction,
     /// The file has host names and no socket, where alone they count.
     NoSocket,
+    /// The action needs no listed project, but the service has projects.
+    NotListed,
+    /// The action needs a listed project, but the service has no projects.
+    ListedOnly,
+    /// The service has no projects.
+    NoProjects,
     /// The name of the key is no path of a folder.
     NoFolder,
     /// The name of the key is no name of a project.
@@ -114,6 +118,11 @@ impl Quoted {
     pub fn entry(kind: &str, name: &str) -> Self {
         let text = quoted(&format!("{kind}/{name}"));
         Self(text[1..text.len() - 1].to_owned())
+    }
+
+    /// Takes the name of a service, as the key of its table.
+    pub fn service(name: &str) -> Self {
+        Self(Key(["services", name].map(str::to_owned).to_vec()).to_string())
     }
 }
 
@@ -181,12 +190,15 @@ impl Problem {
             Fault::NoStorage => format!("`{key}` names no storage service"),
             Fault::NoToken => format!("`{key}` names an agent file with no `login.token_env`"),
             Fault::SamePort { other } => format!("`{key}` is the port of `{other}` too"),
-            Fault::TwoValues { variable, files } => format!(
-                "`{}` and `{}` set the variable `{}` to different values",
-                files[0],
-                files[1],
-                printable(variable)
-            ),
+            Fault::TwoValues { what, files } => {
+                let way_out = if key.0[0] == "services" {
+                    ". A service with `client_settings = false` sets none"
+                } else {
+                    ""
+                };
+                let (one, two, what) = (&files[0], &files[1], printable(what));
+                format!("`{one}` and `{two}` set the {what} to different values{way_out}")
+            }
             Fault::SecondCredential { first } => {
                 format!("`{key}` is a second credential beside `{first}`")
             }
@@ -198,6 +210,9 @@ impl Problem {
             }
             Fault::NoAction => format!("`{key}` names no action of the file"),
             Fault::NoSocket => format!("`{key}` counts only with a socket"),
+            Fault::NotListed => format!("`{key}` must be true in a service with projects"),
+            Fault::ListedOnly => format!("`{key}` counts only in a service with projects"),
+            Fault::NoProjects => format!("`{key}` has no use: the service has no projects"),
             Fault::NoFolder => format!("the last part of `{key}` must be {}", OfPath::ACCEPTED),
             Fault::NoProject => {
                 format!("the last part of `{key}` must be the name of a project, with no `:`")
@@ -220,8 +235,14 @@ impl Problem {
             Fault::Unknown {
                 instead: Some(name),
             } => format!("write `{name}` in place of the last part of `{key}`"),
-            Fault::Unknown { instead: None } | Fault::NoToken => format!("remove `{key}`"),
+            Fault::Unknown { instead: None } | Fault::NoToken | Fault::NoProjects => {
+                format!("remove `{key}`")
+            }
             Fault::Missing => format!("add `{key}`"),
+            Fault::NotListed => format!(
+                "write `{key} = true`, or `projects = false` for a service with no projects"
+            ),
+            Fault::ListedOnly => format!("write `{key} = false`, or remove `projects = false`"),
             Fault::NoSocket => format!("add `socket = true`, or remove `{key}`"),
             Fault::NoEntry { .. } => {
                 "run `agents-bunker catalog list`, and write one of its names".to_owned()

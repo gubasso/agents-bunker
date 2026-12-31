@@ -4,6 +4,7 @@ port = 48103
 url = "https://api.firecrawl.dev"
 projects = false
 test = { method = "GET", path = "/v2/team/credit-usage", status = 200 }
+credential = { header = "Authorization", form = "Bearer {token}" }
 
 [actions]
 scrape = { default = true, listed_only = false, covers = "Read a web page through the service" }
@@ -20,3 +21,8 @@ action = "usage"
 methods = ["GET"]
 path = "/v2/team/**"
 reason = "Shows what the account used"
+
+[session.env]
+FIRECRAWL_API_URL = "{gateway_url}"
+# The gateway puts the real key in its place.
+FIRECRAWL_API_KEY = "fc-dummy"
