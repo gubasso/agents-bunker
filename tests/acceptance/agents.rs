@@ -9,7 +9,7 @@ use crate::support::agent::{
     AGENTS, Agent, BIN, CLIENTS, bin_and, start_in_a_folder_of_the_caller, stops_for_the_variable,
     variable_opens_no_folder_of_the_program,
 };
-use crate::support::fixture::{Outcome, RAN, RUNS, program};
+use crate::support::fixture::{Outcome, RAN, RUNS, program, stops_in_a_folder_of_the_host};
 use crate::support::forge::shipped_file;
 use crate::support::http::{Answer, Server};
 use crate::support::process::{Session, own_processes};
@@ -1018,7 +1018,8 @@ fn login_is_hidden_where_possible() {
     let claude = &agents[0];
     let variable = claude.login("token_env").expect("a variable of the token");
     fx.set_env(&variable, fx.secret("login"));
-    let search = "grep -rls 'plante[d]' ~ /tmp /run || echo none";
+    let check = stops_in_a_folder_of_the_host();
+    let search = format!("{check}; grep -rls 'plante[d]' ~ /tmp /run || echo none");
     fx.config(BIN);
     let outcome = prompt(&fx, &project, &claude.command, &format!("!{search}")).exits(0);
     assert!(outcome.stdout.starts_with("answer "), "{outcome:#?}");
@@ -1040,7 +1041,7 @@ fn login_is_hidden_where_possible() {
                 fx.replace(&file, &format!("{}\n", fx.secret("login")));
             }
             fx.follow(&project, &mut session);
-            let found = session.run(search);
+            let found = session.run(&search);
             assert_eq!(found, (0, "none\n".to_owned()), "{args:?}: {event}");
         }
     }
@@ -1598,9 +1599,10 @@ fn login_that_comes_later_stays_hidden() {
                     fx.replace(login, &format!("{}\n", fx.secret("login")));
                 }
                 fx.follow(&project, &mut session);
-                let search = "grep -rls 'plante[d]-' ~ /tmp /run || true";
+                let check = stops_in_a_folder_of_the_host();
+                let search = format!("{check}; grep -rls 'plante[d]-' ~ /tmp /run || true");
                 let nothing = (0, String::new());
-                assert_eq!(session.run(search), nothing, "{name}, {host}: {args:?}");
+                assert_eq!(session.run(&search), nothing, "{name}, {host}: {args:?}");
             }
         }
     }
@@ -1993,8 +1995,9 @@ fn sessions_share_one_login() {
     // A session with no agent file finds it neither now nor after a new start.
     for plain in [&mut plain, &mut fx.session(&project)] {
         assert!(plain.can("cat ~/.local/share/other"));
-        let search = "grep -rls new-login ~ /tmp /run || echo none";
-        assert_eq!(plain.run(search), (0, "none\n".to_owned()));
+        let check = stops_in_a_folder_of_the_host();
+        let search = format!("{check}; grep -rls new-login ~ /tmp /run || echo none");
+        assert_eq!(plain.run(&search), (0, "none\n".to_owned()));
     }
 }
 
@@ -2091,10 +2094,14 @@ fn server_of_opencode(state: &str, config: &str, named: bool, opened: bool) {
     );
     // A command that starts the agent, and then searches for the password. It
     // takes no notice of the arguments of an agent file.
+    let check = stops_in_a_folder_of_the_host();
+    let start = fx.start(&["sh", "-c", &check]);
+    start.go().exits(9).says(&["/run is that of the host"]);
     fx.script(
         "bin/look",
         &format!(
-            "#!/bin/sh\n{command} run hello\necho == files\n\
+            "#!/bin/sh\nif [ -z \"$FOLDERS\" ]; then {check}; fi\n\
+             {command} run hello\necho == files\n\
              grep -rls 'plante[d]-server' \"$HOME\" \"$XDG_RUNTIME_DIR\" ${{FOLDERS:-/run /tmp}} | sort -u\n"
         ),
     );

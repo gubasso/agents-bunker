@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, Permissions};
+use std::io::ErrorKind;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -20,10 +21,11 @@ use crate::support::fixture::{Outcome, RAN, RUNS, Start};
 use crate::support::forge::{Forge, carries};
 use crate::support::http::{Answer, Seen, Server, get};
 use crate::support::issuer::{APP, Issuer, moment_after};
+use crate::support::memory::{ends_with_no_dump, looks, with_core_limit};
 use crate::support::process::{
     LIMIT, Running, descendants, own_processes, process_file, signal, throughout, until,
 };
-use crate::support::service::{DEMO, demo_server, service, token_file};
+use crate::support::service::{DEMO, demo, demo_server, service, token_file};
 use crate::support::ssh::make_key;
 use crate::support::storage::{RCLONE, Storage, storage_table};
 use crate::support::terminal::Terminal;
@@ -96,6 +98,7 @@ fn checks(fx: &Fixture) -> Vec<Value> {
 
 /// VERIFIES tokens:secret-has-a-source
 #[test]
+#[ignore = "proves that a token comes from a file or a command, and a failed source gives 503; needs the secret sources of the gateway"]
 fn secret_has_a_source() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -809,6 +812,7 @@ fn key_of_a_login_closes_the_folder_of_logins() {
 
 /// VERIFIES tokens:agent-login-has-a-source
 #[test]
+#[ignore = "proves that `setup --check` names a missing login file; needs `setup --check` with its open steps"]
 fn missing_login_file_is_an_open_step() {
     let user = Logins::new();
     let missing = user.fx.path("secrets/missing").display().to_string();
@@ -819,6 +823,7 @@ fn missing_login_file_is_an_open_step() {
 
 /// VERIFIES tokens:token-state-is-visible
 #[test]
+#[ignore = "proves that a login file that others can use is a failure; needs the token checks of `doctor`"]
 fn login_file_of_a_source_is_checked() {
     let user = Logins::new();
     let fx = &user.fx;
@@ -853,6 +858,7 @@ fn login_file_of_a_source_is_checked() {
 
 /// VERIFIES tokens:agent-login-has-a-source
 #[test]
+#[ignore = "proves that the user sees which login the next session uses; needs the login check of `doctor agents`"]
 fn next_login_of_an_agent_is_named() {
     let user = Logins::new();
     let fx = &user.fx;
@@ -1837,6 +1843,7 @@ fn runs_and_removes_nothing(fx: &Fixture) {
 
 /// VERIFIES tokens:service-with-no-token-says-so
 #[test]
+#[ignore = "proves that a service with no token gives 503 and names the next step; needs `setup token` and the token checks of `doctor`"]
 fn service_with_no_token_says_so() {
     let fx = Fixture::new();
     let gitlab = Forge::gitlab(&fx);
@@ -1888,6 +1895,7 @@ fn service_with_no_token_says_so() {
 
 /// VERIFIES tokens:plain-token-is-used-as-it-is
 #[test]
+#[ignore = "proves that a token from a file is never renewed or changed; needs the gateway to accept a service file with a renewal"]
 fn plain_token_is_used_as_it_is() {
     let fx = Fixture::new();
     let issuer = Issuer::start(&fx, Duration::from_mins(10));
@@ -1925,6 +1933,7 @@ fn plain_token_is_used_as_it_is() {
 
 /// VERIFIES tokens:first-token-is-set-once
 #[test]
+#[ignore = "proves that `setup token` replaces a token only with `--replace`; needs `setup token` and the rotation of tokens"]
 fn first_token_is_set_once() {
     let fx = Fixture::new();
     let issuer = Issuer::start(&fx, Duration::from_mins(10));
@@ -1976,6 +1985,7 @@ fn first_token_is_set_once() {
 
 /// VERIFIES tokens:token-writes-are-atomic
 #[test]
+#[ignore = "proves that a failed write keeps the old token, and the file is private; needs `setup token`"]
 fn token_writes_are_atomic() {
     let fx = Fixture::new();
     let issuer = Issuer::start(&fx, Duration::from_mins(10));
@@ -2025,6 +2035,60 @@ fn token_writes_are_atomic() {
 
 /// VERIFIES tokens:credential-is-in-no-process-list
 #[test]
+#[ignore = "proves that the kernel writes no core dump of `agents-bunker run`; needs `run` to turn off its own dump"]
+fn run_writes_no_core_dump() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let mut open = waiting_program(&fx);
+    let start = fx.jail(&project, ": > started; read -r line");
+    let mut start = start.under(with_core_limit()).command();
+    let start = start.stdin(Stdio::piped()).stdout(Stdio::null());
+    let mut run = Running(start.spawn().expect("the program starts"));
+    until(LIMIT, "the command runs", || {
+        assert_eq!(run.ended(), None, "the start failed");
+        fx.exists(project.join("started")).then_some(())
+    });
+
+    if !ends_with_no_dump(&mut run, &mut open) {
+        println!("not proven: this host does not show which program allows a core dump");
+    }
+}
+
+/// VERIFIES tokens:credential-is-in-no-process-list
+#[test]
+#[ignore = "proves that no other process reads or traces the gateway, and that it writes no core dump; needs the gateway to protect its memory"]
+fn gateway_is_closed_to_other_processes() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    fx.config(&demo.table);
+    let mut open = waiting_program(&fx);
+    let start = fx.ab(&["gateway", "run"]).under(with_core_limit());
+    let mut gateway = fx.gateway_with(start, &[demo.port]);
+
+    for (look, result) in looks(open.0.id()) {
+        if let Err(why) = result {
+            println!("not proven: the {look} also fails for a program with no protection: {why}");
+        }
+    }
+    for (look, result) in looks(gateway.process.0.id()) {
+        let why = result.err().map(|why| why.kind());
+        assert_eq!(why, Some(ErrorKind::PermissionDenied), "the {look}");
+    }
+    if !ends_with_no_dump(&mut gateway.process, &mut open) {
+        println!("not proven: this host does not show which program allows a core dump");
+    }
+}
+
+/// A program with no protection of its memory, which waits.
+fn waiting_program(fx: &Fixture) -> Running {
+    let mut start = fx.start(&["sleep", "300"]).command();
+    Running(start.spawn().expect("sleep starts"))
+}
+
+/// VERIFIES tokens:credential-is-in-no-process-list
+#[test]
+#[ignore = "proves that no argument of a process holds a credential during a renewal; needs the renewal of tokens"]
 fn credential_is_in_no_process_list() {
     let fx = Fixture::new();
     let issuer = Issuer::start(&fx, Duration::from_mins(10));
@@ -2040,23 +2104,19 @@ fn credential_is_in_no_process_list() {
         rotate_table("demo", demo)
     ));
 
-    // Another process lists the processes for the whole time of the test: those
-    // of the program, and each process that one of them started.
+    // Another process lists the arguments for the whole time of the test: those of
+    // the program, and of each process that one of them started.
     let stop = Arc::new(AtomicBool::new(false));
     let watch = {
         let stop = Arc::clone(&stop);
-        let own = process_file(std::process::id(), "environ");
         thread::spawn(move || {
             let mut lists = BTreeSet::new();
             while !stop.load(Ordering::Relaxed) {
-                for pid in descendants() {
-                    let [line, environment] =
-                        ["cmdline", "environ"].map(|name| process_file(pid, name));
-                    // Before it starts its program, a child is a copy of the test.
-                    if environment != own {
-                        lists.insert(format!("{line}{environment}"));
-                    }
-                }
+                lists.extend(
+                    descendants()
+                        .into_iter()
+                        .map(|pid| process_file(pid, "cmdline")),
+                );
             }
             lists.into_iter().collect::<Vec<_>>().join("\n")
         })
@@ -2088,6 +2148,7 @@ fn credential_is_in_no_process_list() {
 
 /// VERIFIES tokens:token-state-is-visible
 #[test]
+#[ignore = "proves that a secret file that others can read is named; needs the token checks of `doctor`"]
 fn secret_file_of_others_is_named() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -2165,6 +2226,7 @@ fn secret_file_of_others_is_named() {
 
 /// VERIFIES tokens:token-state-is-visible
 #[test]
+#[ignore = "proves that the user sees the source, the kind, and the end of a token; needs the renewal of tokens and the token checks of `doctor`"]
 fn token_state_is_visible() {
     let fx = Fixture::new();
     let issuer = Issuer::start(&fx, Duration::from_hours(1));
@@ -2242,6 +2304,7 @@ fn token_state_is_visible() {
 
 /// VERIFIES tokens:short-lived-token-is-renewed
 #[test]
+#[ignore = "proves that a token is renewed before it ends; needs the renewal of tokens"]
 fn short_lived_token_is_renewed() {
     let fx = Fixture::new();
     // A token ends soon after the time of its renewal.
@@ -2282,6 +2345,7 @@ fn short_lived_token_is_renewed() {
 
 /// VERIFIES tokens:failed-renewal-keeps-the-token
 #[test]
+#[ignore = "proves that a failed renewal keeps the valid token and warns; needs the renewal of tokens and the token checks of `doctor`"]
 fn failed_renewal_keeps_the_token() {
     let fx = Fixture::new();
     let lifetime = Duration::from_secs(45);

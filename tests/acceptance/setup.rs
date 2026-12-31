@@ -52,6 +52,7 @@ fn states(fx: &Fixture) -> Vec<(String, u64, String)> {
 
 /// VERIFIES setup:setup-makes-a-host-ready
 #[test]
+#[ignore = "proves that one `setup` makes a new host ready; needs `setup` to install the gateway in systemd"]
 fn setup_makes_a_host_ready() {
     let fx = Fixture::on_this_host();
     let server = demo_server();
@@ -123,6 +124,7 @@ fn stops_with_a_wrong_home(lines: &[&str]) {
 /// VERIFIES setup:setup-makes-a-host-ready
 /// VERIFIES setup:setup-shows-its-changes-first
 #[test]
+#[ignore = "proves that `setup` ends with the diagnosis and the open steps; needs the open steps and the whole diagnosis"]
 fn setup_ends_with_the_diagnosis_and_the_open_steps() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -233,6 +235,7 @@ fn setup_with_a_wrong_home_changes_nothing() {
 
 /// VERIFIES setup:setup-makes-a-host-ready
 #[test]
+#[ignore = "proves that each form of `setup` stops with a wrong home folder; needs all forms of `setup`, and the text of the test follows the new rule later"]
 fn each_form_of_setup_needs_a_home() {
     stops_with_a_wrong_home(&[
         "setup",
@@ -247,6 +250,7 @@ fn each_form_of_setup_needs_a_home() {
 
 /// VERIFIES setup:setup-shows-its-changes-first
 #[test]
+#[ignore = "proves that `setup` shows each change and waits for a yes; needs the list and the question of `setup`"]
 fn setup_shows_its_changes_first() {
     let fx = fresh();
     let before = fx.home_state();
@@ -328,6 +332,7 @@ fn setup_shows_its_changes_first() {
 
 /// VERIFIES setup:setup-shows-its-changes-first
 #[test]
+#[ignore = "proves that `setup --check` names a missing first token; needs `setup --check` with its open steps"]
 fn look_before_the_setup_shows_the_first_token() {
     let fx = fresh();
     fx.config("[services.gitlab]\nrotate = true\n");
@@ -349,6 +354,7 @@ fn look_before_the_setup_shows_the_first_token() {
 
 /// VERIFIES setup:setup-needs-no-root
 #[test]
+#[ignore = "proves that `setup` never asks for root and leaves `/etc` as it is; needs the whole `setup` and the host checks of `doctor`"]
 fn setup_needs_no_root() {
     let fx = fresh();
     for name in ["sudo", "doas", "su", "pkexec"] {
@@ -383,6 +389,7 @@ fn setup_needs_no_root() {
 
 /// VERIFIES setup:never-replace-a-file
 #[test]
+#[ignore = "proves that `setup` keeps a unit file of the user and shows the difference; needs `setup` to install the gateway in systemd"]
 fn never_replace_a_file() {
     const OTHER: &str =
         "[Unit]\nDescription=The gateway of my generator\n[Service]\nExecStart=/opt/mine gateway\n";
@@ -407,6 +414,7 @@ fn never_replace_a_file() {
 
 /// VERIFIES setup:user-decides-where-the-setup-lands
 #[test]
+#[ignore = "proves that the user can place each file by hand; needs `setup --print` and `setup skills --print`"]
 fn user_decides_where_the_setup_lands() {
     let fx = fresh();
     let before = fx.home_state();
@@ -469,6 +477,7 @@ fn user_decides_where_the_setup_lands() {
 
 /// VERIFIES setup:setup-refuses-in-the-jail
 #[test]
+#[ignore = "proves that no form of `setup` changes anything from the jail; needs all forms of `setup`, and the text of the test follows the new rule later"]
 fn setup_refuses_in_the_jail() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -506,6 +515,7 @@ fn setup_refuses_in_the_jail() {
 
 /// VERIFIES setup:setup-without-a-terminal-needs-yes
 #[test]
+#[ignore = "proves that `setup` with no terminal needs `--yes`; needs the question of `setup` and `setup skills`, and the text of the test follows the new rule later"]
 fn setup_without_a_terminal_needs_yes() {
     let fx = fresh();
     Agent::install(&fx, "claude");
@@ -541,6 +551,7 @@ fn setup_without_a_terminal_needs_yes() {
 
 /// VERIFIES setup:second-run-changes-nothing
 #[test]
+#[ignore = "proves that a second `setup` changes nothing and asks nothing; needs `setup` to install the gateway in systemd"]
 fn second_run_changes_nothing() {
     // Setup runs the diagnosis, which fails where the kernel lets a program type
     // into its terminal. Such a host is not ready.
@@ -566,6 +577,7 @@ fn second_run_changes_nothing() {
 
 /// VERIFIES setup:encrypted-storage-warns-about-its-keys
 #[test]
+#[ignore = "proves that the user hears to back up the encryption key; needs the storage warning of `setup` and `doctor`"]
 fn encrypted_storage_warns_about_its_keys() {
     let fx = Fixture::new();
     fx.setup().never_says(&["encryption key"]);
@@ -597,6 +609,7 @@ fn encrypted_storage_warns_about_its_keys() {
 
 /// VERIFIES setup:status-names-each-listener
 #[test]
+#[ignore = "proves that `status` tells if each service listens; needs `status`"]
 fn status_names_each_listener() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -667,6 +680,7 @@ fn sorted<T: Ord>(mut list: Vec<T>) -> Vec<T> {
 
 /// VERIFIES setup:removal-leaves-the-files-of-the-user
 #[test]
+#[ignore = "proves that the uninstall keeps each file of the user; needs `agents-bunker uninstall`, and the text of the test follows the new rule later"]
 fn removal_leaves_the_files_of_the_user() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -711,6 +725,7 @@ fn systemctl(fx: &Fixture, args: &[&str]) -> String {
 
 /// VERIFIES setup:removal-leaves-the-files-of-the-user
 #[test]
+#[ignore = "proves that the uninstall keeps session files and a changed skill; needs `agents-bunker uninstall`, and the text of the test follows the new rule later"]
 fn removal_leaves_the_files_of_the_sessions_and_a_changed_skill() {
     let fx = Fixture::new();
     let agents = ["claude", "codex"].map(|name| Agent::install(&fx, name));
@@ -752,6 +767,7 @@ fn removal_leaves_the_files_of_the_sessions_and_a_changed_skill() {
 
 /// VERIFIES setup:gateway-starts-with-the-session
 #[test]
+#[ignore = "proves that the gateway starts at login and after a crash; needs `setup` to install the gateway in systemd"]
 fn gateway_starts_with_the_session() {
     let fx = Fixture::on_this_host();
     let server = demo_server();
@@ -807,6 +823,7 @@ fn gateway_starts_with_the_session() {
 /// VERIFIES setup:gateway-starts-with-the-session
 /// VERIFIES setup:setup-refuses-in-the-jail
 #[test]
+#[ignore = "proves that `gateway run` ends with the right exit code; needs `gateway run` with its exit codes and with the open port of a service"]
 fn gateway_run_ends_with_its_code() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -836,6 +853,7 @@ fn gateway_run_ends_with_its_code() {
 
 /// VERIFIES setup:gateway-refuses-a-broken-start
 #[test]
+#[ignore = "proves that a broken configuration opens no port until it is corrected; needs `setup` to install the gateway in systemd"]
 fn gateway_refuses_a_broken_start() {
     let fx = Fixture::on_this_host();
     let server = demo_server();

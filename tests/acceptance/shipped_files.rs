@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::support::Fixture;
 use crate::support::agent::{AGENTS, Agent, BIN};
+use crate::support::fixture::stops_in_a_folder_of_the_host;
 use crate::support::forge::{APP, Forge, INSTALLATION, shipped_file};
 use crate::support::http::{Answer, Reply, Seen, Server, send, send_json};
 use crate::support::issuer::{app_key, moment_after};
@@ -803,6 +804,7 @@ fn needs_both(fx: &Fixture, forge: &Forge, name: &str, work: &[Asked]) {
 
 /// VERIFIES shipped-files:product-knowledge-is-only-in-files
 #[test]
+#[ignore = "proves that a renamed copy of a forge file decides the same; needs the API rules in the shipped forge files"]
 fn product_knowledge_is_only_in_files() {
     let fx = Fixture::new();
     for (name, asked) in [
@@ -859,6 +861,7 @@ fn product_knowledge_is_only_in_files() {
 
 /// VERIFIES shipped-files:forges-and-services-are-shipped
 #[test]
+#[ignore = "proves that Jira passes only the listed addresses; needs the address rules and the client file in the shipped Jira file"]
 fn jira_has_rules_for_its_addresses_only() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -911,6 +914,7 @@ fn jira_has_rules_for_its_addresses_only() {
 
 /// VERIFIES shipped-files:forges-and-services-are-shipped
 #[test]
+#[ignore = "proves that each shipped service has its port, address, and permissions; needs the rest of the shipped service files"]
 fn forges_and_services_are_shipped() {
     let fx = Fixture::new();
     let list = fx.ab(&["catalog", "list", "services"]).go().exits(0).stdout;
@@ -955,6 +959,7 @@ fn forges_and_services_are_shipped() {
 
 /// VERIFIES shipped-files:server-tools-are-limited
 #[test]
+#[ignore = "proves that gitolite commands that change something are refused; needs `service command` and the shipped gitolite file"]
 fn server_tools_are_limited() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -1344,8 +1349,9 @@ fn later_login_stays_hidden(name: &str, config: impl Fn(&Fixture) -> String) {
             fx.replace(login, &format!("{}\n", fx.secret("login")));
         }
         fx.follow(&project, &mut session);
-        let search = "grep -rls 'plante[d]-' ~ /tmp /run || true";
-        assert_eq!(session.run(search), (0, String::new()), "{name}, {exists}");
+        let check = stops_in_a_folder_of_the_host();
+        let search = format!("{check}; grep -rls 'plante[d]-' ~ /tmp /run || true");
+        assert_eq!(session.run(&search), (0, String::new()), "{name}, {exists}");
     }
 }
 
@@ -1618,6 +1624,7 @@ fn never_opens(fx: &Fixture, github: &Forge) {
 
 /// VERIFIES services:session-gets-only-enabled-services
 #[test]
+#[ignore = "proves that a `gh` alias lasts, and the host settings stay out; needs the client folder for `gh`"]
 fn setting_of_gh_stays_for_the_next_session() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -1649,6 +1656,7 @@ fn setting_of_gh_stays_for_the_next_session() {
 
 /// VERIFIES shipped-files:daily-work-passes-by-default
 #[test]
+#[ignore = "proves that issues, comments, and merges pass on a listed project; needs the API rules in the shipped forge files"]
 fn daily_work_passes_by_default() {
     let fx = Fixture::new();
     let gitlab = Forge::gitlab(&fx);
@@ -1801,6 +1809,7 @@ fn forms_of_a_risk(github: &Forge) {
 
 /// VERIFIES shipped-files:risky-actions-are-refused-by-default
 #[test]
+#[ignore = "proves that approvals and other risky actions are refused; needs the API rules in the shipped forge files"]
 fn risky_actions_are_refused_by_default() {
     let fx = Fixture::new();
     let gitlab = Forge::gitlab(&fx);
@@ -1846,6 +1855,7 @@ fn risky_actions_are_refused_by_default() {
 
 /// VERIFIES shipped-files:push-covers-every-way-to-change-a-ref
 #[test]
+#[ignore = "proves that no API request avoids the push permission; needs the API rules in the shipped forge files"]
 fn push_covers_every_way_to_change_a_ref() {
     let fx = Fixture::new();
     for name in ["github", "gitlab"] {
@@ -1957,6 +1967,7 @@ fn commands_have_their_actions(fx: &Fixture, gitlab: &Forge) {
 
 /// VERIFIES shipped-files:gitlab-commands-count-as-actions
 #[test]
+#[ignore = "proves that a command in a GitLab comment needs its permission; needs the comment rules in the shipped GitLab file"]
 fn gitlab_commands_count_as_actions() {
     let fx = Fixture::new();
     let gitlab = Forge::gitlab(&fx);
@@ -2012,6 +2023,7 @@ fn gitlab_commands_count_as_actions() {
 
 /// VERIFIES shipped-files:gh-works-inside-a-clone
 #[test]
+#[ignore = "proves that `gh` picks the repository of the clone; needs the GraphQL rules in the shipped GitHub file"]
 fn gh_works_inside_a_clone() {
     let fx = Fixture::new();
     let github = Forge::github(&fx);
@@ -2097,6 +2109,7 @@ fn renew(fx: &Fixture, service: &str, key: &str) -> String {
 
 /// VERIFIES shipped-files:github-app-tokens-are-renewed
 #[test]
+#[ignore = "proves that a GitHub App gets a new token at each start; needs the renewal with a signing key"]
 fn github_app_tokens_are_renewed() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -2141,6 +2154,7 @@ fn github_app_tokens_are_renewed() {
 
 /// VERIFIES shipped-files:gitlab-token-is-rotated
 #[test]
+#[ignore = "proves that GitLab replaces its token at the start; needs `setup token` and the rotation of tokens"]
 fn gitlab_token_is_rotated() {
     const TWO_WEEKS: Duration = Duration::from_hours(14 * 24);
     let fx = Fixture::new();

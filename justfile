@@ -22,7 +22,7 @@ check-commit:
 check-push:
     prek run --all-files --stage pre-push --show-diff-on-failure {{ filter }}
 
-# Run the acceptance tests. No hook and no CI job runs them.
+# Run the acceptance tests, except the marked ones (CONTRIBUTING.md).
 acceptance:
     cargo nextest run --test acceptance
 

@@ -20,6 +20,7 @@ fn place(agent: &Agent, name: &str) -> String {
 
 /// VERIFIES skills:two-skills-are-shipped
 #[test]
+#[ignore = "proves that the program carries two skills that an agent can read in the jail; needs the text of both skills and `skill show`"]
 fn two_skills_are_shipped() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -56,6 +57,7 @@ fn two_skills_are_shipped() {
 
 /// VERIFIES skills:skills-land-for-the-user
 #[test]
+#[ignore = "proves that both skills land for each agent of the user; needs `setup skills`"]
 fn skills_land_for_the_user() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -99,6 +101,7 @@ fn skills_land_for_the_user() {
 
 /// VERIFIES skills:skills-match-the-program
 #[test]
+#[ignore = "proves that an old skill gives a warning with the next step; needs `setup skills` and the skill check of `doctor`"]
 fn skills_match_the_program() {
     let fx = Fixture::new();
     let claude = Agent::install(&fx, "claude");

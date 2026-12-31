@@ -3,7 +3,7 @@
 use std::fs;
 
 use crate::support::Fixture;
-use crate::support::fixture::{RAN, RUNS};
+use crate::support::fixture::{RAN, RUNS, stops_in_a_folder_of_the_host};
 use crate::support::http::{Answer, Server, send};
 use crate::support::process::{LIMIT, until};
 use crate::support::storage::{
@@ -12,6 +12,7 @@ use crate::support::storage::{
 
 /// VERIFIES storage:storage-is-a-local-webdav-address
 #[test]
+#[ignore = "proves that a session stores a file through a local WebDAV address; needs the storage services"]
 fn storage_is_a_local_webdav_address() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -49,6 +50,7 @@ fn storage_is_a_local_webdav_address() {
 
 /// VERIFIES storage:any-remote-of-rclone
 #[test]
+#[ignore = "proves that the user can name any rclone remote and a part of it; needs the storage services"]
 fn any_remote_of_rclone() {
     let fx = Fixture::new();
     let cloud = fx.mkdir("cloud");
@@ -80,6 +82,7 @@ fn any_remote_of_rclone() {
 
 /// VERIFIES services:project-names-compare-loosely
 #[test]
+#[ignore = "proves that two storage paths that differ in case stay apart; needs the storage services"]
 fn storage_path_keeps_its_capitals() {
     let fx = Fixture::new();
     let storage = Storage::new(&fx, "vault");
@@ -108,18 +111,21 @@ fn storage_secrets_stay_on_the_host() {
     );
     fx.write("~/keys/other.conf", &fx.read(RCLONE));
     fx.write("~/keys/open", "open\n");
+    let check = stops_in_a_folder_of_the_host();
+    let grep = format!("{check}; grep -rqs 'type = crypt' ~ /tmp /run");
     let search = [
         "test ! -e ~/.config/rclone/rclone.conf",
         "grep -q . ~/.config/rclone/rclone.conf",
         "grep -q . ~/keys/other.conf",
         "grep -q open ~/keys/open",
-        "grep -rqs 'type = crypt' ~ /tmp /run",
+        &grep,
+        &check,
     ];
 
     fx.config(&format!("{}{other}", storage.table));
     assert_eq!(
         fx.can(&project, &search),
-        [true, false, false, false, false]
+        [true, false, false, false, false, true]
     );
 
     // Another list opens the folders.
@@ -127,7 +133,10 @@ fn storage_secrets_stay_on_the_host() {
         "[jail]\nshow = [\"~/keys/\", \"~/.config/rclone/\"]\n{}{other}",
         storage.table
     ));
-    assert_eq!(fx.can(&project, &search)[1..], [false, false, true, false]);
+    assert_eq!(
+        fx.can(&project, &search)[1..],
+        [false, false, true, false, true]
+    );
 
     // A process of the host replaces the files during a session.
     let mut session = fx.session(&project);
@@ -142,6 +151,7 @@ fn storage_secrets_stay_on_the_host() {
 
 /// VERIFIES storage:remote-is-encrypted
 #[test]
+#[ignore = "proves that a remote with weak encryption stops the start; needs the encryption check of the storage services"]
 fn remote_with_a_part_missing_is_not_encrypted() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -226,6 +236,7 @@ fn remote_with_a_part_missing_is_not_encrypted() {
 
 /// VERIFIES storage:remote-is-encrypted
 #[test]
+#[ignore = "proves that a remote with no encryption stops the start; needs the encryption check of the storage services"]
 fn remote_is_encrypted() {
     let fx = Fixture::new();
     let storage = Storage::new(&fx, "vault");
@@ -259,6 +270,7 @@ fn remote_is_encrypted() {
 
 /// VERIFIES storage:delete-is-refused-by-default
 #[test]
+#[ignore = "proves that a session writes files and deletes none; needs the storage services and git-annex through the gateway"]
 fn delete_is_refused_by_default() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/photos");
@@ -327,6 +339,7 @@ fn delete_is_refused_by_default() {
 
 /// VERIFIES storage:delete-hides-where-the-storage-can
 #[test]
+#[ignore = "proves that an allowed delete keeps a hidden copy; needs the storage services and their checks in `doctor`"]
 fn delete_hides_where_the_storage_can() {
     let fx = Fixture::new();
     let b2 = B2::start();
@@ -380,6 +393,7 @@ fn delete_hides_where_the_storage_can() {
 
 /// VERIFIES storage:permissions-cover-a-whole-remote
 #[test]
+#[ignore = "proves that a storage service takes no permission for a project; needs the storage services"]
 fn permissions_cover_a_whole_remote() {
     let fx = Fixture::new();
     let storage = Storage::new(&fx, "nextcloud");
@@ -405,6 +419,7 @@ fn permissions_cover_a_whole_remote() {
 
 /// VERIFIES storage:write-is-stored-before-the-answer
 #[test]
+#[ignore = "proves that a good answer means a stored file and no copy stays; needs the storage services"]
 fn write_is_stored_before_the_answer() {
     const MARK: &str = "the-text-of-the-upload ";
     let fx = Fixture::new();

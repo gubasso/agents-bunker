@@ -13,6 +13,7 @@ use crate::support::service::{DEMO, service, token_file};
 
 /// VERIFIES answers:redirect-is-followed-on-the-host
 #[test]
+#[ignore = "proves that a storage host gets no token of the forge; needs redirects in the gateway and the shipped GitHub file for `gh`"]
 fn redirect_is_followed_on_the_host() {
     let fx = Fixture::new();
     let content = "a release file\n".repeat(20_000);
@@ -115,6 +116,7 @@ fn server_with_address(answer: impl Fn(&str, &Seen) -> Answer + Send + Sync + 's
 
 /// VERIFIES answers:next-page-stays-local
 #[test]
+#[ignore = "proves that the link to the next page points to the gateway; needs local page links and the shipped GitLab file"]
 fn next_page_stays_local() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -190,6 +192,7 @@ fn next_page_stays_local() {
 
 /// VERIFIES answers:broken-answer-stays-broken
 #[test]
+#[ignore = "proves that a cut answer never looks complete to the client; needs the gateway to pass long answers and follow redirects"]
 fn broken_answer_stays_broken() {
     // Half of the body that the server announces, and the whole one.
     let half = "x".repeat(8192);

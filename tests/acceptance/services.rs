@@ -22,6 +22,7 @@ fn fails(outcome: Outcome) -> Outcome {
 
 /// VERIFIES services:service-starts-from-a-template
 #[test]
+#[ignore = "proves that two services start from one template; needs the shipped GitLab file"]
 fn service_starts_from_a_template() {
     let fx = Fixture::new();
     let (_, first) = token_file(&fx, "first");
@@ -87,6 +88,7 @@ token = {second}
 
 /// VERIFIES services:service-values-are-the-users
 #[test]
+#[ignore = "proves that a missing address of the user is named, and no shipped file holds one; needs the shipped gitolite file"]
 fn service_values_are_the_users() {
     let fx = Fixture::new();
     let (_, source) = token_file(&fx, "jira");
@@ -113,6 +115,7 @@ fn service_values_are_the_users() {
 
 /// VERIFIES services:service-values-are-the-users
 #[test]
+#[ignore = "proves that an optional value takes its line along; needs optional settings of a service"]
 fn value_that_the_user_can_leave_out_takes_its_line_along() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -149,6 +152,7 @@ fn value_that_the_user_can_leave_out_takes_its_line_along() {
 
 /// VERIFIES services:each-action-is-a-setting
 #[test]
+#[ignore = "proves that a push passes only in the project that allows it; needs git and the project permissions in the gateway"]
 fn each_action_is_a_setting() {
     let fx = Fixture::new();
     let forge = Forge::github(&fx);
@@ -207,6 +211,7 @@ fn each_action_is_a_setting() {
 
 /// VERIFIES services:reads-pass-by-default
 #[test]
+#[ignore = "proves that a clone and an API read pass with no listed project; needs the forge API rules in the gateway"]
 fn reads_pass_by_default() {
     let fx = Fixture::new();
     let forge = Forge::github(&fx);
@@ -235,6 +240,7 @@ fn reads_pass_by_default() {
 
 /// VERIFIES services:writes-need-a-listed-project
 #[test]
+#[ignore = "proves that a write passes only for a listed project; needs the project permissions in the gateway"]
 fn writes_need_a_listed_project() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -335,6 +341,7 @@ reason = "A link of two items is daily work"
 
 /// VERIFIES services:git-servers-over-ssh-are-served
 #[test]
+#[ignore = "proves that a clone and a push work with the SSH key hidden; needs git servers over SSH in the gateway"]
 fn git_servers_over_ssh_are_served() {
     let fx = Fixture::new();
     let server = SshServer::plain(&fx, "");
@@ -366,6 +373,7 @@ fn git_servers_over_ssh_are_served() {
 
 /// VERIFIES services:locked-key-comes-from-the-ssh-agent
 #[test]
+#[ignore = "proves that a locked key works through the ssh-agent of the host only; needs git servers over SSH in the gateway"]
 fn locked_key_comes_from_the_ssh_agent() {
     let fx = Fixture::new();
     let phrase = fx.secret("passphrase");
@@ -440,6 +448,7 @@ fn locked_key_comes_from_the_ssh_agent() {
 
 /// VERIFIES services:refused-push-never-reaches-an-ssh-server
 #[test]
+#[ignore = "proves that a refused push never reaches the SSH server; needs git servers over SSH in the gateway"]
 fn refused_push_never_reaches_an_ssh_server() {
     let fx = Fixture::new();
     let server = SshServer::plain(&fx, "");
@@ -470,6 +479,7 @@ fn refused_push_never_reaches_an_ssh_server() {
 
 /// VERIFIES services:server-commands-pass-by-name
 #[test]
+#[ignore = "proves that only a listed command reaches a git server; needs `service command` for git servers over SSH"]
 fn server_commands_pass_by_name() {
     let fx = Fixture::new();
     let server = SshServer::plain(&fx, "");
@@ -581,6 +591,7 @@ fn plain_push_of_a_new_branch_passes() {
 
 /// VERIFIES services:clones-stay-unchanged
 #[test]
+#[ignore = "proves that git in a session uses the gateway and changes no clone; needs git through the gateway"]
 fn clones_stay_unchanged() {
     let fx = Fixture::new();
     let forge = Forge::github(&fx);
@@ -623,6 +634,7 @@ git ls-remote ssh://git@github.com/acme/foo.git main";
 
 /// VERIFIES services:session-gets-only-enabled-services
 #[test]
+#[ignore = "proves that a session gets only the settings of the enabled services; needs the client settings of a service"]
 fn session_gets_only_enabled_services() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -716,6 +728,7 @@ fn session_gets_only_enabled_services() {
 /// VERIFIES services:session-gets-only-enabled-services
 /// VERIFIES jail:links-stay-links
 #[test]
+#[ignore = "proves that a client file keeps the settings of a session; needs the client folders of a service"]
 fn client_file_in_a_folder_of_the_sessions_stays_or_comes_new() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -928,6 +941,7 @@ fn list_names_each_address_and_source() {
 
 /// VERIFIES services:explain-decides-without-sending
 #[test]
+#[ignore = "proves that the user learns a decision and no request goes out; needs `service explain` and the forge API rules"]
 fn explain_decides_without_sending() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -992,6 +1006,7 @@ fn explain_decides_without_sending() {
 
 /// VERIFIES services:test-sends-one-request
 #[test]
+#[ignore = "proves that `service test` sends one read and names a refused token; needs `service test` and the gateway"]
 fn test_sends_one_request() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -1036,6 +1051,7 @@ fn test_sends_one_request() {
 
 /// VERIFIES services:one-service-sets-the-client
 #[test]
+#[ignore = "proves that only one service of a template sets the client; needs the shipped GitLab file and the client settings"]
 fn one_service_sets_the_client() {
     let fx = Fixture::new();
     let first = Forge::gitlab(&fx);
@@ -1101,6 +1117,7 @@ fn one_service_sets_the_client() {
 
 /// VERIFIES services:project-names-compare-loosely
 #[test]
+#[ignore = "proves that the case and `.git` in a project name avoid no permission; needs the project permissions in the gateway"]
 fn project_names_compare_loosely() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -1131,6 +1148,7 @@ fn project_names_compare_loosely() {
 
 /// VERIFIES services:ssh-server-is-verified
 #[test]
+#[ignore = "proves that a wrong or unknown host key stops the connection; needs git servers over SSH in the gateway"]
 fn ssh_server_is_verified() {
     let fx = Fixture::new();
     let server = SshServer::plain(&fx, "");

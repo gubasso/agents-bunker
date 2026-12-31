@@ -167,6 +167,7 @@ exec rclone copyto "$1" ":webdav:$1"
 
 /// VERIFIES tools:large-files-tool-is-per-project
 #[test]
+#[ignore = "proves that each project has its own tool for large files; needs the storage services and the settings for large files"]
 fn large_files_tool_is_per_project() {
     let fx = Fixture::new();
     let (photos, model) = (

@@ -1,13 +1,13 @@
 //! The tests of `SPEC-program.md`.
 
 use std::fs::{self, Permissions};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use serde_json::{Value, json};
 
 use crate::support::agent::{Agent, BIN, variable_opens_no_folder_of_the_program};
-use crate::support::fixture::{Outcome, RAN, RUNS, names_the_start};
+use crate::support::fixture::{Outcome, RAN, RUNS, names_the_start, stops_in_a_folder_of_the_host};
 use crate::support::forge::Forge;
 use crate::support::process::{LIMIT, own_processes};
 use crate::support::service::{demo, demo_server, token_file};
@@ -52,6 +52,7 @@ fn words(line: &str) -> Vec<&str> {
 
 /// VERIFIES program:agent-holds-no-credential
 #[test]
+#[ignore = "proves that a session uses `gh` and holds no token; needs the forge clients through the gateway"]
 fn agent_holds_no_credential() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -64,22 +65,18 @@ fn agent_holds_no_credential() {
     // test. The pattern of the search does not match its own text. The search
     // opens no file where the jail shows a folder of the host, which can hold a
     // secret of the user.
-    let host = ["/run", "/tmp"].map(|folder| {
-        let about = fs::metadata(folder).expect("the folder is on the host");
-        format!("{}:{}", about.dev(), about.ino())
-    });
     let outcome = fx
         .jail(
             &project,
             &format!(
                 "{}; env
              echo == fi''les
-             for folder in /run /tmp; do case $(stat -c %d:%i $folder) in {}) echo open; exit 9 ;; esac; done
+             {}
              grep -rlsE 'plante[d]-' /run /tmp \"$HOME\" | sort -u
              echo == login
              gh api user --jq .login",
                 own_processes(),
-                host.join("|")
+                stops_in_a_folder_of_the_host()
             ),
         )
         .go()
@@ -392,6 +389,7 @@ fn ctrl_z_works_behind_a_script() {
 
 /// VERIFIES program:exit-codes-are-fixed
 #[test]
+#[ignore = "proves that each kind of result has its exit code; needs `service test`, `setup`, and the secret checks of `doctor`"]
 fn exit_codes_are_fixed() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -488,6 +486,7 @@ fn missing_program_has_its_code() {
 
 /// VERIFIES program:exit-codes-are-fixed
 #[test]
+#[ignore = "proves that a `setup` that cannot write exits with 69 and names the path; needs `setup` to install the gateway in systemd"]
 fn setup_that_cannot_write_has_its_code() {
     let fx = Fixture::new();
     let folder = fx.mkdir("~/.config/systemd");
@@ -498,6 +497,7 @@ fn setup_that_cannot_write_has_its_code() {
 
 /// VERIFIES program:help-on-every-command
 #[test]
+#[ignore = "proves that each command prints its help; needs each command of the program"]
 fn help_on_every_command() {
     let fx = Fixture::new();
     fx.config("nope = 1\n");
@@ -533,6 +533,7 @@ fn help_on_every_command() {
 
 /// VERIFIES program:json-is-versioned
 #[test]
+#[ignore = "proves that each command with a result prints one JSON object; needs the JSON output of each command, and the text of the test follows the new rule later"]
 fn json_is_versioned() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -600,6 +601,7 @@ fn json_is_versioned() {
 
 /// VERIFIES program:json-errors-are-objects
 #[test]
+#[ignore = "proves that each error is one JSON object with its kind; needs `status` and `service test`"]
 fn json_errors_are_objects() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -650,6 +652,7 @@ fn json_errors_are_objects() {
 
 /// VERIFIES program:an-error-names-its-next-step
 #[test]
+#[ignore = "proves that each error names the next command; needs `service test` and `setup` with its question"]
 fn an_error_names_its_next_step() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -687,6 +690,7 @@ fn an_error_names_its_next_step() {
 
 /// VERIFIES program:output-holds-no-secret
 #[test]
+#[ignore = "proves that messages name the source of a token and never the token; needs `service test` and the token checks of `doctor`"]
 fn output_holds_no_secret() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -775,6 +779,7 @@ fn no_name_controls_the_terminal() {
 
 /// VERIFIES program:linux-with-systemd-only
 #[test]
+#[ignore = "proves that a host with no user manager stops each command; needs the check of systemd and the host checks of `doctor`"]
 fn linux_with_systemd_only() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");

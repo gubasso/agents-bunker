@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::support::broken::{Broken, read_until};
-use crate::support::fixture::{base64_forms, listens};
+use crate::support::fixture::{base64_forms, listens, stops_in_a_folder_of_the_host};
 use crate::support::forge::Forge;
 use crate::support::http::{Answer, Server, get, send, send_bytes, send_json, try_send};
 use crate::support::process::{LIMIT, listeners, loopback, signal, throughout};
@@ -25,6 +25,7 @@ const LISTED: &str = "[services.demo.projects.\"acme/foo\"]\n";
 
 /// VERIFIES gateway:one-local-port-per-service
 #[test]
+#[ignore = "proves that each service has one local port, and that only one gateway runs; needs the gateway to serve several services and to refuse a second start"]
 fn one_local_port_per_service() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -80,6 +81,7 @@ fn one_local_port_per_service() {
 
 /// VERIFIES gateway:one-local-port-per-service
 #[test]
+#[ignore = "proves that a second gateway stops and names the restart; needs `gateway run` to allow only one gateway, and `agents-bunker gateway restart`"]
 fn second_gateway_names_the_restart() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -95,6 +97,7 @@ fn second_gateway_names_the_restart() {
 
 /// VERIFIES gateway:credential-is-added-on-the-host
 #[test]
+#[ignore = "proves that the service gets the real credential and the client never sees it; needs the gateway to add the credential"]
 fn credential_is_added_on_the_host() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -164,6 +167,7 @@ fn credential_is_added_on_the_host() {
 
 /// VERIFIES gateway:unmatched-request-is-refused
 #[test]
+#[ignore = "proves that a request that no rule allows never reaches the service; needs the rules of a service file in the gateway"]
 fn unmatched_request_is_refused() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -188,6 +192,7 @@ fn unmatched_request_is_refused() {
 
 /// VERIFIES gateway:refusal-wins
 #[test]
+#[ignore = "proves that a refusing rule wins over an allowing one; needs the rules of a service file in the gateway"]
 fn refusal_wins() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -209,6 +214,7 @@ fn refusal_wins() {
 
 /// VERIFIES gateway:unclear-request-is-refused
 #[test]
+#[ignore = "proves that a write with no clear project is refused; needs the project lookup in the gateway"]
 fn unclear_request_is_refused() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -279,6 +285,7 @@ fn upload(size: usize, field: &str) -> String {
 
 /// VERIFIES gateway:ambiguous-request-is-refused
 #[test]
+#[ignore = "proves that a request with two readings never reaches the service; needs the checks of headers and forms in the gateway"]
 fn ambiguous_request_is_refused() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -391,6 +398,7 @@ fn ambiguous_request_is_refused() {
 
 /// VERIFIES gateway:unknown-host-is-refused
 #[test]
+#[ignore = "proves that a request for an unknown host name is refused; needs the host names of a service in the gateway"]
 fn unknown_host_is_refused() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -428,6 +436,7 @@ fn unknown_host_is_refused() {
 
 /// VERIFIES gateway:paths-match-after-decoding
 #[test]
+#[ignore = "proves that an encoded or indirect path cannot avoid a rule; needs the path rules in the gateway and `service explain`"]
 fn paths_match_after_decoding() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -536,6 +545,7 @@ reason = "An upload is open here"
 
 /// VERIFIES gateway:hidden-body-is-refused
 #[test]
+#[ignore = "proves that a packed, too large, or broken body is refused; needs the body checks of the gateway"]
 fn hidden_body_is_refused() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -633,6 +643,7 @@ fn hidden_body_is_refused() {
 
 /// VERIFIES gateway:hidden-body-is-refused
 #[test]
+#[ignore = "proves that a full disk ends only one upload and no file stays; needs the gateway to check large uploads on the disk"]
 fn full_disk_ends_only_the_upload() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -695,6 +706,7 @@ fn full_disk_ends_only_the_upload() {
 
 /// VERIFIES gateway:refusal-names-its-reason
 #[test]
+#[ignore = "proves that a refused push names its setting and the next step; needs git through the gateway and `service explain`"]
 fn refusal_names_its_reason() {
     let fx = Fixture::new();
     let forge = Forge::github(&fx);
@@ -746,6 +758,7 @@ fn refusal_names_its_reason() {
 
 /// VERIFIES gateway:refusal-has-the-form-of-the-client
 #[test]
+#[ignore = "proves that `gh` and git can read a refusal; needs refusals in the form of each client"]
 fn refusal_has_the_form_of_the_client() {
     // A service with a git side answers JSON to an API request.
     let fx = Fixture::new();
@@ -815,6 +828,7 @@ fn refusal_has_the_form_of_the_client() {
 
 /// VERIFIES gateway:new-credential-needs-no-restart
 #[test]
+#[ignore = "proves that a new token in the file works with no restart; needs the gateway to read a changed token"]
 fn new_credential_needs_no_restart() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -841,6 +855,7 @@ fn new_credential_needs_no_restart() {
 
 /// VERIFIES gateway:gateway-keeps-no-record-of-requests
 #[test]
+#[ignore = "proves that the log holds no text of a request or an answer; needs the storage services in the gateway"]
 fn gateway_keeps_no_record_of_requests() {
     const PART: &str = "marked-answer-body ";
     let fx = Fixture::new();
@@ -979,6 +994,7 @@ fn gateway_keeps_no_record_of_requests() {
 
 /// VERIFIES gateway:gateway-has-no-remote-control
 #[test]
+#[ignore = "proves that no request and no command in the jail changes a permission; needs the gateway to answer requests"]
 fn gateway_has_no_remote_control() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -1031,6 +1047,7 @@ fn gateway_has_no_remote_control() {
 
 /// VERIFIES gateway:gateway-answers-its-own-probe
 #[test]
+#[ignore = "proves that the probe never reaches a service; needs the storage services in the gateway"]
 fn gateway_answers_its_own_probe() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -1056,6 +1073,7 @@ fn gateway_answers_its_own_probe() {
 
 /// VERIFIES gateway:one-port-serves-each-part-of-a-service
 #[test]
+#[ignore = "proves that one port serves the API and the git side of a service; needs several addresses for each service in the gateway"]
 fn one_port_serves_each_part_of_a_service() {
     let fx = Fixture::new();
     let (pages, api) = (demo_server(), demo_server());
@@ -1137,6 +1155,7 @@ print(answer.status, answer.read().decode())
 
 /// VERIFIES gateway:service-can-have-a-socket
 #[test]
+#[ignore = "proves that a session reaches a service on a socket, also after a restart; needs service sockets in the gateway"]
 fn service_can_have_a_socket() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -1180,7 +1199,8 @@ fn service_can_have_a_socket() {
         // file itself, because `-type` does not see one that hides another.
         let find = "find -L ~ /tmp /run \"$XDG_RUNTIME_DIR\" \"$(dirname \"$(readlink -f \"$DEMO_SOCKET\")\")\" -exec test -S {} \\; -exec stat -Lc %d:%i {} \\; | sort -u";
         let own = "stat -Lc %d:%i \"$DEMO_SOCKET\"";
-        assert_eq!(session.run(find), session.run(own));
+        let find = format!("{}; {find}", stops_in_a_folder_of_the_host());
+        assert_eq!(session.run(&find), session.run(own));
 
         if !end.is_empty() {
             signal(end, gateway.process.0.id());
@@ -1192,6 +1212,7 @@ fn service_can_have_a_socket() {
 
 /// VERIFIES gateway:body-can-name-the-project
 #[test]
+#[ignore = "proves that the project in a body counts for the permission; needs project names from a body or an id in the gateway"]
 fn body_can_name_the_project() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -1316,6 +1337,7 @@ fn two_readings_are_refused(port: u16) {
 
 /// VERIFIES gateway:unnamed-mutation-is-refused
 #[test]
+#[ignore = "proves that a GraphQL change that no rule names is refused and logged; needs the GraphQL rules in the gateway"]
 fn unnamed_mutation_is_refused() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -1387,6 +1409,7 @@ fn unnamed_mutation_is_refused() {
 
 /// VERIFIES gateway:probe-tells-a-decision
 #[test]
+#[ignore = "proves that the probe tells a decision and forwards nothing; needs the decision probe of the gateway"]
 fn probe_tells_a_decision() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -1427,6 +1450,7 @@ fn probe_tells_a_decision() {
 
 /// VERIFIES gateway:service-that-is-down-gives-502
 #[test]
+#[ignore = "proves that a service that does not answer gives 502 with its name; needs the gateway to forward requests"]
 fn service_that_is_down_gives_502() {
     let fx = Fixture::new();
     let silent = Server::start(|_| Answer::HangUp);

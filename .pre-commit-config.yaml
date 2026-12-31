@@ -187,6 +187,22 @@ repos:
         files: '(^src/.*|(^|/)Cargo\.(toml|lock)|^rust-toolchain\.toml|^\.config/nextest\.toml)$'
         pass_filenames: false
         groups: [unit, cheap]
+      # The filter leaves out the four tests of the profile vm. .config/nextest.toml
+      # states what each of them needs. nextest itself passes over the marked tests.
+      # owner: devshell (project-environment) cargo nextest builds the program of the crate and runs its test suite.
+      - id: acceptance-tests
+        name: acceptance tests
+        entry: >-
+          cargo nextest run --test '*' --all-features --profile pre-push -E 'not (
+          test(=setup::setup_makes_a_host_ready)
+          + test(=setup::gateway_starts_with_the_session)
+          + test(=setup::gateway_refuses_a_broken_start)
+          + test(=jail::command_gains_no_new_privileges))'
+        language: system
+        files: '(^(src|tests)/.*|\.nix|(^|/)(Cargo|flake)\.lock|^(Cargo|rust-toolchain)\.toml|^\.config/nextest\.toml)$'
+        pass_filenames: false
+        stages: [pre-push]
+        groups: [integration, expensive]
       # owner: devshell (project-environment) cargo deny is a cargo subcommand that reads the lock file of the crate.
       - id: cargo-deny
         name: cargo deny

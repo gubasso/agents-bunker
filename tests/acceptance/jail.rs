@@ -11,7 +11,8 @@ use std::thread;
 use std::time::Instant;
 
 use crate::support::fixture::{
-    Outcome, RAN, RUNS, Start, host_tool, host_with_other_etc, kill, test_tool,
+    Outcome, RAN, RUNS, Start, host_tool, host_with_other_etc, kill, stops_in_a_folder_of_the_host,
+    test_tool,
 };
 use crate::support::http::{Answer, Server};
 use crate::support::process::{LIMIT, Running, Session, descendants, process_file, signal};
@@ -485,7 +486,8 @@ fn layout_has_safe_defaults() {
         first.run("echo a > /tmp/a; cat /tmp/a"),
         (0, "a\n".to_owned())
     );
-    let second = fx.jail(&project, "ls -A /tmp; echo end").go().exits(0);
+    let list = format!("{}; ls -A /tmp; echo end", stops_in_a_folder_of_the_host());
+    let second = fx.jail(&project, &list).go().exits(0);
     assert!(
         !second.stdout.lines().any(|name| name == "a"),
         "{second:#?}"
@@ -565,6 +567,8 @@ fn private_folders_are_closed_for_other_users() {
 }
 
 /// VERIFIES jail:layout-has-safe-defaults
+// This test needs a normal terminal, because a session of an agent already sets
+// the value that the jail must set.
 #[test]
 fn command_gains_no_new_privileges() {
     let own = fs::read_to_string("/proc/self/status").expect("the state of the test");

@@ -1,17 +1,10 @@
 # The commit stage: the unit and property tests in src/.
 [profile.pre-commit]
-default-filter = "kind(bin)"
 fail-fast = true
 
-# The push stage: the tests in tests/ that need no systemd and no special caller.
+# The push stage: the tests in tests/, except the marked ones and the ones of
+# the profile vm.
 [profile.pre-push]
-default-filter = """
-kind(test)
-- test(=setup::setup_makes_a_host_ready)
-- test(=setup::gateway_starts_with_the_session)
-- test(=setup::gateway_refuses_a_broken_start)
-- test(=jail::command_gains_no_new_privileges)
-"""
 fail-fast = false
 
 # The virtual machine: the tests that need the systemd of a user, and one that
@@ -19,8 +12,8 @@ fail-fast = false
 # That one changes nothing, so it can also run in a terminal. The others
 # change the host that runs them, so each one fails unless
 # AGENTS_BUNKER_TEST_VM=1 states that the host is a throwaway one. They share
-# one user manager, so they run one at a time. A new one joins this filter, and
-# leaves the filter of the profile pre-push.
+# one user manager, so they run one at a time. A new one joins this filter and
+# the filter of the hook acceptance-tests.
 [profile.vm]
 default-filter = """
 test(=setup::setup_makes_a_host_ready)

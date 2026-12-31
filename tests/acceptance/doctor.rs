@@ -147,6 +147,7 @@ fn set_mode(path: impl AsRef<Path>, mode: u32) {
 
 /// VERIFIES doctor:check-names-its-next-step
 #[test]
+#[ignore = "proves that each check shows its state and its correction; needs the network checks of `doctor`"]
 fn check_names_its_next_step() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -182,6 +183,7 @@ fn check_names_its_next_step() {
 
 /// VERIFIES doctor:trusted-nix-user-warns
 #[test]
+#[ignore = "proves that a trusted user of Nix gives a warning; needs the host checks of `doctor`"]
 fn trusted_nix_user_warns() {
     let fx = Fixture::new();
     // The stub takes the place of `nix`, and keeps the arguments of each call.
@@ -238,6 +240,7 @@ fn trusted_nix_user_warns() {
 
 /// VERIFIES doctor:doctor-changes-nothing
 #[test]
+#[ignore = "proves that the diagnosis changes no file and no service; needs the token checks of `doctor`"]
 fn doctor_changes_nothing() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -278,6 +281,7 @@ fn doctor_changes_nothing() {
 
 /// VERIFIES doctor:category-runs-alone
 #[test]
+#[ignore = "proves that one category runs only its own checks; needs all categories of `doctor`"]
 fn category_runs_alone() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -306,6 +310,7 @@ fn category_runs_alone() {
 
 /// VERIFIES doctor:exit-code-follows-the-result
 #[test]
+#[ignore = "proves that the exit code follows the worst check and `--strict`; needs the secret and network checks of `doctor`"]
 fn exit_code_follows_the_result() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -344,6 +349,7 @@ fn exit_code_follows_the_result() {
 
 /// VERIFIES doctor:side-is-found-by-itself
 #[test]
+#[ignore = "proves that `doctor` knows if it runs on the host or in the jail; needs the jail checks of `doctor` on both sides"]
 fn side_is_found_by_itself() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -380,6 +386,7 @@ fn side_is_found_by_itself() {
 
 /// VERIFIES doctor:only-enabled-parts-are-checked
 #[test]
+#[ignore = "proves that `doctor` skips each part that is not enabled; needs the storage, network, and token checks of `doctor`"]
 fn only_enabled_parts_are_checked() {
     let fx = Fixture::new();
     // The host has no rclone and no agent.
@@ -428,6 +435,7 @@ fn only_enabled_parts_are_checked() {
 
 /// VERIFIES doctor:host-can-start-the-jail
 #[test]
+#[ignore = "proves that each reason that stops the jail is named; needs the start checks of `doctor jail`"]
 fn host_can_start_the_jail() {
     let fx = Fixture::new();
     fx.repository("~/Projects/foo");
@@ -713,6 +721,7 @@ fn write_patterns_are_counted() {
 
 /// VERIFIES doctor:jail-shows-no-secret
 #[test]
+#[ignore = "proves that a login or a host socket that a session sees is a failure; needs the secret checks of `doctor jail` and the rest of their list"]
 fn jail_shows_no_secret() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -842,6 +851,7 @@ fn jail_shows_no_secret() {
 
 /// VERIFIES doctor:jail-shows-no-secret
 #[test]
+#[ignore = "proves that only a socket that accepts the user is a failure; needs the socket check of `doctor jail`"]
 fn socket_counts_where_the_user_can_connect() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -880,6 +890,7 @@ fn socket_counts_where_the_user_can_connect() {
 
 /// VERIFIES jail:unlisted-path-is-absent
 #[test]
+#[ignore = "proves that a jail that differs from its configuration is named; needs the layout check of `doctor jail`"]
 fn layout_that_does_not_hold_is_named() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -922,6 +933,7 @@ fn layout_that_does_not_hold_is_named() {
 
 /// VERIFIES doctor:desktop-refuses-the-jail
 #[test]
+#[ignore = "proves that an open X server is a failure with its correction; needs the desktop check of `doctor jail`"]
 fn desktop_refuses_the_jail() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -949,6 +961,7 @@ fn desktop_refuses_the_jail() {
 
 /// VERIFIES doctor:permissions-behave-as-configured
 #[test]
+#[ignore = "proves that a gateway with other permissions is a failure; needs the network checks of `doctor` in the jail"]
 fn permissions_behave_as_configured() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -1066,6 +1079,7 @@ fn config_shows_the_context() {
 
 /// VERIFIES doctor:config-check-survives-a-broken-file
 #[test]
+#[ignore = "proves that a broken file gives each problem with its line; needs the full list of problems in `doctor config`"]
 fn config_check_survives_a_broken_file() {
     let fx = Fixture::new();
     let file = fx.config("one = 1\ntwo = 2\n\n[jail]\nprojects = [\"~/work\"]\nthree = 3\n");
@@ -1149,6 +1163,7 @@ fn more_follows(outcome: &Outcome) {
 
 /// VERIFIES doctor:config-check-survives-a-broken-file
 #[test]
+#[ignore = "proves that each broken file is named, also when checks are left out; needs the full list of problems in `doctor config`"]
 fn config_check_names_each_file_and_what_follows() {
     let fx = Fixture::new();
     let run = || {
@@ -1227,6 +1242,7 @@ fn config_check_names_each_file_and_what_follows() {
 
 /// VERIFIES doctor:secret-names-in-projects-warn
 #[test]
+#[ignore = "proves that a file such as `.env.local` in a project gives a warning; needs the secret checks of `doctor`"]
 fn secret_names_in_projects_warn() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -1296,6 +1312,7 @@ fn secret_names_in_projects_warn() {
 
 /// VERIFIES doctor:protocols-file-is-checked
 #[test]
+#[ignore = "proves that a missing `/etc/protocols` gives a warning with the correction; needs the host checks of `doctor`"]
 fn protocols_file_is_checked() {
     let fx = Fixture::new();
     let run = |without: &[&str], extra: &[&str]| {

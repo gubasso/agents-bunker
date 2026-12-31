@@ -54,6 +54,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/exobrain"
           tar -xJf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/exobrain" --strip-components=1
           echo "$RUNNER_TEMP/exobrain" >> "$GITHUB_PATH"
+      # Ubuntu takes the rights of a user namespace away from a program with no
+      # AppArmor profile, and the acceptance tests start bwrap in one.
+      - name: Allow user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run the hooks of the commit stage
         run: nix develop --command just filter='--no-group local-only' check-commit
       - name: Run the hooks of the push stage

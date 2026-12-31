@@ -881,6 +881,22 @@ impl Drop for Fixture {
 /// seconds before it counts as failed.
 const LISTENS: Duration = Duration::from_secs(45);
 
+/// A line of a shell for a script that then searches `/run` and `/tmp` in the
+/// jail. It ends the script with 9 where one of them is the folder of the host,
+/// which can hold a secret of the user. It reads no entry of a folder.
+pub fn stops_in_a_folder_of_the_host() -> String {
+    let host = ["/run", "/tmp"].map(|folder| {
+        let about = fs::metadata(folder).expect("the folder is on the host");
+        format!("{}:{}", about.dev(), about.ino())
+    });
+    // With no answer of `stat`, the script ends too.
+    format!(
+        "for folder in /run /tmp; do case $(stat -L -c %d:%i $folder) in {}|'') \
+         echo \"$folder is that of the host\"; exit 9 ;; esac; done",
+        host.join("|")
+    )
+}
+
 /// A command that proves its run. Its output is `RAN`, which no error can hold,
 /// because the shell computes it.
 pub const RUNS: &str = "echo mark-$((6*7))";

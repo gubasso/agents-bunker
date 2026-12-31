@@ -7,7 +7,7 @@
 Run each command in the development shell, `git commit` included. Outside a shell that direnv loaded, put `nix develop --command` before it.
 
 - `just check`: both hook stages over all files. It must pass before a change lands.
-- `just acceptance`: the acceptance tests. No hook and no CI job runs them.
+- `just acceptance`: the acceptance tests, except the marked ones. The push stage runs them too, without the profile `vm`. The contributor guide explains the marks.
 
 `just` alone lists every recipe. The [contributor guide](./CONTRIBUTING.md) states the setup, the checks, and the workflow of a change.
 
