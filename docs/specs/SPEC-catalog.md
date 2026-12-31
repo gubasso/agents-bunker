@@ -102,9 +102,9 @@ If a catalog file in use or an agent file holds an error, then the program MUST 
 
 #### Scenario: A rule with no reason
 
-- GIVEN line 9 of a user file starts a rule with no `reason`
-- WHEN the user runs `agents-bunker doctor config`
-- THEN the output names the file, line 9, and `reason`, and the exit code is 78
+- GIVEN line 9 of a user file starts a rule with no `reason`, and another rule names `delete` under `methods`
+- WHEN the user runs `agents-bunker doctor config`, adds the `reason`, and runs the command again
+- THEN both exit codes are 78. The first output names the file, line 9, and `reason`, and it says that more checks follow or also names the line of `delete`. The second one names the file and the line of `delete`, and says to write the method in capitals
 
 #### Scenario: A broken agent file that no session uses
 

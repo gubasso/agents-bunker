@@ -30,7 +30,7 @@ The user name and the password of that address are fixed values that are no secr
 #### Scenario: Copy a file
 
 - GIVEN `services.nextcloud` is a storage service with an encrypted remote, and the gateway starts with the variable of rclone that turns off the encryption of names for this remote
-- WHEN a session puts a file at the address and gets it again
+- WHEN a session puts a file with a real `;` in its name at the address and gets it again
 - THEN both files are equal, and the name of the file in the storage is encrypted
 
 Verify: `cargo nextest run --test acceptance -E 'test(=storage::storage_is_a_local_webdav_address)'`

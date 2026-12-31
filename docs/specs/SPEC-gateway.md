@@ -98,7 +98,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::unclear_request_
 
 If two servers can read a request in different ways, then the gateway MUST refuse the request and send nothing to the service.
 
-Such a request is a `CONNECT`, an upgrade, or `OPTIONS *`. It holds no `Host` or more than one, or it names an absolute target. Its `Transfer-Encoding` is not exactly one `chunked` in lowercase, apart from spaces and tabs around the word. With no `Transfer-Encoding`, it states two different lengths for its body, in two headers or in one list, or a length that is not only digits. Its `Connection` names something other than `close`, `keep-alive`, or `TE`, in small or capital letters. Or its path holds a broken escape, a NUL, or bytes that are not valid UTF-8, such as `%c0%ae`.
+Such a request is a `CONNECT`, a `TRACE`, an upgrade, or `OPTIONS *`, or its method holds a small letter, such as `delete`. It holds no `Host` or more than one, or it names an absolute target. Its `Transfer-Encoding` is not exactly one `chunked` in lowercase, apart from spaces and tabs around the word. With no `Transfer-Encoding`, it states two different lengths for its body, in two headers or in one list, or a length that is not only digits. Its `Connection` names something other than `close`, `keep-alive`, or `TE`, in small or capital letters. Or its path holds a broken escape, a NUL, or bytes that are not valid UTF-8, such as `%c0%ae`. A `TRACE` counts, because a service that sends it back shows the credential to the client. The reason for a small letter says to write the method in capitals.
 
 A request that names a second method is one too. The name stands in the header `X-HTTP-Method-Override`, `X-HTTP-Method`, or `X-Method-Override`, or in the field `_method` of a body, by the [interface contract](./SPEC-gateway/interface-contract.md#the-field-_method). So is a request with two content types, in two headers or with a comma outside of quotes. This paragraph and the one before it name every such request, except a path with no clear reading, by `gateway:paths-match-after-decoding`, and the GraphQL forms of `gateway:unnamed-mutation-is-refused`. A list of equal lengths can be refused too. The answer is 403. Where the request is not valid HTTP, the answer can be 400, and it then needs no reason. A request with `Transfer-Encoding: chunked` and `Content-Length` can pass. It goes out with `chunked` only, also where its lengths differ or are not only digits, and the service gets exactly the body that the gateway read. After each answer to such a request, also after a refusal, the gateway closes the connection to the client. No trailer field and no chunk extension of a client goes out, in any request. Where the gateway did not send a whole body, it uses that connection to the service for no other request and never ends the body as complete.
 
@@ -110,47 +110,53 @@ A request that names a second method is one too. The name stands in the header `
 
 #### Scenario: A comment that becomes a delete
 
-- GIVEN `comments` is allowed and `delete` is refused
-- WHEN a client sends an allowed `POST` with `X-HTTP-Method-Override: DELETE`, then one with the form field `_method=delete`, then a `multipart/form-data` upload that holds this field after a file of 20 MiB, then `multipart/mixed` with this field, and then an allowed `POST` with two content types. It also sends `{"a":"x&_method=DELETE&y"}` and `{"a":"x&%5Fmethod=DELETE&y"}`, each with no content type and with the one of a form
-- THEN the answer to each is 403, and the service received nothing
+- GIVEN `comments` is allowed and `delete` is refused. In the test of the method, one rule allows each method for `/api/**`, and another one refuses `DELETE` there
+- WHEN a client sends an allowed `POST` with `X-HTTP-Method-Override: DELETE`, then one with the form field `_method=delete`, then a `multipart/form-data` upload that holds this field after a file of 20 MiB, then `multipart/mixed` with this field, and then an allowed `POST` with two content types. It also sends `{"a":"x&_method=DELETE&y"}` and `{"a":"x&%5Fmethod=DELETE&y"}`, each with no content type and with the one of a form. In the test of the method, a client sends `TRACE /api/items` and `delete /api/items`
+- THEN the answer to each is 403, and the service received nothing. In the test of the method, the reason for `delete` says to write the method in capitals, and `agents-bunker service explain` says `refused` for both
 
-Verify: `cargo nextest run --test acceptance -E 'test(=gateway::ambiguous_request_is_refused)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=gateway::ambiguous_request_is_refused) | test(=gateway::method_is_refused_by_its_form)'`
 
 ### `gateway:unknown-host-is-refused` — A request for an unknown host is refused
 
-If the name in the `Host` of a request is not `127.0.0.2`, not `127.0.0.3`, and not a name under `hosts` in its service file, then the gateway MUST answer 403 and send nothing to the service. The gateway compares the name without its port and without regard to case.
+If the name in the `Host` of a request is not `127.0.0.2`, not `127.0.0.3`, and not a name under `hosts` in its service file, then the gateway MUST answer 403 and send nothing to the service. The gateway compares the name without its port and without regard to case. The same holds for each request with the header `Origin` or `Sec-Fetch-Site`, with any value, because a browser sends them for a web page, and a page of any site could otherwise use the credential. Both checks come before the gateway adds a credential, for each service, and on a storage service also before the check of the login. The reason for one of these headers says that the gateway takes no request of a web page, and that a program on the host or in the session can send it, such as the server of the page. The user documentation says so for a page under development. It also says that an address that the user types into a browser and a desktop program that sends the headers of a browser get 403, and that a browser that sends neither header with a plain read still gets through.
 
 #### Scenario: A client that names another server
 
-- GIVEN a service file lists `api.example.com` under `hosts`
-- WHEN a client sends one allowed read with that host, and one with the host `other.example.com`
-- THEN the first read passes, and the answer to the second is 403
+- GIVEN in the test of a foreign host, a service file with no `hosts`, and in the test of the names under `hosts`, one that lists `api.example.com` there
+- WHEN in the test of a foreign host, a client sends an allowed read with the host `other.example.com`, and then one with `127.0.0.2` and one with `127.0.0.3`, each with and without a port. In the test of the names under `hosts`, it sends one with the host `api.example.com`, and one with the host `other.example.com`
+- THEN the answer to each request with the host `other.example.com` is 403, and the service received none of them. Each other read passes
 
-Verify: `cargo nextest run --test acceptance -E 'test(=gateway::unknown_host_is_refused)'`
+#### Scenario: A web page sends a request
+
+- GIVEN an enabled service with a rule that allows `GET /api/items`
+- WHEN a client sends that `GET` with `Origin: http://other.example.com`, then with `Sec-Fetch-Site: none`, and then with neither header
+- THEN the first two answers are 403, and the reason says that the gateway takes no request of a web page and names what works instead. The service received only the third one, which passes
+
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=gateway::unknown_host_is_refused) | test(=gateway::foreign_host_is_refused) | test(=gateway::web_page_is_refused)'`
 
 ### `gateway:paths-match-after-decoding` — A path matches in its decoded and cleaned form
 
-The gateway MUST match each rule, and each path pattern of `upstreams`, against the path after it decodes it, resolves each `.` and `..` segment, and merges each run of slashes into one. An encoded slash counts as a slash for the match, and it alone goes out still encoded. Otherwise the gateway sends the path that it matched. A form that it cannot bring to one clear reading is refused. A path is also refused where a decoded segment holds a `;` and is `.` or `..` before the first one, because a service can drop the rest of the segment. A path with a backslash after the decoding is refused too, because some services read it as a slash. The user documentation says that a path with a real backslash in a name then does not pass. `agents-bunker service explain` reads a path in the same way.
+The gateway MUST match each rule, and each path pattern of `upstreams`, against the path after it decodes it, resolves each `.` and `..` segment, and merges each run of slashes into one. An encoded slash counts as a slash for the match. It goes out still encoded, and so do an encoded `;` and each sign that cannot stand in a path as it is, such as a space, a question mark, or a percent sign. Otherwise the gateway sends the path that it matched. A form that it cannot bring to one clear reading is refused. A path with a real `;` is refused, because a service can drop the rest of the segment, and the reason says to write it as `%3B`. An encoded one is part of a name, but a segment that is `.` or `..` before it is refused too. On a storage service, a `;` is part of a name in both forms, because no rule there reads a path, and some clients do not encode it. A path with a backslash after the decoding is refused too, because some services read it as a slash. The user documentation says that a path with a real backslash in a name then does not pass, and that a `;` in a name must be encoded. `agents-bunker service explain` and the probe read a path and a method in the same way as the gateway.
 
 #### Scenario: A hidden path
 
 - GIVEN a rule allows `/api/**`, and another one refuses `/api/tokens/**`
-- WHEN a client sends `GET /api/x/%2e%2e/tokens/self`, and then the same path with a `;` and a word right after the encoded dots
-- THEN the answer to both is 403, and the service received nothing
+- WHEN a client sends `GET /api/x/%2e%2e/tokens/self`, `GET /api//tokens/self`, `GET /api%2Ftokens/self`, and `GET /api/%5Ctokens/self`
+- THEN the answer to each is 403, the service received nothing, and in the test of `explain`, `agents-bunker service explain` says `refused` for each
 
-#### Scenario: A slash that hides a refused path
+#### Scenario: A `;` in a path
 
 - GIVEN a rule allows `/api/**`, and another one refuses `/api/tokens/**`
-- WHEN a client sends `GET /api//tokens/self`, then `GET /api%2Ftokens/self`, and then `GET /api/%5Ctokens/self`
-- THEN the answer to each is 403, the service received nothing, and in a second test, `agents-bunker service explain` says `refused` for each
+- WHEN a client sends `GET /api/tokens;x/self`, `GET /api/a;word`, `GET /api/..a;word`, `GET /api/a;..`, and `GET /api/x/%2e%2e;word/a`, each with a real `;`, and then `GET /api/x/%2e%2e%3Bword/a`. After that, it sends `GET /api/a%3Bword`, `GET /api/..a%3Bword`, and `GET /api/a%3B..`
+- THEN the answer to each of the first six is 403, and the service received none of them. The last three pass, and each one arrives with `%3B`. In the test of `explain`, `agents-bunker service explain` gives the same decision for each
 
 #### Scenario: A project name with a slash
 
-- GIVEN a rule allows the read of `/projects/{project}/issues`
-- WHEN a client sends `GET /projects/group%2Fproject/issues`
-- THEN the service receives the path with its slash still encoded, and answers for the project `group/project`
+- GIVEN a rule allows the read of `/projects/{project}/issues`, and another one allows `/api/**`
+- WHEN a client sends `GET /projects/group%2Fproject/issues`, and then `GET /api/a%3Fb%25c%20d`
+- THEN the service receives the first path with its slash still encoded, and answers for the project `group/project`. The second request passes, and it arrives with the same path, each of its three signs still encoded, and with no query
 
-Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=gateway::paths_match_after_decoding) | test(=gateway::explain_reads_a_path_as_the_gateway_does)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=gateway::paths_match_after_decoding) | test(=gateway::semicolon_in_a_path_is_refused) | test(=gateway::explain_reads_a_path_as_the_gateway_does)'`
 
 ### `gateway:hidden-body-is-refused` — A body that hides its content is refused
 
@@ -216,17 +222,11 @@ The gateway MUST log only its own start, stop, and errors, and the line of `gate
 - WHEN the user searches the journal of the gateway for the text of a header
 - THEN nothing matches
 
-#### Scenario: A service does not answer
+#### Scenario: A service fails
 
-- GIVEN a service with its credential in a header of its own name, and an upstream that does not answer
-- WHEN a client sends a request with a header to that service
-- THEN the answer is 502, and the log of the gateway holds neither the credential nor the text of the header
-
-#### Scenario: An answer breaks in the middle
-
-- GIVEN a service with its credential in a header of its own name
-- WHEN the upstream closes the connection in the middle of an answer, or the client stops a download
-- THEN the log of the gateway holds neither the credential nor any other header or body of the request and the answer
+- GIVEN two services, each with its credential in a header of its own name, and the upstream of the first one does not answer
+- WHEN a client sends a request with a header to the first one, and then the upstream of the second one closes the connection in the middle of an answer, or the client stops a download
+- THEN the answer of the first one is 502, and the log of the gateway holds neither a credential nor any other header or body of a request or an answer
 
 Verify: `cargo nextest run --test acceptance -E 'test(=gateway::gateway_keeps_no_record_of_requests)'`
 
