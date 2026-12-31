@@ -306,12 +306,12 @@ Verify: `cargo nextest run --test acceptance -E 'test(=tokens::short_lived_token
 
 ### `tokens:failed-renewal-keeps-the-token` — A failed renewal keeps the token
 
-If a renewal fails, then the program MUST keep the current token in use and try again before that token expires. After the configuration names another secret, the token of the earlier one is no longer in use. Where the service has no usable token, the gateway tries again for the next request, at most once every 10 seconds. A request that comes while it has no usable token and a renewal runs waits for the result.
+If a renewal fails, then the program MUST keep the current token in use and try again before that token expires. After the configuration names another secret, the token of the earlier one is no longer in use. Where the service has no usable token, the gateway tries again for the next request that comes at least 10 seconds after the end of the last try. An earlier request gets its answer at once. A request that comes while the service has no usable token and a renewal runs waits for the result. A request that renews or rotates a token counts as failed where its whole answer is not there after 30 seconds, the connection included.
 
 #### Scenario: The service does not answer
 
-- GIVEN a renewal is due, and the service does not answer
-- WHEN the renewal runs
-- THEN the current token stays in use, and `agents-bunker doctor tokens` warns with its expiry date
+- GIVEN a renewal is due, and the token server refuses each connection. In the second part, a service has a `signing_key` and no token, its token server takes each request and never answers, and a second service has a plain token
+- WHEN the renewal runs. In the second part, the gateway starts, and as soon as both ports are open, a client sends an allowed read to each of the two services
+- THEN the current token stays in use, and `agents-bunker doctor tokens` warns with its expiry date. In the second part, both ports are open within 60 seconds after the start. The read of the second service passes, and the answer of the first one is 503 and says `the renewal of the token failed`. The token server received only one request
 
 Verify: `cargo nextest run --test acceptance -E 'test(=tokens::failed_renewal_keeps_the_token)'`
