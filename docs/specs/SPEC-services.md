@@ -117,8 +117,8 @@ Where the server refuses the key or the repository, the gateway answers 403 with
 #### Scenario: A bare server
 
 - GIVEN a service uses the template `git` with an `ssh://` address and a key, and `jail.show` opens the folder of the key
-- WHEN an agent runs `git clone` with the SSH address of the server, and then a program of the host replaces the key file
-- THEN the clone passes, and the key file is not in the jail, before and after the change
+- WHEN an agent runs `git clone` with the SSH address of the server, and in a second test, a program of the host replaces the key file during a session
+- THEN the clone passes, and in the second test, the key file is not in the jail, before and after the change
 
 #### Scenario: A repository that the key cannot read
 
@@ -126,7 +126,7 @@ Where the server refuses the key or the repository, the gateway answers 403 with
 - WHEN an agent runs `git fetch` in a clone of it
 - THEN the fetch fails with the status 403, and the text names the server, says that it refused the key or the repository, and names no setting
 
-Verify: `cargo nextest run --test acceptance -E 'test(=services::git_servers_over_ssh_are_served)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=services::git_servers_over_ssh_are_served) | test(=tokens::secret_file_is_hidden_in_the_jail)'`
 
 ### `services:locked-key-comes-from-the-ssh-agent` — A locked key comes from the ssh-agent of the user
 
@@ -183,10 +183,10 @@ The user documentation says to set one-time settings and remotes on the host. It
 #### Scenario: A plain push of a new branch
 
 - GIVEN the caller sets one pair, for `user.name`, and the remote of a clone is a local bare repository in the write set
-- WHEN a session makes a branch with a commit and runs a plain `git push`, and a second session with one more pair, `Push.Default` = `nothing`, does the same
+- WHEN in a second test, a session makes a branch with a commit and runs a plain `git push`, and one more session with another pair, `Push.Default` = `nothing`, does the same
 - THEN only the first push passes, to a branch with the same name. `git config user.name` gives the value of the caller, and `.git/config` is unchanged
 
-Verify: `cargo nextest run --test acceptance -E 'test(=services::clones_stay_unchanged)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=services::clones_stay_unchanged) | test(=services::plain_push_of_a_new_branch_passes)'`
 
 ### `services:session-gets-only-enabled-services` — A session gets the settings of the enabled services only
 
@@ -283,8 +283,8 @@ A service with `client_settings = false` sets no variable, no client file, and n
 #### Scenario: Two servers of one forge
 
 - GIVEN two services use the template `gitlab`, and the second has `client_settings = false`
-- WHEN a session starts
-- THEN the client of the forge uses the first server, and `git fetch` passes for clones of both
+- WHEN a session starts, and later the user gives the second one `client_settings = true` and runs `agents-bunker run -- true`
+- THEN the client of the forge uses the first server, and `git fetch` passes for clones of both. The later command exits with 78, and stderr names both services
 
 Verify: `cargo nextest run --test acceptance -E 'test(=services::one_service_sets_the_client)'`
 

@@ -106,9 +106,9 @@ A missing login file of git never stops the start. A `credentials` or `~/.git-cr
 
 #### Scenario: A secret in an open folder
 
-- GIVEN `jail.show` holds `~/secrets/` and `~/secrets/*`, and a service names the file `~/secrets/jira`
-- WHEN a command in the jail reads that file, and reads it again after a program of the host replaced it
-- THEN both reads fail
+- GIVEN `jail.show` holds `~/secrets/` and `~/secrets/*`, a service names the file `~/secrets/jira`, and one with an `ssh://` address has the `key` `~/secrets/key`
+- WHEN a command in the jail reads both files, and reads them again after a program of the host replaced them
+- THEN each read fails
 
 #### Scenario: A file that the host replaces
 

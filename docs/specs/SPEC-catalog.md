@@ -40,9 +40,9 @@ Where the configuration names no service, tool, or agent, the program MUST open 
 
 - GIVEN `config.toml` holds only `version = 1`
 - WHEN the user runs `agents-bunker service list`
-- THEN the list is empty, and the gateway listens on no port
+- THEN the list is empty, and in a second test, the gateway listens on no port
 
-Verify: `cargo nextest run --test acceptance -E 'test(=catalog::nothing_is_on_by_default)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=catalog::nothing_is_on_by_default) | test(=catalog::gateway_with_no_service_opens_no_port)'`
 
 ### `catalog:user-file-replaces-the-shipped-one` — A user file replaces the shipped file of the same name
 
@@ -80,9 +80,9 @@ The program MUST accept a user file with a new name as a full service, tool, or 
 
 - GIVEN the user writes `services/forgejo.toml` with the fields of the contract
 - WHEN the configuration enables it
-- THEN `agents-bunker service list` shows it, and the gateway serves it by its rules
+- THEN `agents-bunker service list` shows it, and in a second test, the gateway serves it by its rules
 
-Verify: `cargo nextest run --test acceptance -E 'test(=catalog::new_entry_needs_no_new_program)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=catalog::new_entry_needs_no_new_program) | test(=catalog::new_service_is_served_by_its_rules)'`
 
 ### `catalog:list-shows-each-entry` — Catalog list shows each entry and its state
 

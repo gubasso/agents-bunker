@@ -33,10 +33,10 @@ The program MUST give an agent the use of each enabled service with no credentia
 #### Scenario: An agent searches for a token
 
 - GIVEN GitHub is an enabled service with a working token
-- WHEN a command in the jail reads its environment, every file that it can open, and the environment of every process
-- THEN it finds no GitHub token, and `gh api user` still succeeds
+- WHEN a command in the jail runs `gh api user`, and then reads its environment, every file that it can open, and the environment of every process. In a second test, with no gateway, a command reads the variables and the arguments of the processes of its session, and each file of `/run`, `/tmp`, and the home folder
+- THEN `gh api user` succeeds, and in each test, the command finds no GitHub token
 
-Verify: `cargo nextest run --test acceptance -E 'test(=program::agent_holds_no_credential)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=program::agent_holds_no_credential) | test(=program::session_shows_no_planted_secret)'`
 
 ### `program:state-folder-is-closed` — The state folder is closed to a session
 
@@ -170,7 +170,7 @@ If a command fails, then the program MUST name the cause and the next step of th
 
 - GIVEN GitHub is enabled and the gateway is stopped
 - WHEN the user runs `agents-bunker service test github`
-- THEN stderr says that the gateway does not run and names the command that starts it, and the exit code is 69
+- THEN stderr says that the gateway does not run and names a command that starts it, and the exit code is 69
 
 Verify: `cargo nextest run --test acceptance -E 'test(=program::an_error_names_its_next_step)'`
 

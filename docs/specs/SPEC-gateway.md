@@ -36,15 +36,15 @@ The local server that stands between an agent and each service: where it listens
 
 ### `gateway:one-local-port-per-service` — Each enabled service has one local port
 
-While the gateway runs, the gateway MUST listen on one port of its local address for each enabled service, and on no other network address. The local address is `127.0.0.2`, or `127.0.0.3` where the service file names it under `local_host`, as the file `github` does. The user documentation says that a user whose own network needs a proxy adds `127.0.0.2` and `127.0.0.3` to `NO_PROXY`. Only one gateway runs for each state folder, because two gateways that renew the same token can end a login. From the start of a gateway to its end, also while it opens no port, each other `agents-bunker gateway run` changes nothing and exits with 69. The message says to use the running gateway or to end it first. It also says that after the end of a gateway that the user started by hand, `agents-bunker gateway restart` starts the service.
+While the gateway runs, the gateway MUST listen on one port of its local address for each enabled service, and on no other network address. The local address is `127.0.0.2`, or `127.0.0.3` where the service file names it under `local_host`, as the file `github` does. The user documentation says that a user whose own network needs a proxy adds `127.0.0.2` and `127.0.0.3` to `NO_PROXY`. Only one gateway runs for each state folder, because two gateways that renew the same token can end a login. From the start of a gateway to its end, also while it opens no port, each other `agents-bunker gateway run` changes nothing and exits with 69. The message says to use the running gateway or to end it first. Where the service file of the gateway is there, it also says that after the end of a gateway that the user started by hand, `agents-bunker gateway restart` starts the service.
 
 #### Scenario: Another machine and another gateway
 
-- GIVEN GitHub is enabled on its port, and a gateway that the user started by hand runs
+- GIVEN GitHub is enabled on its port, and a gateway that the user started by hand runs, with no service file. In a second test, the service file is there
 - WHEN another machine opens that port on the network address of the host, and the user runs `agents-bunker gateway run` a second time, and once more after SIGKILL ended the gateway
-- THEN the connection is refused, and on the host, `127.0.0.3` answers and `127.0.0.1` does not. The second command exits with 69, and stderr names both ways out and `agents-bunker gateway restart`. The last one runs, and `gateway.lock` in the state folder has the mode 0600
+- THEN the connection is refused, and on the host, `127.0.0.3` answers and `127.0.0.1` does not. The second command exits with 69, and stderr names both ways out and no command, and in the second test, it also names `agents-bunker gateway restart`. The last one runs, and `gateway.lock` in the state folder has the mode 0600
 
-Verify: `cargo nextest run --test acceptance -E 'test(=gateway::one_local_port_per_service)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=gateway::one_local_port_per_service) | test(=gateway::second_gateway_names_the_restart)'`
 
 ### `gateway:credential-is-added-on-the-host` — The gateway replaces the credential of the client
 
@@ -142,7 +142,7 @@ The gateway MUST match each rule, and each path pattern of `upstreams`, against 
 
 - GIVEN a rule allows `/api/**`, and another one refuses `/api/tokens/**`
 - WHEN a client sends `GET /api//tokens/self`, then `GET /api%2Ftokens/self`, and then `GET /api/%5Ctokens/self`
-- THEN the answer to each is 403, the service received nothing, and `agents-bunker service explain` says `refused` for each
+- THEN the answer to each is 403, the service received nothing, and in a second test, `agents-bunker service explain` says `refused` for each
 
 #### Scenario: A project name with a slash
 
@@ -150,7 +150,7 @@ The gateway MUST match each rule, and each path pattern of `upstreams`, against 
 - WHEN a client sends `GET /projects/group%2Fproject/issues`
 - THEN the service receives the path with its slash still encoded, and answers for the project `group/project`
 
-Verify: `cargo nextest run --test acceptance -E 'test(=gateway::paths_match_after_decoding)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=gateway::paths_match_after_decoding) | test(=gateway::explain_reads_a_path_as_the_gateway_does)'`
 
 ### `gateway:hidden-body-is-refused` — A body that hides its content is refused
 
