@@ -58,6 +58,10 @@ jobs:
       # AppArmor profile, and the acceptance tests start bwrap in one.
       - name: Allow user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # A failure here tells at once that the runner allows no jail, before the
+      # acceptance tests fail one by one.
+      - name: Show bwrap and start one jail
+        run: nix develop --command bash -c 'set -e; command -v bwrap; bwrap --version; bwrap --unshare-all --ro-bind /nix /nix true'
       - name: Run the hooks of the commit stage
         run: nix develop --command just filter='--no-group local-only' check-commit
       - name: Run the hooks of the push stage

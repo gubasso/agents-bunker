@@ -449,7 +449,9 @@ impl Fixture {
     }
 
     pub fn search_path(&self) -> String {
-        let host = ["env", "bash", "git", "grep", "sed", "bwrap", "rclone"]
+        // The host supplies `git`, and its folder can hold an old `bwrap`. It comes
+        // last, so that each tool of the devshell wins.
+        let host = ["env", "bash", "grep", "sed", "bwrap", "rclone", "git"]
             .map(|name| host_tool(name).parent().expect("a folder").to_owned());
         let mut folders = vec![self.bin.clone(), test_tools()];
         folders.extend(host);

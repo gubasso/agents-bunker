@@ -31,6 +31,8 @@ These jobs run only in CI:
 - `dist-plan` and `dist-build` build the program of each supported system the way a release does. The aarch64 program needs an aarch64 runner.
 - `pr-title` checks the title of a pull request, which only the forge holds.
 
+The job `check` of CI also starts one plain jail before the hooks. This step proves only that the runner allows a jail.
+
 ## Tests
 
 - The unit tests are in `src/`, and the commit stage runs them.
