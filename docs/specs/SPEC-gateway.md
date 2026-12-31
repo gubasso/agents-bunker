@@ -118,13 +118,13 @@ Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=gateway
 
 ### `gateway:unknown-host-is-refused` — A request for an unknown host is refused
 
-If the name in the `Host` of a request is not `127.0.0.2`, not `127.0.0.3`, and not a name under `hosts` in its service file, then the gateway MUST answer 403 and send nothing to the service. The gateway compares the name without its port and without regard to case. The same holds for each request with the header `Origin` or `Sec-Fetch-Site`, with any value, because a browser sends them for a web page, and a page of any site could otherwise use the credential. Both checks come before the gateway adds a credential, for each service, and on a storage service also before the check of the login. The reason for one of these headers says that the gateway takes no request of a web page, and that a program on the host or in the session can send it, such as the server of the page. The user documentation says so for a page under development. It also says that an address that the user types into a browser and a desktop program that sends the headers of a browser get 403, and that a browser that sends neither header with a plain read still gets through.
+If the name in the `Host` of a request is not `127.0.0.2`, not `127.0.0.3`, and, on a Unix socket, not a name under `hosts` in its service file, then the gateway MUST answer 403 and send nothing to the service. The gateway compares the name without its port and without regard to case. The same holds for each request with the header `Origin` or `Sec-Fetch-Site`, with any value, because a browser sends them for a web page, and a page of any site could otherwise use the credential. On a port, no name under `hosts` passes, because a web page can send a request with such a name and with neither header. Both checks come before the gateway adds a credential, for each service, and on a storage service also before the check of the login. The reason for one of these headers says that the gateway takes no request of a web page, and that a program on the host or in the session can send it, such as the server of the page. The user documentation says so for a page under development. It also says that an address that the user types into a browser and a desktop program that sends the headers of a browser get 403, and that a browser that sends neither header with a plain read still gets through.
 
 #### Scenario: A client that names another server
 
-- GIVEN in the test of a foreign host, a service file with no `hosts`, and in the test of the names under `hosts`, one that lists `api.example.com` there
-- WHEN in the test of a foreign host, a client sends an allowed read with the host `other.example.com`, and then one with `127.0.0.2` and one with `127.0.0.3`, each with and without a port. In the test of the names under `hosts`, it sends one with the host `api.example.com`, and one with the host `other.example.com`
-- THEN the answer to each request with the host `other.example.com` is 403, and the service received none of them. Each other read passes
+- GIVEN in the test of a foreign host, a service file with no `hosts`, and in the test of the names under `hosts`, one that lists `api.example.com` there and sets `socket`
+- WHEN in the test of a foreign host, a client sends an allowed read with the host `other.example.com` and with neither `Origin` nor `Sec-Fetch-Site`, and then one with `127.0.0.2` and one with `127.0.0.3`, each with and without a port. In the test of the names under `hosts`, it sends one with the host `api.example.com` and one with the host `other.example.com` on the socket, and then one with the host `api.example.com` on the port of the service
+- THEN the answer to each request with the host `other.example.com`, and to the one with `api.example.com` on the port, is 403, and the service received none of them and no credential with them. Each other read passes
 
 #### Scenario: A web page sends a request
 
@@ -268,7 +268,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=gateway::one_port_serves_
 
 ### `gateway:service-can-have-a-socket` — A service can also have a Unix socket
 
-Where a service file sets `socket`, the gateway MUST also serve that service on a Unix socket of the user, with the same decisions as on its port. The jail shows the socket of each enabled service with `client_settings`, and of no other one.
+Where a service file sets `socket`, the gateway MUST also serve that service on a Unix socket of the user, with the same decisions as on its port, except for the names under `hosts`, by `gateway:unknown-host-is-refused`. The jail shows the socket of each enabled service with `client_settings`, and of no other one.
 
 #### Scenario: The gateway restarts during a session
 

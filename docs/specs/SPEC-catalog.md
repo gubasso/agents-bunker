@@ -112,4 +112,10 @@ If a catalog file in use or an agent file holds an error, then the program MUST 
 - WHEN the user runs `agents-bunker run -- true`
 - THEN the exit code is 78, and stderr names the file, line 3, and the key
 
-Verify: `cargo nextest run --test acceptance -E 'test(=catalog::broken_entry_is_named)'`
+#### Scenario: Host names with no socket
+
+- GIVEN the configuration enables the service of a user file that lists `api.example.com` under `hosts` and has no `socket`
+- WHEN the user runs `agents-bunker doctor config`, then again with `socket = false` in the file, and then with `socket = true`
+- THEN the first two exit codes are 78, and each output names the file and the line of `hosts`, and says that `hosts` counts only with a socket. The third exit code is 0
+
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=catalog::broken_entry_is_named) | test(=catalog::hosts_with_no_socket_is_an_error)'`
