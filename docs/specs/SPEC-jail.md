@@ -152,7 +152,13 @@ Where a line of `jail.show` or of a catalog file under `show` names, with no wil
 - WHEN a session starts in `foo`, and then again with `!~/data/` as the last line, and a command runs `git status`. A third session starts like the second one, but the caller sets 3100 more variables. A fourth one starts like the second one, but in `~/Projects/a.ws/a`
 - THEN the first exit code is 78, and stderr names the number and says to hide a folder in place of its files. The second session starts, the output names `.env` as changed, and the file on the host has its content. The third exit code is 78, and stderr names the number of variables. The fourth one is 78 too, and stderr names `~/Projects/a.ws` with the number there and says to delete or move what does not belong there
 
-Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=jail::user_extends_the_layout) | test(=jail::closed_files_stay_closed_in_a_writable_folder) | test(=jail::hidden_part_and_a_pattern_have_a_way_back) | test(=jail::tracked_file_can_be_hidden_and_too_many_files_cannot)'`
+#### Scenario: Two closed paths in one folder
+
+- GIVEN `jail.write` is `["~/work/"]`, `jail.show` is `["!*.key"]`, and `~/work/sub` holds `a.key`. In the first session, nothing else in `sub` is closed, and in the second one, `!*.pem` also hides `b.pem` there. In each of the next four, one more path in `sub` is closed: the folder `p` by `jail.protected`, the file `z` or the file `a` by its path in a `!` line of `jail.show`, or the file `x/y/run.sh` by one of `jail.write`. The seventh one starts in the project `~/Projects/foo` with the repository `lib` in it, which holds the file `private`, `~/Projects/foo/lib/` in `jail.write`, and `!~/Projects/foo/lib/private` in `jail.show`. The last one has `["~/.local"]` as `jail.write` and `["!agents-bunker"]` as `jail.show`, and a stored token and a login of the sessions exist
+- WHEN a command in each of the first six reads `sub/a.key`, writes to it, creates `sub/new`, and then renames `sub`. In the seventh one, a command writes to `lib/.git/config` and to a new file in `lib/.git/hooks`, and in the last one, a plain command reads the token and the login and writes to both
+- THEN no read shows the content of `a.key`, each write to it fails, the new file is on the host, and only the first two renames pass, so it then stands in the renamed folder. Both writes in `lib/.git` fail, and each read of the token and the login fails. On the host, `a.key`, `lib/.git/config`, the token, and the login are unchanged, and `hooks` has no new file
+
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=jail::user_extends_the_layout) | test(=jail::closed_files_stay_closed_in_a_writable_folder) | test(=jail::hidden_part_and_a_pattern_have_a_way_back) | test(=jail::tracked_file_can_be_hidden_and_too_many_files_cannot) | test(=jail::closed_path_stays_closed_beside_another_one)'`
 
 ### `jail:missing-path-is-handled-by-its-kind` — A missing path is handled by its kind
 
@@ -220,15 +226,9 @@ The lines of `write` that open a projects folder itself or a path inside it, exc
 
 #### Scenario: A renamed parent folder
 
-- GIVEN `~/.local/state/foo` is writable and holds `a`, and `~/.local/state/foo/a/run` is protected and missing. A tool file in use opens `~/.tool/` for writing, `jail.write` is `["~/.tool/prod/"]`, `jail.show` is `["!*.key"]`, and `~/.tool/prod/keys` holds `a.key`
-- WHEN a command writes to `~/.local/state/foo`, renames `~/.local/state/foo/a`, writes to `~/.local/state/foo/a/run`, and moves `~/.tool/prod/keys` to `~/.tool/keys`
-- THEN the first write passes, the rename and the second write fail, and no session can read `a.key`
-
-#### Scenario: A renamed folder above a read-only one
-
-- GIVEN `jail.write` is `["/demo/", "!hooks"]`, `jail.show` is `["/demo/sub/hooks/"]`, and `/demo/sub/hooks` exists
-- WHEN an agent renames `/demo/sub`, and then writes a new `/demo/sub/hooks/h`
-- THEN both fail, and the host has no such file
+- GIVEN `~/.local/state/foo` is writable and holds `a`, and `~/.local/state/foo/a/run` is protected and missing. A tool file in use opens `~/.tool/` for writing, `jail.write` is `["~/.tool/prod/"]`, `jail.show` is `["!*.key"]`, and `~/.tool/prod/keys` holds `a.key`. In the second part, `jail.write` is `["/demo/", "!hooks"]`, `jail.show` is `["/demo/sub/hooks/"]`, and `/demo/sub/hooks` exists
+- WHEN a command writes to `~/.local/state/foo`, renames `~/.local/state/foo/a`, writes to `~/.local/state/foo/a/run`, and moves `~/.tool/prod/keys` to `~/.tool/keys`. In the second part, an agent renames `/demo/sub`, and then writes a new `/demo/sub/hooks/h`
+- THEN the first write passes, the rename and the second write fail, and no session can read `a.key`. In the second part, both fail, and the host has no such file
 
 #### Scenario: A listed path that is a link
 
