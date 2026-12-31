@@ -22,7 +22,7 @@
     };
     # sdd, the documentation tool, with the same follows.
     spec-driven-docs = {
-      url = "github:gubasso/spec-driven-docs/v0.20.3";
+      url = "github:gubasso/spec-driven-docs/v0.20.4";
       inputs = {
         nixpkgs.follows = "nixpkgs";
         release-kit.follows = "release-kit";
