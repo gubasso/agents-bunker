@@ -109,10 +109,10 @@ A project name can end in `/*` to list every project of an owner, also one with 
 #### Scenario: A path below a refused project
 
 - GIVEN a rule of the service `work` with the action `delete` has the path `/repos/{project}`. `delete` is `true` for `acme/*` and for `acme/foo/hooks/2`, and `false` for `acme/foo` and for `acme/bar/*`
-- WHEN a client sends a `DELETE` to `/repos/acme/foo/hooks/1`, to `/repos/Acme/Foo.git/hooks/1`, to `/repos/acme/bar.git/hooks/1`, to `/repos/acme/foo/hooks/2`, and to `/repos/acme/foobar/hooks/1`. Then the user runs `agents-bunker service explain` for the first request
-- THEN the first three answers are 403, and the service received only the other two requests. The output says `refused`, and it names `services.work.projects."acme/foo".allow.delete`, as the first two reasons do. The third reason names `services.work.projects."acme/bar/*".allow.delete`
+- WHEN a client sends a `DELETE` to `/repos/acme/foo/hooks/1`, to `/repos/Acme/Foo.git/hooks/1`, to `/repos/acme/bar.git/hooks/1`, to `/repos/acme/foo/hooks/2`, and to `/repos/acme/foobar/hooks/1`. In the test of `explain`, the user only runs `agents-bunker service explain` for the first request
+- THEN the first three answers are 403, and the service received only the other two requests. The first two reasons name `services.work.projects."acme/foo".allow.delete`, and the third one names `services.work.projects."acme/bar/*".allow.delete`. In the test of `explain`, the output says `refused`, and it names `services.work.projects."acme/foo".allow.delete`
 
-Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=services::writes_need_a_listed_project) | test(=services::change_of_two_projects_needs_both) | test(=services::refusal_holds_below_a_project)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=services::writes_need_a_listed_project) | test(=services::change_of_two_projects_needs_both) | test(=services::refusal_holds_below_a_project) | test(=services::explain_names_the_refused_project)'`
 
 ### `services:git-servers-over-ssh-are-served` — A git server over SSH is served with no key in the jail
 
