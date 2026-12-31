@@ -57,7 +57,7 @@ impl Agent {
         fx.script(
             format!("bin/{command}"),
             &format!(
-                "#!/bin/sh\nfor prompt; do :; done\nstate={inside}\necho \"$prompt\" >> \"$state/prompts\" || exit 1\n\
+                "#!/bin/sh\nfor prompt; do :; done\nstate={inside}\nprintf '%s\\n' \"$prompt\" >> \"$state/prompts\" || exit 1\n\
                  echo \"answer $(grep -c . \"$state/prompts\")\"\n\
                  case $prompt in \"!\"*) eval \"${{prompt#?}}\" ;; esac\n"
             ),

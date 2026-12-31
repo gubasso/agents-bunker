@@ -623,7 +623,12 @@ fn limit_of_a_command_holds_after_the_end_of_the_start() {
             .split_whitespace()
             .map(|id| id.parse().expect("a number"));
         let processes: Vec<u32> = processes.collect();
-        assert!(runs(&processes), "no command runs");
+        // A process that changes into another program has no command line for a
+        // moment. After both changed into `sleep`, only an ended one has none.
+        until(LIMIT, "both processes sleep", || {
+            let mut texts = processes.iter().map(|&id| process_file(id, "cmdline"));
+            texts.all(|text| text == "sleep\n80\n").then_some(())
+        });
         if name == "HUP" {
             // A closed terminal sends it to the whole group.
             let group = Pid::from_child(&start.0);

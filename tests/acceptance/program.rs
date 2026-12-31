@@ -273,19 +273,19 @@ for path in ["0", "1", "2", "/dev/tty"]:
     print("asked", place, result, flush=True)
 "#;
 
-/// Waits for the signal of a new window size, and prints the size.
+/// Prints each new size of the window, and ends at the size of the test. `stty`
+/// sets the rows and the columns with two calls, so a size between them can show.
 const LISTENS: &str = r#"
 import os, signal
 
-def resized(*_):
+# A blocked signal waits for the next look, so none gets lost between two looks.
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGWINCH})
+print("it listens", flush=True)
+size = None
+while size != (123, 41):
+    signal.sigwait({signal.SIGWINCH})
     size = os.get_terminal_size(0)
     print("now", size.lines, "by", size.columns, flush=True)
-    os._exit(0)
-
-signal.signal(signal.SIGWINCH, resized)
-print("it listens", flush=True)
-while True:
-    signal.pause()
 "#;
 
 /// VERIFIES program:terminal-takes-no-input-from-the-jail
