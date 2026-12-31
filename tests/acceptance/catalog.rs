@@ -443,7 +443,6 @@ fn broken_entry_is_named() {
 
 /// VERIFIES catalog:broken-entry-is-named
 #[test]
-#[ignore = "proves that host names with no socket are an error of the file; needs the check of `hosts` in a service file"]
 fn hosts_with_no_socket_is_an_error() {
     let fx = Fixture::new();
     let (_, token) = token_file(&fx, "demo");
@@ -468,6 +467,30 @@ fn hosts_with_no_socket_is_an_error() {
             .names_line(5);
     }
     doctor("socket = true\n").exits(0);
+}
+
+/// VERIFIES catalog:broken-entry-is-named
+#[test]
+fn pattern_with_two_projects_is_an_error() {
+    let fx = Fixture::new();
+    let doctor = |path: &str| {
+        let rule = format!(
+            "[[rules]]\naction = \"read\"\nmethods = [\"GET\"]\npath = \"{path}\"\nreason = \"Open\"\n"
+        );
+        let demo = service(&fx, "demo", "http://demo.example", "", &rule);
+        fx.config(&demo.table);
+        let file = fx.read("~/.config/agents-bunker/services/demo.toml");
+        let line = file.lines().position(|line| line.contains(path));
+        let outcome = fx.ab(&["doctor", "config"]).go();
+        (outcome, line.expect("the pattern") + 1)
+    };
+
+    let (outcome, line) = doctor("/projects/{project}/links/{project}");
+    outcome
+        .exits(78)
+        .says(&["services/demo.toml", "{project}", "one time"])
+        .names_line(line);
+    doctor("/projects/{project}/links/*").0.exits(0);
 }
 
 /// VERIFIES catalog:broken-entry-is-named

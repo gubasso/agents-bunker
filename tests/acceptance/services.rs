@@ -1,5 +1,6 @@
 //! The tests of `SPEC-services.md`.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
@@ -8,7 +9,7 @@ use serde_json::{Value, json};
 use crate::support::Fixture;
 use crate::support::fixture::{Outcome, RAN, RUNS};
 use crate::support::forge::{Forge, shipped_file};
-use crate::support::http::{Answer, Server, get, send_json};
+use crate::support::http::{Answer, Server, get, send, send_json};
 use crate::support::secure::StorageHost;
 use crate::support::service::{DEMO, demo, demo_server, service, settings, token_file};
 use crate::support::ssh::{SshServer, make_key};
@@ -166,7 +167,7 @@ fn value_that_the_user_can_leave_out_takes_its_line_along() {
 
 /// VERIFIES services:each-action-is-a-setting
 #[test]
-#[ignore = "proves that a push passes only in the project that allows it; needs git and the project permissions in the gateway"]
+#[ignore = "proves that a push passes only in the project that allows it; needs git through the gateway and the project permissions"]
 fn each_action_is_a_setting() {
     let fx = Fixture::new();
     let forge = Forge::github(&fx);
@@ -175,7 +176,7 @@ fn each_action_is_a_setting() {
         "{}[services.github.projects.\"acme/foo\".allow]\npush = true\n[services.github.projects.\"acme/bar\"]\n",
         forge.table
     ));
-    let gateway = fx.gateway(&[forge.port]);
+    let _gateway = fx.gateway(&[forge.port]);
     let push = |name: &str| {
         let origin = format!("https://github.com/acme/{name}.git");
         let clone = forge.clone(
@@ -194,16 +195,37 @@ fn each_action_is_a_setting() {
     fails(push("bar")).stderr_says(&["services.github"]);
     assert_ne!(forge.branch(&fx, "acme/foo", "new"), "");
     assert_eq!(forge.branch(&fx, "acme/bar", "new"), "");
-    drop(gateway);
+}
 
-    // A setting also refuses in general what the service file allows.
+/// VERIFIES services:each-action-is-a-setting
+#[test]
+fn setting_refuses_what_the_file_allows() {
+    const COMMENTS: &str = r#"[actions.comments]
+default = true
+listed_only = true
+covers = "Write a comment"
+
+[[rules]]
+action = "comments"
+methods = ["POST"]
+path = "/repos/{project}/issues/*/comments"
+reason = "A comment is daily work"
+"#;
+    let fx = Fixture::new();
     let server = demo_server();
     let demo = demo(&fx, &server);
+    // A file of the user takes the place of the shipped one with this name.
+    let github = service(&fx, "github", &server.url, "", COMMENTS);
     fx.config(&format!(
-        "{}allow = {{ read = false }}\n[services.demo.projects.\"acme/foo\"]\nallow = {{ notes = false }}\n[services.demo.projects.\"acme/bar\"]\n",
-        demo.table
+        "{}allow = {{ read = false }}\n[services.demo.projects.\"acme/foo\"]\nallow = {{ notes = false }}\n[services.demo.projects.\"acme/bar\"]\n{}allow = {{ comments = false }}\n[services.github.projects.\"acme/foo\"]\n",
+        demo.table, github.table
     ));
-    let _gateway = fx.gateway(&[demo.port]);
+    let _gateway = fx.gateway(&[demo.port, github.port]);
+    let comment = "/repos/acme/foo/issues/1/comments";
+    send_json("POST", github.port, comment, &json!({}))
+        .is(403)
+        .says(&["services.github.allow.comments"]);
+    assert_eq!(server.lines(), [""; 0]);
     get(demo.port, "/api/a")
         .is(403)
         .says(&["services.demo.allow.read"]);
@@ -254,7 +276,6 @@ fn reads_pass_by_default() {
 
 /// VERIFIES services:writes-need-a-listed-project
 #[test]
-#[ignore = "proves that a write passes only for a listed project; needs the project permissions in the gateway"]
 fn writes_need_a_listed_project() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -293,13 +314,13 @@ allow = {{ notes = false }}
     write("acme/foo", "commits").is(200);
     write("acme/bar", "commits").is(403);
     write("acme/bar", "notes").is(403);
-
-    change_of_two_projects_needs_both();
 }
 
-/// Sends a change that two rules name, each one with the project of its field.
-#[track_caller]
+/// VERIFIES services:writes-need-a-listed-project
+#[test]
+#[ignore = "proves that a change of two projects needs both of them in the list; needs GraphQL rules, a project lookup, and the project permissions in the gateway"]
 fn change_of_two_projects_needs_both() {
+    // Two rules name the same change, each one with the project of its field.
     let fx = Fixture::new();
     let server = demo_server();
     let rules: String = ["itemId", "otherItemId"]
@@ -763,7 +784,7 @@ fn client_file_is_in_the_jail_only() {
 /// VERIFIES services:session-gets-only-enabled-services
 /// VERIFIES gateway:one-local-port-per-service
 #[test]
-#[ignore = "proves that a session gets the local address that the service file picks; needs `local_host` with the two addresses"]
+#[ignore = "proves that a session gets the local address that the service file picks; needs the git address and the variables of a service in the session"]
 fn session_gets_the_local_address_of_the_service_file() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -1254,13 +1275,12 @@ fn one_service_sets_the_client() {
 
 /// VERIFIES services:project-names-compare-loosely
 #[test]
-#[ignore = "proves that the case and `.git` in a project name avoid no permission; needs the project permissions in the gateway"]
 fn project_names_compare_loosely() {
     let fx = Fixture::new();
     let server = demo_server();
     let demo = demo(&fx, &server);
     fx.config(&format!(
-        "{}allow = {{ push = true }}\n[services.demo.projects.\"acme/foo\"]\nallow = {{ push = false }}\n[services.demo.projects.\"Acme/Bar\"]\n",
+        "{}[services.demo.projects.\"acme/*\"]\nallow = {{ push = true }}\n[services.demo.projects.\"acme/foo\"]\nallow = {{ push = false }}\n[services.demo.projects.\"Acme/Bar\"]\n",
         demo.table
     ));
     let _gateway = fx.gateway(&[demo.port]);
@@ -1274,7 +1294,14 @@ fn project_names_compare_loosely() {
         .status
     };
 
-    for spelling in ["acme/foo", "Acme/Foo.git", "ACME/FOO", "acme/foo.git"] {
+    for spelling in [
+        "acme/foo",
+        "Acme/Foo.git",
+        "ACME/FOO",
+        "acme/foo.git",
+        "acme/foo/.git",
+        "acme/foo.git.git",
+    ] {
         assert_eq!(push(spelling), 403, "{spelling}");
     }
     assert_eq!(server.lines(), [""; 0]);
@@ -1282,6 +1309,139 @@ fn project_names_compare_loosely() {
         assert_eq!(push(spelling), 200, "{spelling}");
     }
 }
+
+/// VERIFIES services:writes-need-a-listed-project
+/// VERIFIES services:project-names-compare-loosely
+#[test]
+fn refusal_holds_below_a_project() {
+    const READ: &str = "services.work.projects.\"acme/foo\".allow.read";
+    const BAR: &str = "services.work.projects.\"acme/bar/*\".allow.delete";
+    let fx = Fixture::new();
+    let (server, second) = (demo_server(), demo_server());
+    // Each service allows `acme/*` and has its own further settings.
+    let services = [
+        ("work", &server, &WORK[..]),
+        ("spelled", &second, &[("Acme/Foo.git", false)]),
+        (
+            "starred",
+            &second,
+            &[("acme/foo", false), ("acme/foo/*", true)],
+        ),
+    ]
+    .map(|(name, server, settings)| deletes(&fx, name, server, settings));
+    let ports = services.each_ref().map(|(port, _)| *port);
+    fx.config(&services.map(|(_, table)| table).concat());
+    let _gateway = fx.gateway(&ports);
+    let [work, spelled, starred] = ports;
+    let delete = |port: u16, name: &str| send("DELETE", port, &format!("/repos/{name}"), &[], "");
+
+    for port in [work, spelled] {
+        for name in SPELLINGS {
+            let deeper = format!("{}/hooks/1", name.trim_end_matches('/'));
+            delete(port, name).is(403).says(&["allow.delete"]);
+            delete(port, &deeper).is(403).says(&["allow.delete"]);
+        }
+    }
+    // A `true` holds only for the name as the user wrote it.
+    for (port, name, reason) in [
+        (work, "acme/foo/hooks/1", FOO),
+        (work, "Acme/Foo.git/hooks/1", FOO),
+        (work, "acme/foo.git/hooks/2", FOO),
+        (work, "acme/bar/hooks/1", BAR),
+        (work, "acme/bar.git/hooks/1", BAR),
+        (starred, "acme/foo", "allow.delete"),
+        (starred, "acme/foo.git/hooks/1", "allow.delete"),
+    ] {
+        delete(port, name).is(403).says(&[reason]);
+    }
+    get(work, "/repos/acme/foo/hooks/1").is(403).says(&[READ]);
+    for server in [&server, &second] {
+        assert_eq!(server.lines(), [""; 0]);
+    }
+
+    // Another project can start with the same letters.
+    for (port, name) in [
+        (work, "acme/foo/hooks/2"),
+        (work, "acme/foobar/hooks/1"),
+        (work, "Acme/baz"),
+        (spelled, "acme/foobar"),
+        (spelled, "Acme/bar"),
+        (starred, "acme/foo/hooks/1"),
+    ] {
+        delete(port, name).is(200);
+    }
+    assert_eq!((server.lines().len(), second.lines().len()), (3, 3));
+}
+
+/// VERIFIES services:writes-need-a-listed-project
+#[test]
+#[ignore = "proves that the user learns which refused project stands above a path; needs `service explain`"]
+fn explain_names_the_refused_project() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let (_, table) = deletes(&fx, "work", &server, &WORK);
+    fx.config(&table);
+    let address = format!("{}/repos/acme/foo/hooks/1", server.url);
+    fx.ab(&["service", "explain", "DELETE", &address])
+        .go()
+        .exits(0)
+        .says(&["refused", FOO]);
+    assert_eq!(server.lines(), [""; 0]);
+}
+
+/// The settings of the service `work`, beside the one for `acme/*`.
+const WORK: [(&str, bool); 3] = [
+    ("acme/foo", false),
+    ("acme/foo/hooks/2", true),
+    ("acme/bar/*", false),
+];
+
+/// The setting that refuses each path below `acme/foo`.
+const FOO: &str = "services.work.projects.\"acme/foo\".allow.delete";
+
+/// Writes the file of a service whose projects can be deleted and read, and gives its
+/// port and its table. The table allows `acme/*`, and then sets each further name.
+fn deletes(fx: &Fixture, name: &str, server: &Server, settings: &[(&str, bool)]) -> (u16, String) {
+    const DELETES: &str = r#"[actions.delete]
+default = false
+listed_only = true
+covers = "Each delete"
+
+[[rules]]
+action = "delete"
+methods = ["DELETE"]
+path = "/repos/{project}"
+reason = "A delete is the user's"
+
+[[rules]]
+action = "read"
+methods = ["GET"]
+path = "/repos/{project}"
+reason = "A read is open"
+"#;
+    let service = service(fx, name, &server.url, "", DELETES);
+    let mut table = service.table;
+    for (project, open) in [&[("acme/*", true)], settings].concat() {
+        let allow = format!("allow = {{ delete = {open}, read = {open} }}");
+        writeln!(table, "[services.{name}.projects.\"{project}\"]\n{allow}").expect("a text");
+    }
+    (service.port, table)
+}
+
+/// Other ways to write the name `acme/foo` in a path.
+const SPELLINGS: [&str; 11] = [
+    "acme/foo",
+    "acme/Foo",
+    "ACME/foo",
+    "acme/foo.git",
+    "acme/Foo.git/",
+    "Acme/Foo.git",
+    "acme/foo.git.git",
+    "acme/foo/.git",
+    "acme%2Ffoo",
+    "acme%2ffoo",
+    "acme/fo%6F",
+];
 
 /// VERIFIES services:ssh-server-is-verified
 #[test]

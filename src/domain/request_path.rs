@@ -21,6 +21,9 @@ const ESCAPED: &AsciiSet = &CONTROLS
     .add(b'|')
     .add(b'}');
 
+/// The most bytes of a decoded path. The search for its projects takes longer with each.
+const LONGEST: usize = 4096;
+
 /// A path after the decoding, with each `.` and `..` resolved.
 /// SATISFIES gateway:paths-match-after-decoding
 #[derive(Debug, PartialEq, Eq)]
@@ -39,7 +42,11 @@ impl CanonicalPath {
         if raw.contains(';') {
             return Err("its path has a `;`, so write it as `%3B`");
         }
-        Self::read(raw).ok_or("its path has no clear reading")
+        let path = Self::read(raw).ok_or("its path has no clear reading")?;
+        if path.matched.len() > LONGEST {
+            return Err("its path is longer than 4096 bytes");
+        }
+        Ok(path)
     }
 
     fn read(raw: &str) -> Option<Self> {
@@ -177,6 +184,25 @@ mod tests {
             "/x%2f..;word%2Fa",
         ] {
             assert!(CanonicalPath::new(raw).is_err(), "{raw}");
+        }
+    }
+
+    /// The limit is on the path that the rules see. So an escape, a second slash, and a
+    /// resolved `..` do not count.
+    #[test]
+    fn a_path_has_at_most_4_kib() {
+        for (part, count, passes) in [
+            ("a", 4095, true),
+            ("a", 4096, false),
+            ("%61", 4095, true),
+            ("%61", 4096, false),
+            ("//x/../a", 2048, true),
+            ("//x/../a", 2049, false),
+        ] {
+            let raw = format!("/{}", part.repeat(count));
+            let why = CanonicalPath::new(&raw).err();
+            let expected = (!passes).then_some("its path is longer than 4096 bytes");
+            assert_eq!(why, expected, "{part} {count}");
         }
     }
 

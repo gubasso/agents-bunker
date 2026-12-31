@@ -106,8 +106,7 @@ pub struct ServiceFile {
     pub url: Option<Address>,
     #[serde(default)]
     pub local_host: LocalHost,
-    #[serde(default)]
-    pub hosts: BTreeMap<String, String>,
+    pub hosts: Option<BTreeMap<String, String>>,
     #[serde(default)]
     pub socket: bool,
     #[serde(default)]
@@ -224,8 +223,6 @@ pub struct Rule {
     #[serde(default)]
     pub query: BTreeMap<String, String>,
     #[serde(default)]
-    pub headers: BTreeMap<String, String>,
-    #[serde(default)]
     pub body: Vec<String>,
     #[serde(default)]
     pub graphql: GraphQl,
@@ -238,7 +235,7 @@ pub struct Rule {
 impl Rule {
     /// Tells whether the rule reads more of a request than its method and its path.
     pub fn reads_more(&self) -> bool {
-        !(self.query.is_empty() && self.headers.is_empty() && self.body.is_empty())
+        !(self.query.is_empty() && self.body.is_empty())
             || self.graphql != GraphQl::default()
             || self.project != ProjectOfBody::default()
     }

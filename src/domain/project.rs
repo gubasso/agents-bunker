@@ -18,16 +18,36 @@ pub fn covers(listed: &str, project: &str) -> bool {
     })
 }
 
+/// Tells whether the refusal of a name holds for a project. It also holds for each longer name below it, such as `acme/foo/hooks/1`.
+pub fn shuts(listed: &str, project: &str) -> bool {
+    let (listed, project) = (bare(listed), bare(project));
+    let rest = project.strip_prefix(&listed);
+    covers(&listed, &project) || rest.is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// The part of a name that a project must have, so that the most exact name has
 /// the most letters.
 pub fn exactness(listed: &str) -> usize {
-    plain(listed).trim_end_matches('*').len()
+    bare(listed).trim_end_matches('*').len()
 }
 
-/// A name as another one compares with it.
+/// A name with no capitals, and with no `/` and no `.git` at its end.
 fn plain(name: &str) -> String {
     let name = name.to_lowercase();
-    name.strip_suffix(".git").unwrap_or(&name).to_owned()
+    let mut name = without_end(&name);
+    while name != without_end(name) {
+        name = without_end(name);
+    }
+    name.to_owned()
+}
+
+/// A plain name with no `.git` at the end of each part. A server can read
+/// `acme/foo.git/hooks` as `acme/foo/hooks`.
+fn bare(name: &str) -> String {
+    let name = name.to_lowercase();
+    let parts = name.split('/').map(|part| part.trim_end_matches(".git"));
+    let parts: Vec<_> = parts.filter(|part| !part.is_empty()).collect();
+    parts.join("/")
 }
 
 /// The path of the address of an `origin`, without `.git`, or nothing where the
@@ -109,6 +129,14 @@ mod tests {
             ("acme/foo", "acme/foo", true),
             ("acme/foo", "Acme/Foo.git", true),
             ("Acme/Foo.git", "acme/foo", true),
+            ("acme/foo", "acme/foo/", true),
+            ("acme/foo", "acme/foo.git/", true),
+            ("acme/foo/", "acme/foo", true),
+            ("acme/foo", "acme/foo/.git", true),
+            ("acme/foo", "acme/foo.git.git", true),
+            ("acme/foo", "acme/foo/.git/.git/", true),
+            ("acme/foo", "acme/foo/hooks", false),
+            ("acme/foo/hooks", "acme/foo.git/hooks", false),
             ("acme/foo", "acme/foobar", false),
             ("acme/*", "acme/foo", true),
             ("ACME/*", "acme/group/foo", true),
@@ -119,6 +147,21 @@ mod tests {
             ("*", "acme/foo", false),
         ] {
             assert_eq!(covers(listed, project), expected, "{listed} {project}");
+        }
+        for (listed, project, expected) in [
+            ("acme/foo", "Acme/Foo/hooks/1", true),
+            ("acme/foo.git", "acme/foo/hooks", true),
+            ("acme/foo", "acme/foo.git/hooks", true),
+            ("acme/foo", "acme/foo/.git/hooks", true),
+            ("acme/foo", "acme/foo/", true),
+            ("acme/foo.git/a", "acme/foo/a", true),
+            ("acme/foo/*", "acme/foo.git/a", true),
+            ("acme/foo/*", "acme/foo.git", false),
+            ("acme/foo", "acme/foobar", false),
+            ("acme/foo", "acme/foo.github/a", false),
+            ("acme/*", "acme/foo", true),
+        ] {
+            assert_eq!(shuts(listed, project), expected, "{listed} {project}");
         }
         assert!(exactness("acme/f") > exactness("acme/*"));
         assert!(exactness("acme/group/*") > exactness("acme/*"));

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use super::project::{covers, exactness};
+use super::project::{covers, exactness, shuts};
 
 /// The level of a value, from the highest to the lowest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -32,20 +32,24 @@ impl Level {
 
 /// Each place that sets a key, the highest level first, so the first one is in
 /// use. `tables` holds the value of each project table that sets the key, by the
-/// name of the table.
+/// name of the table. The value of a table that refuses also holds for each longer
+/// name below it, and it wins over a value of the same name that allows.
 /// SATISFIES config:most-specific-level-wins
 pub fn levels<'a, T>(
     project: Option<&str>,
-    tables: impl IntoIterator<Item = (&'a str, T)>,
+    tables: impl IntoIterator<Item = (&'a str, bool, T)>,
     user: Option<T>,
     default: Option<T>,
 ) -> Vec<(Level, T)> {
-    let mut of_project: Vec<(&str, T)> = tables
+    let mut of_project: Vec<(&str, bool, T)> = tables
         .into_iter()
-        .filter(|(table, _)| project.is_some_and(|project| covers(table, project)))
+        .filter(|(table, refuses, _)| {
+            let holds = if *refuses { shuts } else { covers };
+            project.is_some_and(|project| holds(table, project))
+        })
         .collect();
-    of_project.sort_by_key(|(table, _)| Reverse(exactness(table)));
-    let of_project = of_project.into_iter().map(|(_, value)| value);
+    of_project.sort_by_key(|(table, refuses, _)| (Reverse(exactness(table)), !refuses));
+    let of_project = of_project.into_iter().map(|(_, _, value)| value);
     of_project
         .map(|value| (Level::Project, value))
         .chain(user.map(|value| (Level::User, value)))
@@ -92,11 +96,12 @@ mod tests {
     #[test]
     fn the_most_specific_level_comes_first() {
         use Level::{Default, Project, User};
-        const TABLES: [(&str, u8); 4] = [
-            ("acme/*", 1),
-            ("Acme/Foo.git", 2),
-            ("other/*", 3),
-            ("acme/foo/deep", 4),
+        const TABLES: [(&str, bool, u8); 5] = [
+            ("acme/*", false, 1),
+            ("Acme/Foo.git", false, 2),
+            ("other/*", false, 3),
+            ("acme/foo/deep", false, 4),
+            ("shut/foo", true, 5),
         ];
         for (project, user, default, expected) in [
             // The general context has no project.
@@ -115,6 +120,14 @@ mod tests {
                 None,
                 Some(9),
                 &[(Project, 1), (Default, 9)],
+            ),
+            // Only a table that refuses holds for the names below it.
+            (Some("acme/foo/a"), None, None, &[(Project, 1)]),
+            (
+                Some("shut/foo/a/b"),
+                Some(8),
+                None,
+                &[(Project, 5), (User, 8)],
             ),
             // A project that no table covers.
             (Some("nope/foo"), Some(8), None, &[(User, 8)]),

@@ -1,7 +1,7 @@
 //! The way of a request to its service, and of the answer back.
 
-use std::iter;
 use std::time::Duration;
+use std::{io, iter};
 
 use http_body_util::{Either, Full};
 use hyper::body::{Bytes, Incoming};
@@ -10,6 +10,7 @@ use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::http::request::Parts;
 use hyper::{Request, Response, StatusCode, Uri, Version};
 use hyper_util::rt::TokioIo;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
@@ -51,6 +52,7 @@ pub async fn answer(service: &Served, request: Request<Incoming>) -> Response<An
 
 /// Decides a request, and sends it to the service with the credential.
 /// SATISFIES gateway:credential-is-added-on-the-host
+/// SATISFIES answers:answer-carries-no-login
 async fn pass(service: &Served, request: Request<Incoming>) -> Result<Response<Answer>, Own> {
     let (mut parts, body) = request.into_parts();
     let name = &service.name;
@@ -60,7 +62,7 @@ async fn pass(service: &Served, request: Request<Incoming>) -> Result<Response<A
     })?;
 
     remove_hop_by_hop(&mut parts.headers);
-    for name in ["authorization", "proxy-authorization", "cookie"] {
+    for name in ["authorization", "proxy-authorization", "cookie", "cookie2"] {
         parts.headers.remove(name);
     }
     for name in &service.remove {
@@ -76,12 +78,20 @@ async fn pass(service: &Served, request: Request<Incoming>) -> Result<Response<A
     parts.headers.insert(&service.header, credential.0);
 
     let answer = send(service, Request::from_parts(parts, body)).await;
-    let mut answer = answer.ok_or_else(|| {
-        let why = format!("the service {name} did not answer");
+    let mut answer = answer.map_err(|error| {
+        let tls = service.tls.as_ref();
+        let why = tls.and_then(|tls| tls.distrust(name, &error));
+        let why = why.unwrap_or_else(|| format!("the service {name} did not answer"));
         (StatusCode::BAD_GATEWAY, why)
     })?;
     remove_hop_by_hop(answer.headers_mut());
-    answer.headers_mut().remove(header::TRANSFER_ENCODING);
+    // A cookie of a login and a renewed token work without the gateway, so past each rule.
+    for name in ["transfer-encoding", "set-cookie", "set-cookie2"] {
+        answer.headers_mut().remove(name);
+    }
+    for name in service.remove.iter().chain([&service.header]) {
+        answer.headers_mut().remove(name);
+    }
     Ok(answer.map(Either::Right))
 }
 
@@ -98,7 +108,7 @@ fn decide(service: &Served, parts: &mut Parts) -> Result<Uri, String> {
     }
     let path = CanonicalPath::new(parts.uri.path())?;
     if let Some(why) = refusal(&service.rules, parts.method.as_str(), &path.matched) {
-        return Err(why.to_owned());
+        return Err(why);
     }
     let start = service.url.path().trim_end_matches('/');
     let mut target = format!("{start}{}", path.sent);
@@ -230,22 +240,36 @@ fn base64(text: &[u8]) -> String {
     made
 }
 
+/// A connection to a service, with TLS or without.
+trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
+
 /// Sends one request over a connection of its own, so what a broken one leaves
 /// there reaches no other request.
 /// SATISFIES gateway:service-that-is-down-gives-502
-async fn send(service: &Served, request: Request<Incoming>) -> Option<Response<Incoming>> {
-    let port = service.url.port_u16().unwrap_or(80);
-    let address = format!("{}:{port}", service.url.host()?);
+async fn send(service: &Served, request: Request<Incoming>) -> io::Result<Response<Incoming>> {
+    let host = service.url.host().unwrap_or_default();
+    let usual = if service.tls.is_some() { 443 } else { 80 };
+    let port = service.url.port_u16().unwrap_or(usual);
     let connect = async {
-        let stream = TcpStream::connect(address).await.ok()?;
-        http1::handshake(TokioIo::new(stream)).await.ok()
+        let stream = TcpStream::connect(format!("{host}:{port}")).await?;
+        Ok::<Box<dyn Stream>, io::Error>(match &service.tls {
+            Some(tls) => Box::new(tls.connect(host, stream).await?),
+            None => Box::new(stream),
+        })
     };
-    let (mut sender, connection) = timeout(CONNECT, connect).await.ok()??;
+    let stream = timeout(CONNECT, connect).await??;
+    let opened = http1::handshake(TokioIo::new(stream)).await;
+    let (mut sender, connection) = opened.map_err(io::Error::other)?;
     // It ends when the answer is sent, or when nobody reads it any more.
     tokio::spawn(connection);
-    let answer = sender.send_request(request).await.ok();
+    let answer = sender.send_request(request).await;
+    let answer = answer.map_err(io::Error::other)?;
     // Nobody asked for another protocol.
-    answer.filter(|it| it.status() != StatusCode::SWITCHING_PROTOCOLS)
+    if answer.status() == StatusCode::SWITCHING_PROTOCOLS {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(answer)
 }
 
 #[cfg(test)]
@@ -261,7 +285,7 @@ mod tests {
     use tokio::runtime::Builder;
 
     use super::*;
-    use crate::domain::decision::{Rule, pattern};
+    use crate::domain::decision::{Pattern, Permission, Rule};
 
     /// The heads and the bodies that a stand-in server got, and its address.
     struct Server(Arc<Mutex<Vec<String>>>, u16);
@@ -311,8 +335,16 @@ mod tests {
     fn served(port: u16, secret: &Path) -> Served {
         let rule = |path: &str, refusal: Option<&str>| Rule {
             methods: vec!["*".to_owned()],
-            path: pattern(path).expect("a pattern"),
-            refusal: refusal.map(str::to_owned),
+            path: Pattern::new(path).expect("a pattern"),
+            reason: refusal.unwrap_or_default().to_owned(),
+            permission: refusal.is_none().then(|| Permission {
+                setting: String::new(),
+                list: String::new(),
+                listed_only: false,
+                default: true,
+                user: None,
+                projects: Vec::new(),
+            }),
         };
         Served {
             name: "demo".to_owned(),
@@ -320,6 +352,7 @@ mod tests {
             url: format!("http://127.0.0.1:{port}/start/")
                 .parse()
                 .expect("an address"),
+            tls: None,
             host: format!("127.0.0.1:{port}").parse().expect("a value"),
             header: header::AUTHORIZATION,
             form: "Bearer {token}".to_owned(),
@@ -364,6 +397,86 @@ mod tests {
         stream.read_to_string(&mut answer).await.expect("an answer");
         gateway.abort();
         answer
+    }
+
+    #[test]
+    fn a_long_query_passes_with_the_longest_path() {
+        run(async {
+            let server = Server::start(DONE).await;
+            let (_folder, token) = token();
+            let path = format!("/api/{}", "a".repeat(4091));
+            for (target, expected) in [
+                (format!("{path}?{}", "b".repeat(9000)), "200"),
+                (format!("{path}a"), "403"),
+            ] {
+                let raw = format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.2\r\n\r\n");
+                let answer = exchange(served(server.1, &token), &raw).await;
+                assert_eq!(answer.get(9..12), Some(expected), "{answer}");
+            }
+            assert_eq!(server.seen().len(), 1);
+        });
+    }
+
+    /// VERIFIES answers:answer-carries-no-login
+    #[test]
+    fn no_renewed_token_reaches_the_client() {
+        const ANSWER: &str = "HTTP/1.1 200 OK\r\nauthorization: Bearer new-1\r\n\
+            X-Demo-Key: new-2\r\nx-demo-key: new-3\r\nAuthentication-Info: kept\r\n\
+            Trailer: Authorization, X-Demo-Key\r\nTransfer-Encoding: chunked\r\n\r\n\
+            4\r\ndone\r\n0\r\nAuthorization: Bearer new-4\r\nX-Demo-Key: new-5\r\n\r\n";
+        run(async {
+            let server = Server::start(ANSWER).await;
+            let (_folder, token) = token();
+            let raw = "GET /api/a HTTP/1.1\r\nHost: 127.0.0.2\r\nTE: trailers\r\n\
+                Connection: TE\r\n\r\n";
+            let answer = exchange(served(server.1, &token), raw).await.to_lowercase();
+            assert!(answer.starts_with("http/1.1 200 "), "{answer}");
+            assert!(answer.contains("authentication-info: kept"), "{answer}");
+            assert!(!answer.contains("new-"), "{answer}");
+        });
+    }
+
+    /// The cookie of the client goes, and the one of the credential takes its place.
+    /// VERIFIES gateway:credential-is-added-on-the-host
+    #[test]
+    fn a_credential_can_be_a_cookie() {
+        run(async {
+            let server = Server::start(DONE).await;
+            let (_folder, token) = token();
+            let mut service = served(server.1, &token);
+            service.header = header::COOKIE;
+            service.form = format!("session={TOKEN}");
+            let raw = "GET /api/a HTTP/1.1\r\nHost: 127.0.0.2\r\nCookie: own=1\r\n\r\n";
+            let answer = exchange(service, raw).await;
+            assert_eq!(answer.get(9..12), Some("200"), "{answer}");
+            let seen = server.seen().concat();
+            assert!(seen.contains("cookie: session=made-up\r\n"), "{seen}");
+            assert!(!seen.contains("own=1"), "{seen}");
+        });
+    }
+
+    /// VERIFIES answers:answer-carries-no-login
+    #[test]
+    fn no_cookie_reaches_the_client() {
+        const ANSWER: &str = "HTTP/1.1 103 Early Hints\r\nSet-Cookie: early=1\r\n\r\n\
+            HTTP/1.1 200 OK\r\nSet-Cookie: a=1\r\nset-cookie: b=2\r\nSet-Cookie2: c=3\r\n\
+            Trailer: Set-Cookie, X-Sum\r\nX-Kept: yes\r\nTransfer-Encoding: chunked\r\n\r\n\
+            4\r\ndone\r\n0\r\nSet-Cookie: late=1\r\nX-Sum: 1\r\n\r\n";
+        run(async {
+            let server = Server::start(ANSWER).await;
+            let (_folder, token) = token();
+            let raw = "GET /api/a HTTP/1.1\r\nHost: 127.0.0.2\r\nTE: trailers\r\n\
+                Connection: TE\r\nCookie: d=4\r\nCookie2: e=5\r\n\r\n";
+            let answer = exchange(served(server.1, &token), raw).await.to_lowercase();
+            assert!(answer.starts_with("http/1.1 200 "), "{answer}");
+            assert!(
+                answer.contains("x-kept: yes") && answer.contains("done"),
+                "{answer}"
+            );
+            assert!(!answer.contains("cookie"), "{answer}");
+            let seen = server.seen().concat().to_lowercase();
+            assert!(!seen.contains("cookie"), "{seen}");
+        });
     }
 
     /// VERIFIES gateway:ambiguous-request-is-refused

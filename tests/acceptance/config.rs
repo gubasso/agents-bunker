@@ -222,7 +222,6 @@ fn project_files_open_no_folder() {
 
 /// VERIFIES config:project-files-change-nothing
 #[test]
-#[ignore = "proves that a file in a project gives no permission in the gateway; needs the project permissions in the gateway"]
 fn project_files_change_nothing() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -334,7 +333,6 @@ fn session_cannot_change_the_configuration() {
 
 /// VERIFIES config:configuration-is-read-only-in-the-jail
 #[test]
-#[ignore = "proves that the gateway refuses a push after a session tried to allow it; needs the project permissions in the gateway"]
 fn configuration_is_read_only_in_the_jail() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/dots");
@@ -425,7 +423,6 @@ fn missing_folder_of_the_configuration_stops_the_start() {
 
 /// VERIFIES config:most-specific-level-wins
 #[test]
-#[ignore = "proves that the permission of a project wins over the general one; needs the project permissions in the gateway"]
 fn most_specific_level_wins() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -688,15 +685,21 @@ fn broken_change_keeps_the_last_good() {
     let server = demo_server();
     let demo = demo(&fx, &server);
     let good = format!(
-        "{}[services.demo.projects.\"acme/foo\"]\n[services.demo.projects.\"acme/bar\"]\nallow.notes = false\n",
+        "version = 1\n{}push_help = \"Ask Ada\"\n[services.demo.projects.\"acme/foo\"]\n[services.demo.projects.\"acme/bar\"]\nallow.notes = false\n",
         demo.table
     );
-    fx.config(&good);
-    let _gateway = fx.gateway(&[demo.port]);
+    let file = fx.write(FILE, &good);
+    let gateway = fx.gateway(&[demo.port]);
     let decisions = || [note(demo.port, "acme/foo"), note(demo.port, "acme/bar")];
     assert_eq!(decisions(), [200, 403]);
 
-    let broken = fx.config(&format!("{good}[jail]\nshow = [\"!~/open\n"));
+    let before = gateway.log();
+    // One save is one change, so the whole file comes at once.
+    let new = fx.write(
+        "~/.config/agents-bunker/new",
+        &format!("{good}[jail]\nshow = [\"!~/open\n"),
+    );
+    fs::rename(new, &file).expect("a new file");
 
     // A change needs up to 5 seconds, so a wrong one shows after that time.
     throughout(
@@ -704,11 +707,28 @@ fn broken_change_keeps_the_last_good() {
         "the decisions stay",
         || decisions() == [200, 403],
     );
+    let line = line_of(&fx, "~/open");
+    let path = file.to_str().expect("a path");
+    let log = gateway.log();
+    let new = log.strip_prefix(&before).expect("the log only grows");
+    assert_eq!(new.lines().count(), 1, "not one line: {new}");
+    let (start, end) = new.split_once(path).expect("the log names the file");
+    let rest = format!("{start} {end}");
+    let mut words = rest.split(|letter: char| !letter.is_ascii_alphanumeric());
+    assert!(words.any(|word| word == line.to_string()), "{new}");
+    // The error is the open quote.
+    let named = ["quote", "string", "\""]
+        .iter()
+        .any(|word| rest.contains(word));
+    assert!(named, "no error: {new}");
+    for value in ["~/open", "Ask Ada", "secrets/demo", "acme/"] {
+        assert!(!new.contains(value), "the log shows {value}: {new}");
+    }
     fx.ab(&["doctor", "config"])
         .go()
         .exits(78)
-        .says(&[broken.to_str().unwrap()])
-        .names_line(line_of(&fx, "~/open"));
+        .says(&[path])
+        .names_line(line);
 }
 
 /// VERIFIES config:jail-change-applies-to-the-next-session

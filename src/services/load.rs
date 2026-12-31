@@ -635,7 +635,7 @@ mod tests {
                     "rules = []\n",
                     "rules = [{ action = \"never\", methods = [\"GET\"], path = \"/{name}\", reason = \"A change\" }]\n",
                 ),
-                "services/a.toml:6 the value of `rules.path` is wrong: it must be a path pattern that starts with `/`, with no `{` and no `}` except in `{project}` and `{id}`",
+                "services/a.toml:6 the value of `rules.path` is wrong: it must be a path pattern that starts with `/`, with no `{` and no `}` except in `{project}` and in `{id}`, where `{project}` can stand only one time",
             ),
             (
                 "services",
@@ -650,6 +650,24 @@ mod tests {
                     project = { lookup = { method = \"Get\", path = \"/\", body = \"\", field = \"a\" } } }]\n",
                 ),
                 "services/a.toml:6 the value of `rules.project.lookup.method` is wrong: it must be an HTTP method in capitals",
+            ),
+            (
+                "services",
+                format!("{DEMO}hosts.\"b.example\" = \"/b\"\n"),
+                "services/a.toml:7 `hosts` counts only with a socket",
+            ),
+            (
+                "services",
+                format!("{DEMO}socket = false\nhosts = {{}}\n"),
+                "services/a.toml:8 `hosts` counts only with a socket",
+            ),
+            (
+                "services",
+                DEMO.replace(
+                    "rules = []\n",
+                    "rules = [{ action = \"read\", methods = [\"GET\"], path = \"/**\", reason = \"A read\", headers = {} }]\n",
+                ),
+                "services/a.toml:6 unknown key `rules.headers`",
             ),
             (
                 "services",

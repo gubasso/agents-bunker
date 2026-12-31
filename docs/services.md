@@ -6,12 +6,12 @@ The gateway is a local server on the host. A program sends its request to the ga
 
 The gateway serves a service that has all of these:
 
-- an `http://` address
+- an `https://` or an `http://` address
 - a service file with `credential.header` and `credential.form`, and with no `upstreams`, no `hosts`, and no `socket`
 - no `follow_redirects = true` in its service file
 - a token from a file, and not from a command, a `signing_key`, a `key`, or `rotate = true`
 
-Each other enabled service gets no port, and one line in the log of the gateway names it. A service with no `token` at all gets its port, and the gateway answers 503 until you name a file. The shipped service files have `https://` addresses, so the gateway does not serve them today.
+Each other enabled service gets no port, and one line in the log of the gateway names it. A service with no `token` at all gets its port, and the gateway answers 503 until you name a file. No shipped service file has a `credential.header` today, so the gateway serves none of them.
 
 A session gets the variables of `session.env` in the service file of each enabled service, with the local address in them. It gets no client file of a service yet. If a client reads its address only from such a file, give it the local address yourself.
 
@@ -32,7 +32,7 @@ With an `http://` address, the token crosses the network with no encryption. Use
    version = 1
    description = "The issue tracker of the team"
    port = 20001
-   url = "http://tracker.example:8080"
+   url = "https://tracker.example"
 
    [credential]
    header = "Authorization"
@@ -76,6 +76,43 @@ With an `http://` address, the token crosses the network with no encryption. Use
    agents-bunker doctor config
    ```
 
+## Allow an action
+
+Each rule of a service file names an action, and each action has a default there. The configuration changes it, for the whole service or for one project:
+
+```toml
+[services.demo.allow]
+notes = true
+
+[services.demo.projects."acme/foo"]
+
+[services.demo.projects."acme/*".allow]
+push = true
+
+[services.demo.projects."acme/bar".allow]
+push = false
+```
+
+The value of a project wins over the value of the service, and that one wins over the default. If more than one name covers a project, the longest name that sets the action wins. In the example, `push` passes for each project of `acme` except `acme/bar`.
+
+An action with `listed_only = true` passes only for a project that the configuration lists under `services.<name>.projects`. A table with no `allow` lists its project too, as for `acme/foo`. A name that ends in `/*` lists every project of an owner. Capitals and an end of `.git` do not count in the name of a project.
+
+The gateway takes the project from the place of `{project}` in the `path` of a rule. If a rule of such an action has no `{project}`, it refuses each request, because its project is unknown.
+
+A name can hold a slash. So with the pattern `/projects/{project}/files/**`, the path `/projects/acme/foo/files/a/files/b` can name `acme/foo` or `acme/foo/files/a`, and both must allow the request. So the gateway refuses a write where the path of a file repeats a word of the address, such as a folder `files`, and the longer name is not allowed. The same holds for a sign after `{project}` inside a segment, such as the `-` of `{project}-*`, where a later part of the path holds this sign.
+
+For a write, put a fixed word after `{project}`. With `{project}/**`, the path of `acme/foo` also names `acme`. So the gateway refuses each write there where `acme` is not allowed, and the reason names `acme`. Such a pattern also refuses a path with more than 64 segments from the start of the project on, also for a read. A pattern holds `{project}` only once.
+
+A pattern that ends in `{project}` matches each path below the project too, such as `acme/foo/hooks/1`. A value `false` for `acme/foo` also holds for each longer name below it, and only a longer name with a value of its own wins over it. A value `true` holds for the exact name only. Where a git server has both `acme/foo` and `acme/foo/bar`, the refusal of the first also holds for the second, and a setting that names the second opens it.
+
+A refusal for one project counts only for a request that names the project by its present name. A read with its number, where the service file has no lookup for it, a request with an old name after a rename, or a read that covers many projects, such as a search or a GraphQL query, does not name it. The sure way is a credential that cannot reach the project.
+
+A refusal also does not hold for a name with other signs that a service can possibly read as the same name. Examples are a dot, a space, or `%3B` at the end, and a letter in another Unicode form. So with `acme/*` allowed and `acme/foo` refused, such a name passes. The sure way is the same credential.
+
+In a service file of your own, a repository with an end behind the name of its project, such as `acme/foo.wiki`, is a project of its own. A refusal of `acme/foo` does not hold for it, so refuse that name too.
+
+In a service file of your own, open no address of Git LFS, such as a `POST` to an address that ends in `info/lfs/objects/batch`. An answer there can hold the token of the service itself, also for a download.
+
 ## Start the gateway
 
 Run this command in a terminal of the host. It needs no setup before it:
@@ -98,6 +135,23 @@ Each program and each user of the host can use an open port, and the gateway the
 
 If another program holds the port of a service, that service gets no port, and the log names it. Set a free `services.<name>.port`.
 
+## The certificate of a service
+
+For an `https://` address, the gateway checks the certificate of the service and its name. No setting turns this check off. A service that does not pass gets no byte of a request, and the client gets the answer 502 with the reason.
+
+The gateway trusts the certificate authorities of the host. For a service with an own authority, such as the GitLab server of a company, there are two ways:
+
+- Add the authority to the authorities of the host.
+- Name the authority in a variable at the start of the gateway. `SSL_CERT_FILE` names one PEM file, and `SSL_CERT_DIR` names a folder of such files.
+
+A variable replaces the authorities of the host. If it names only your own authority, the gateway trusts no other service. To keep both, set both variables. The place of the second file depends on your system:
+
+```bash
+SSL_CERT_DIR=~/certificates SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt agents-bunker gateway run
+```
+
+Keep such a file or folder where no session can write. The gateway reads the authorities only at its start.
+
 ## The token file
 
 The gateway reads the file again for each request, and it also reads a file that other users can read. With such a mode, each user of the host can read the token. No session can, because each session [hides the file](./jail.md#a-secret-file). To close the file, run `chmod go= <file>`.
@@ -108,10 +162,12 @@ In `credential.form`, `{token}` stands for the token. `{basic:<user>}` stands fo
 
 ## What the gateway refuses
 
-A request passes only where at least one rule matches it, and where the action of each matching rule is allowed. The gateway answers 403 to each other request, and the text names the service and the reason. These points can surprise you:
+A request passes only where at least one rule matches it, and where the action of each matching rule is allowed. The gateway answers 403 to each other request, and the text names the service and the reason. Where a setting of yours can allow the request, the text also names that setting. These points can surprise you:
 
-- A rule with an action that has `listed_only = true` refuses each request. So does a rule with `query`, `headers`, `body`, `graphql`, or `project`. The gateway does not read these parts yet.
+- A rule with `query`, `body`, `graphql`, or `project` refuses each request. The gateway does not read these parts yet.
+- A path can name more than one project, because the name of a project can hold a slash. The request then passes only if each of these projects allows it. The section on the [actions](#allow-an-action) gives an example.
 - A header of a client with a `_` in its name does not reach the service. The gateway removes it, because a service can read `_` as `-`.
+- A path has at most 4096 bytes, and it can name at most 64 projects. The length counts without the query, and after the gateway decoded the path and resolved each `.`, `..`, and double slash. The search for the projects of a path takes longer with each, and one gateway serves all sessions.
 - A path with a real backslash in a name does not pass, also not in its encoded form `%5C`. Some services read it as a slash.
 - The name in `Host` must be `127.0.0.2` or `127.0.0.3`. So a web page cannot reach a service through a name of its own.
 - A request with the header `Origin` or `Sec-Fetch-Site` does not pass, with any value. Browsers send these two headers, and the gateway takes no request of a web page. This also holds for a page that you develop, so let the server of the page send the request. An address that you type into a browser and a desktop program that sends the headers of a browser get 403 too. A browser that sends neither header with a plain read still gets through.
@@ -120,10 +176,13 @@ A request passes only where at least one rule matches it, and where the action o
 - The gateway refuses `CONNECT` and `TRACE`, whatever the rules say. A service can answer `TRACE` with the head of the request, and the client then reads the credential.
 - The gateway refuses a method with a small letter, such as `delete`, because some services read it as `DELETE`.
 - The gateway removes `Authorization`, `Proxy-Authorization`, and `Cookie` of the client, and each header under `credential.remove`.
+- The gateway removes `Set-Cookie` from each answer of a service, so a login with a cookie does not work through the gateway. An agent could otherwise take such a cookie and talk to the service directly, past each rule.
+- The gateway also removes the header under `credential.header`, and each header under `credential.remove`, from each answer. If a service sends a renewed token in another header of its answer, add the name of that header to `credential.remove` in your own copy of the service file.
+- The gateway does not look for a login in an address or in the body of an answer, so such a login reaches the client. One example is a signed address, which opens one file for a limited time. A download needs it. Another example is an answer of Git LFS.
 
 ## Answers of the gateway
 
-The answer 502 means that the service did not answer. The gateway waits 10 seconds for the connection to a service. It has no limit for the answer itself.
+The answer 502 means that the service did not answer, or that the gateway does not trust its [certificate](#the-certificate-of-a-service). The text names the reason. The gateway waits 10 seconds for the connection to a service, with TLS in this time. It has no limit for the answer itself.
 
 If a client opens a connection and sends no whole head of a request in 30 seconds, the gateway closes the connection with no answer. The same holds for the time between two requests on one connection.
 

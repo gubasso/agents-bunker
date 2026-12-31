@@ -13,7 +13,7 @@ To start a coding agent, read [Agents](./docs/agents.md).
 
 The command can write in the repository of that folder and reads the other projects. The rest of the home folder is not there. [The jail](./docs/jail.md) states what a session sees, how to open and close paths, and which risks remain. [Projects](./docs/projects.md) states what a session can write in your projects, and why git on the host is not safe there. [Tools](./docs/tools.md) states how a session uses uv, cargo, Nix, direnv, and other tools.
 
-`agents-bunker gateway run` starts the gateway in a terminal. It serves only services with an `http://` address today. [Services](./docs/services.md) states how to set one up, and what the gateway refuses.
+`agents-bunker gateway run` starts the gateway in a terminal. [Services](./docs/services.md) states which services it serves today, how to set one up, and what the gateway refuses.
 
 These parts of the configuration have no effect on a session yet:
 

@@ -1,5 +1,6 @@
 //! The tests of `SPEC-answers.md`.
 
+use std::fs;
 use std::io::Write as _;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -7,8 +8,12 @@ use std::time::Duration;
 use serde_json::json;
 
 use crate::support::broken::Broken;
+use crate::support::fixture::Gateway;
 use crate::support::forge::{Forge, carries};
-use crate::support::http::{Answer, LATE, Seen, Server, connect, get, try_send, until_closed};
+use crate::support::http::{
+    Answer, LATE, Seen, Server, connect, get, send, try_send, until_closed,
+};
+use crate::support::issuer::{APP, app_key};
 use crate::support::process::{LIMIT, throughout};
 use crate::support::secure::StorageHost;
 use crate::support::service::{DEMO, service, token_file};
@@ -263,4 +268,192 @@ fn broken_answer_stays_broken() {
         "nothing reaches the service",
         || whole.ended().len() == 2,
     );
+}
+
+/// A read of each file of a `StorageHost`.
+const FILES: &str = r#"
+[[rules]]
+action = "read"
+methods = ["GET"]
+path = "/file/**"
+reason = "A file is open"
+"#;
+
+/// VERIFIES answers:untrusted-server-gets-no-request
+#[test]
+fn server_with_an_own_authority_gets_the_request() {
+    let fx = Fixture::new();
+    let server = StorageHost::start(&fx, "from the service");
+    let demo = service(&fx, "demo", &server.url, "", FILES);
+    fx.config(&demo.table);
+    // Each file of the folder counts, with any name.
+    let folder = fx.mkdir("authorities");
+    fs::copy(&server.authority, folder.join("own.pem")).expect("a copy");
+
+    for (count, (variable, place)) in [
+        ("SSL_CERT_FILE", &server.authority),
+        ("SSL_CERT_DIR", &folder),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let start = fx.ab(&["gateway", "run"]).env(variable, place);
+        let _gateway = fx.gateway_with(start, &[demo.port]);
+        let dummy = [("authorization", "Bearer dummy")];
+        let reply = send("GET", demo.port, "/file/one", &dummy, "").is(200);
+        assert_eq!(reply.text(), "from the service");
+        let seen = server.seen();
+        assert_eq!(seen.len(), count + 1, "{variable}");
+        let (path, headers) = &seen[count];
+        assert_eq!(path, "/file/one");
+        let credential = format!("Bearer {}", demo.token);
+        assert!(headers.contains(&credential), "no credential");
+        assert!(!headers.contains("dummy"), "the one of the client");
+    }
+
+    // With both variables, the authorities of both count.
+    let other = StorageHost::start(&fx, "from the other service");
+    let second = service(&fx, "second", &other.url, "", FILES);
+    fx.config(&format!("{}{}", demo.table, second.table));
+    let folder = fx.mkdir("other-authorities");
+    fs::copy(&other.authority, folder.join("own.pem")).expect("a copy");
+    let start = fx
+        .ab(&["gateway", "run"])
+        .env("SSL_CERT_FILE", &server.authority)
+        .env("SSL_CERT_DIR", &folder);
+    let _gateway = fx.gateway_with(start, &[demo.port, second.port]);
+    for (port, text) in [
+        (demo.port, "from the service"),
+        (second.port, "from the other service"),
+    ] {
+        assert_eq!(get(port, "/file/one").is(200).text(), text);
+    }
+}
+
+/// VERIFIES answers:untrusted-server-gets-no-request
+#[test]
+fn untrusted_server_gets_no_request() {
+    let fx = Fixture::new();
+    let (servers, _gateway) = untrusted_servers(&fx);
+    for (port, name, server) in &servers {
+        get(*port, "/file/one").is(502).says(&[name, "certificate"]);
+        server.got_nothing();
+    }
+}
+
+/// VERIFIES answers:untrusted-server-gets-no-request
+#[test]
+#[ignore = "proves that the test of a service names a certificate that nobody trusts; needs `service test`"]
+fn service_test_names_an_untrusted_certificate() {
+    let fx = Fixture::new();
+    let (servers, _gateway) = untrusted_servers(&fx);
+    for (_, name, server) in &servers {
+        fx.ab(&["service", "test", name])
+            .go()
+            .exits(69)
+            .says(&[name, "certificate"]);
+        server.got_nothing();
+    }
+}
+
+/// Starts a gateway with two services whose certificates count for nothing. It
+/// trusts the authority of the second server only, and the certificate of that one
+/// is for another name.
+fn untrusted_servers(fx: &Fixture) -> ([(u16, &'static str, StorageHost); 2], Gateway) {
+    let unknown = StorageHost::start(fx, "a file");
+    let renamed = StorageHost::with_name(fx, "a file", "other.example");
+    let first = service(fx, "first", &unknown.url, "", FILES);
+    let second = service(fx, "second", &renamed.url, "", FILES);
+    // The request of `service test` is an allowed one too.
+    for name in ["first", "second"] {
+        let file = format!("~/.config/agents-bunker/services/{name}.toml");
+        let text = fx.read(&file).replace("/api/ping", "/file/one");
+        fx.write(&file, &text);
+    }
+    fx.config(&format!("{}{}", first.table, second.table));
+    let start = fx
+        .ab(&["gateway", "run"])
+        .env("SSL_CERT_FILE", &renamed.authority);
+    let gateway = fx.gateway_with(start, &[first.port, second.port]);
+    let servers = [
+        (first.port, "first", unknown),
+        (second.port, "second", renamed),
+    ];
+    (servers, gateway)
+}
+
+/// VERIFIES answers:untrusted-server-gets-no-request
+#[test]
+#[ignore = "proves that a renewal sends no secret to a server that nobody trusts; needs the renewal of tokens"]
+fn renewal_sends_no_secret_to_an_untrusted_server() {
+    let fx = Fixture::new();
+    let server = StorageHost::start(&fx, "{}");
+    let body = format!(
+        "[credential.renew]\nmethod = \"signed-exchange\"\nurl = \"{}/file/token\"\nissuer = \"{{settings.app}}\"\nevery = \"45m\"\ntoken_field = \"token\"\n{FILES}",
+        server.url
+    );
+    let port = service(&fx, "signs", &server.url, "settings = [\"app\"]", &body).port;
+    let (key, _) = app_key(&fx);
+    fx.config(&format!(
+        "[services.signs]\nport = {port}\nsigning_key = {{ file = \"{key}\" }}\nsettings.app = \"{APP}\"\n"
+    ));
+
+    // The request that the key signs is the secret. It goes out at the start.
+    let _gateway = fx.gateway(&[port]);
+    server.got_nothing();
+    // The service has no token then.
+    get(port, "/file/one").is(503);
+    server.got_nothing();
+}
+
+/// VERIFIES answers:answer-carries-no-login
+#[test]
+fn answer_carries_no_login() {
+    const LOGINS: [(&str, &str); 5] = [
+        ("Set-Cookie", "session=one; Path=/"),
+        ("Set-Cookie", "again=two; Path=/"),
+        ("Set-Cookie2", "old=three; Path=/"),
+        ("X-Token", "a new token"),
+        ("X-Renewed", "a newer token"),
+    ];
+    const KEPT: [(&str, &str); 2] = [("X-Other", "stays"), ("Authentication-Info", "stays")];
+    let fx = Fixture::new();
+    let server = Server::start(|_| {
+        let answer = Answer::text(200, "a file");
+        let headers = LOGINS.iter().chain(&KEPT);
+        headers.fold(answer, |answer, (name, value)| answer.with(name, value))
+    });
+    // The second service takes its own credential in a cookie.
+    let [token, cookie] = [
+        ("token", "header = \"X-Token\"\nremove = [\"X-Renewed\"]"),
+        ("cookie", "header = \"Cookie\""),
+    ]
+    .map(|(name, header)| {
+        let service = service(&fx, name, &server.url, "", FILES);
+        let file = format!("~/.config/agents-bunker/services/{name}.toml");
+        let text = fx.read(&file);
+        fx.write(&file, &text.replace("header = \"Authorization\"", header));
+        service
+    });
+    fx.config(&format!("{}{}", token.table, cookie.table));
+    let _gateway = fx.gateway(&[token.port, cookie.port]);
+    let read = |port: u16| send("GET", port, "/file/one", &[("Cookie", "a=b")], "").is(200);
+
+    for _ in 0..2 {
+        let reply = read(token.port);
+        for (name, _) in LOGINS {
+            assert_eq!(reply.header(name), "", "{name}");
+        }
+        for (name, value) in KEPT {
+            assert_eq!(reply.header(name), value, "{name}");
+        }
+    }
+    read(cookie.port);
+    let seen = server.seen();
+    assert_eq!(seen.len(), 3);
+    for seen in &seen[..2] {
+        assert_eq!(seen.header("cookie"), "");
+        assert_eq!(seen.header("x-token"), format!("Bearer {}", token.token));
+    }
+    assert_eq!(seen[2].header("cookie"), format!("Bearer {}", cookie.token));
 }

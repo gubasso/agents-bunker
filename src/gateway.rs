@@ -2,6 +2,7 @@
 
 mod forward;
 mod service;
+mod tls;
 
 use std::convert::Infallible;
 use std::io;
@@ -20,6 +21,7 @@ use tokio::runtime::Runtime;
 
 use self::forward::answer;
 use self::service::Served;
+use self::tls::Tls;
 use crate::adapters::bubblewrap::{Failure, create};
 use crate::context::Context;
 use crate::domain::key::printable;
@@ -76,9 +78,10 @@ fn state_folder(context: &Context<'_>) -> Result<PathBuf, AppError> {
 
 /// Opens the port of each enabled service. What does not open stops no other service.
 pub fn open(runtime: &Runtime, context: &Context<'_>, loaded: &Loaded) {
+    let tls = Tls::new(rustls_native_certs::load_native_certs().certs);
     for (name, service) in &loaded.config.services {
         let file = loaded.used.services.get(service.template(name));
-        let served = file.and_then(|file| Served::new(context, name, service, file));
+        let served = file.and_then(|file| Served::new(context, name, service, file, tls.as_ref()));
         let why = match served {
             None => "this version of the gateway does not serve its kind".to_owned(),
             Some(served) => match runtime.block_on(TcpListener::bind(served.local)) {
@@ -202,13 +205,15 @@ mod tests {
     #[test]
     fn a_port_of_another_program_stops_no_other_service() {
         const FOLDER: &str = "/h/.config/agents-bunker";
-        // The system picks each port, and the test frees all except the first.
-        let every = [2, 3, 2, 2, 2].map(|last| {
-            std::net::TcpListener::bind((Ipv4Addr::new(127, 0, 0, last), 0)).expect("a port")
+        // The system picks each port, and the test frees all except the first. With one
+        // address, no number comes twice, and the configuration takes none twice.
+        let every = [(); 5].map(|()| {
+            std::net::TcpListener::bind((Ipv4Addr::new(127, 0, 0, 2), 0)).expect("a port")
         });
-        let ports = every
+        let mut ports = every
             .each_ref()
             .map(|it| it.local_addr().expect("an address"));
+        ports[1].set_ip(Ipv4Addr::new(127, 0, 0, 3).into());
         let [taken, free @ ..] = every;
         drop(free);
         let service = |head: &str| {
@@ -255,8 +260,11 @@ mod tests {
         open(&runtime, &context, &loaded);
 
         let answers = |address: SocketAddr| TcpStream::connect(address).is_ok();
-        assert_eq!(ports.map(answers), [true, true, true, false, false]);
-        drop(taken);
-        assert!(!answers(ports[0]), "the port of another program is open");
+        assert_eq!(ports.map(answers), [true, true, true, true, false]);
+        taken.set_nonblocking(true).expect("a listener");
+        assert!(
+            taken.accept().is_ok(),
+            "the port of another program is open"
+        );
     }
 }

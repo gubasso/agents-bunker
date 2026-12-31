@@ -411,10 +411,12 @@ impl<'a> Listed<'a> {
         let projects = self.config.services.get(name);
         let tables = projects
             .into_iter()
-            .flat_map(|service| service.projects.keys())
-            .filter_map(|project| {
+            .flat_map(|service| &service.projects)
+            .filter_map(|(project, table)| {
                 let path = ["services", name, "projects", project, "allow", action];
-                Some((project.as_str(), self.file.place(&path, Level::Project)?))
+                let refuses = table.allow.get(action) == Some(&false);
+                let place = self.file.place(&path, Level::Project)?;
+                Some((project.as_str(), refuses, place))
             });
         let found = levels(self.scope.name_in(name), tables, user, default);
         found.into_iter().map(|(_, place)| place).collect()

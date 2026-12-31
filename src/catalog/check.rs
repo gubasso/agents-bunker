@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 
 use super::entries::{Catalog, Kind};
 use super::types::{AgentFile, CredentialList, NEVER, ServiceFile, ToolFile};
-use crate::domain::decision::{METHOD, METHODS, PATTERN, are_methods, is_method, pattern};
+use crate::domain::decision::{METHOD, METHODS, PATTERN, Pattern, are_methods, is_method};
 use crate::domain::document::Document;
 use crate::domain::problem::{Fault, Problem, Quoted};
 use crate::domain::text::{FolderName, PathText, VariableName, is_path};
@@ -316,6 +316,9 @@ impl CatalogFile for ServiceFile {
             value: None,
         };
         let mut found = wrong_variables(&["session", "env"], self.session.env.keys());
+        if self.hosts.is_some() && !self.socket {
+            found.push((at(&["hosts"]), Fault::NoSocket));
+        }
         if !is_method(&self.test.method) {
             found.push((at(&["test", "method"]), wrong(METHOD)));
         }
@@ -328,7 +331,7 @@ impl CatalogFile for ServiceFile {
             let is_right = lookup.is_none_or(|it| is_method(&it.method));
             for (key, is_right, expected) in [
                 (&["methods"][..], are_methods(&rule.methods), METHODS),
-                (&["path"], pattern(&rule.path).is_some(), PATTERN),
+                (&["path"], Pattern::new(&rule.path).is_some(), PATTERN),
                 (&["project", "lookup", "method"], is_right, METHOD),
             ] {
                 if !is_right {

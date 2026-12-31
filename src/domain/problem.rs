@@ -75,6 +75,8 @@ pub enum Fault {
     NoSsh,
     /// The file names an action that it does not have.
     NoAction,
+    /// The file has host names and no socket, where alone they count.
+    NoSocket,
     /// The name of the key is no path of a folder.
     NoFolder,
     /// The name of the key is no name of a project.
@@ -195,6 +197,7 @@ impl Problem {
                 format!("`{key}` has no use: the address of the service is not `ssh://`")
             }
             Fault::NoAction => format!("`{key}` names no action of the file"),
+            Fault::NoSocket => format!("`{key}` counts only with a socket"),
             Fault::NoFolder => format!("the last part of `{key}` must be {}", OfPath::ACCEPTED),
             Fault::NoProject => {
                 format!("the last part of `{key}` must be the name of a project, with no `:`")
@@ -219,6 +222,7 @@ impl Problem {
             } => format!("write `{name}` in place of the last part of `{key}`"),
             Fault::Unknown { instead: None } | Fault::NoToken => format!("remove `{key}`"),
             Fault::Missing => format!("add `{key}`"),
+            Fault::NoSocket => format!("add `socket = true`, or remove `{key}`"),
             Fault::NoEntry { .. } => {
                 "run `agents-bunker catalog list`, and write one of its names".to_owned()
             }

@@ -614,6 +614,226 @@ fn each_body_has_one_length(port: u16, service: &Raw) {
     });
 }
 
+/// Requires that a refusal names the project. The address of the request holds each
+/// name, so it does not count, and neither does a part of a longer name.
+#[track_caller]
+fn names_the_project(text: &str, path: &str, name: &str) {
+    let rest = text.replace(path, "");
+    let found = rest
+        .match_indices(name)
+        .any(|(at, _)| !rest[..at].ends_with('/') && !rest[at + name.len()..].starts_with('/'));
+    assert!(found, "{name} is not named: {text}");
+}
+
+/// VERIFIES gateway:unclear-request-is-refused
+#[test]
+fn path_with_two_projects_needs_both() {
+    const PUSHES: &str = r#"
+[[rules]]
+action = "push"
+methods = ["POST"]
+path = "/projects/{project}/commits/**"
+reason = "A push is the user's"
+
+[[rules]]
+action = "push"
+methods = ["POST"]
+path = "/repos/{project}"
+reason = "A push is the user's"
+"#;
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = service(&fx, "demo", &server.url, "", &format!("{DEMO}{PUSHES}"));
+    let allows = [
+        ("acme/*", true),
+        ("acme/foo", false),
+        ("acme/bar/commits/x", false),
+        // The refusal of a project holds below it too. With these, one name refuses.
+        ("acme/foo/commits/x", true),
+        ("acme/bar/commits/x/commits/y", true),
+    ]
+    .map(|(name, push)| format!("[services.demo.projects.\"{name}\"]\nallow.push = {push}\n"));
+    fx.config(&format!("{}{}", demo.table, allows.concat()));
+    let _gateway = fx.gateway(&[demo.port]);
+    let push = |path: &str| send_json("POST", demo.port, path, &json!({}));
+
+    for (path, name) in [
+        ("/projects/acme/foo/commits/x/commits/y", "acme/foo"),
+        (
+            "/projects/acme/bar/commits/x/commits/y/commits/z",
+            "acme/bar/commits/x",
+        ),
+        ("/repos/acme/foo/", "acme/foo"),
+        ("/repos/acme/foo.git/", "acme/foo"),
+    ] {
+        names_the_project(&push(path).is(403).text(), path, name);
+    }
+    assert_eq!(server.lines(), [""; 0]);
+    for path in ["/projects/acme/baz/commits/x/commits/y", "/repos/acme/bar/"] {
+        push(path).is(200);
+    }
+    assert_eq!(server.lines().len(), 2);
+}
+
+/// VERIFIES gateway:unclear-request-is-refused
+#[test]
+fn shortest_refused_project_is_named() {
+    const COMMITS: &str = r#"
+[[rules]]
+action = "read"
+methods = ["GET"]
+path = "/projects/{project}/commits/**"
+reason = "A commit is open"
+
+[[rules]]
+action = "notes"
+methods = ["POST"]
+path = "/projects/{project}/commits/**"
+reason = "A note on a commit is daily work"
+"#;
+    // Here the first name that the pattern finds can be the longest one.
+    const STATES: &str = r#"
+[[rules]]
+action = "read"
+methods = ["GET"]
+path = "/areas/**/{project}/state"
+reason = "A state is open"
+
+[[rules]]
+action = "notes"
+methods = ["POST"]
+path = "/areas/**/{project}/state"
+reason = "A state is daily work"
+"#;
+    // A refusal holds below a project too, so each open one says so by itself.
+    const OPEN: &str = "allow = { read = true, notes = true }\n";
+    const CLOSED: &str = "allow = { read = false, notes = false }\n";
+    let fx = Fixture::new();
+    let server = demo_server();
+    let rules = format!("{DEMO}{COMMITS}{STATES}");
+    let demo = service(&fx, "demo", &server.url, "", &rules);
+    // A path with each project that it can name, the shortest one first.
+    let commits = |first: &str, count: usize| {
+        let ends = &["", "/commits/x", "/commits/x/commits/y"][..count];
+        let names: Vec<_> = ends.iter().map(|end| format!("{first}{end}")).collect();
+        (format!("/projects/{}/commits/end", names[count - 1]), names)
+    };
+    let state = |last: &str| {
+        let names = vec![last.to_owned(), format!("acme/{last}")];
+        (format!("/areas/x/acme/{last}/state"), names)
+    };
+    // The projects at the numbers refuse, or are not listed.
+    let cases: [(_, &[usize], _); 15] = [
+        (commits("acme/foo", 2), &[], true),
+        (commits("acme/short", 2), &[0], true),
+        (commits("acme/long", 2), &[1], true),
+        (commits("acme/both", 2), &[0, 1], true),
+        (commits("acme/three", 3), &[], true),
+        (commits("acme/middle", 3), &[1], true),
+        (commits("acme/ends", 3), &[0, 2], true),
+        (commits("acme/last", 3), &[1, 2], true),
+        (commits("other/short", 2), &[0], false),
+        (commits("other/long", 2), &[1], false),
+        (commits("other/both", 2), &[0, 1], false),
+        (state("open"), &[], true),
+        (state("closed"), &[0, 1], true),
+        (state("owned"), &[1], true),
+        (state("missing"), &[0, 1], false),
+    ];
+    let mut tables = demo.table;
+    for ((_, names), refuses, listed) in &cases {
+        for (index, name) in names.iter().enumerate() {
+            let open = !refuses.contains(&index);
+            if open || *listed {
+                let allow = if open { OPEN } else { CLOSED };
+                write!(tables, "[services.demo.projects.\"{name}\"]\n{allow}").expect("a text");
+            }
+        }
+    }
+    fx.config(&tables);
+    let _gateway = fx.gateway(&[demo.port]);
+
+    let setting = |name: &str| {
+        // As in TOML, only a name with another character, such as `/`, has quotes.
+        let bare = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
+        let quote = if name.chars().all(bare) { "" } else { "\"" };
+        format!("projects.{quote}{name}{quote}.allow.")
+    };
+    for ((path, names), refuses, listed) in &cases {
+        for method in ["GET", "POST"] {
+            server.forget();
+            let reply = send_json(method, demo.port, path, &json!({}));
+            // A read needs no listed project. The reason names the shortest one.
+            let first = refuses.first().filter(|_| *listed || method == "POST");
+            let Some(&index) = first else {
+                reply.is(200);
+                assert_eq!(server.lines(), [format!("{method} {path}")]);
+                continue;
+            };
+            let text = reply.is(403).text();
+            assert_eq!(server.lines(), [""; 0], "{method} {path}");
+            let name = &names[index];
+            names_the_project(&text, path, name);
+            if *listed {
+                let action = if method == "GET" { "read" } else { "notes" };
+                let key = format!("services.demo.{}{action}", setting(name));
+                assert!(text.contains(&key), "{key} is not in the reason: {text}");
+            }
+            // `projects.` starts each setting, so none is a part of another one.
+            for longer in refuses.iter().filter(|other| **other > index) {
+                let key = setting(&names[*longer]);
+                assert!(!text.contains(&key), "{key} is in the reason: {text}");
+            }
+        }
+    }
+}
+
+/// VERIFIES gateway:unclear-request-is-refused
+#[test]
+fn path_has_limits() {
+    const FILES: &str = r#"
+[[rules]]
+action = "read"
+methods = ["GET"]
+path = "/files/{project}/**"
+reason = "A file is open"
+"#;
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = service(&fx, "demo", &server.url, "", &format!("{DEMO}{FILES}"));
+    fx.config(&demo.table);
+    let _gateway = fx.gateway(&[demo.port]);
+    let long = |bytes: usize| format!("/api/{}", "a".repeat(bytes - "/api/".len()));
+    // Each segment ends one more name.
+    let deep = |segments: usize| format!("/files{}", "/a".repeat(segments));
+
+    // The bytes count after the decoding, and the query does not count.
+    let encoded = long(4096).replace("aaaa", "aaa%20");
+    let query = format!("/api/a?q={}", long(5000));
+    for target in [long(4096), encoded, query, deep(64)] {
+        server.forget();
+        get(demo.port, &target).is(200);
+        let (path, _) = target.split_once('?').unwrap_or((&target, ""));
+        assert_eq!(server.lines(), [format!("GET {path}")]);
+    }
+
+    server.forget();
+    // The second path has 4096 letters, and one of them has two bytes.
+    let letters = format!("{}%C3%A9", long(4095));
+    for (path, limit, other) in [
+        (long(4097), ["4096", "bytes"], "projects"),
+        (letters, ["4096", "bytes"], "projects"),
+        (deep(65), ["64", "projects"], "4096"),
+    ] {
+        let text = get(demo.port, &path).is(403).text();
+        for word in limit {
+            assert!(text.contains(word), "nothing says {word}: {text}");
+        }
+        assert!(!text.contains(other), "both limits: {text}");
+    }
+    assert_eq!(server.lines(), [""; 0]);
+}
+
 /// VERIFIES gateway:ambiguous-request-is-refused
 #[test]
 #[ignore = "proves that a request with two readings never reaches the service; needs the checks of headers and forms in the gateway"]
@@ -914,12 +1134,21 @@ const BACKSLASH: &str = "/api/a%5cb";
 
 /// VERIFIES gateway:paths-match-after-decoding
 #[test]
-#[ignore = "proves that an encoded or indirect path cannot avoid a rule; needs the path rules and the project permissions in the gateway"]
 fn paths_match_after_decoding() {
+    const ISSUES: &str = r#"
+[[rules]]
+action = "read"
+methods = ["GET"]
+path = "/projects/{project}/issues"
+reason = "An issue is open"
+"#;
     let fx = Fixture::new();
     let server = demo_server();
-    let demo = demo(&fx, &server);
-    fx.config(&format!("{}{LISTED}", demo.table));
+    let demo = service(&fx, "demo", &server.url, "", &format!("{DEMO}{ISSUES}"));
+    fx.config(&format!(
+        "{}{LISTED}[services.demo.projects.\"group/closed\"]\nallow.read = false\n",
+        demo.table
+    ));
     let _gateway = fx.gateway(&[demo.port]);
 
     for path in [
@@ -972,15 +1201,33 @@ fn paths_match_after_decoding() {
     )
     .is(403)
     .says(&["other/lib"]);
+    server.forget();
+    get(demo.port, "/projects/group%2Fproject/issues").is(200);
+    get(demo.port, "/projects/group%2Fclosed/issues").is(403);
+    let lines = server.lines().join(" ").to_lowercase();
+    assert_eq!(lines, "get /projects/group%2fproject/issues");
 }
 
 /// VERIFIES gateway:paths-match-after-decoding
 #[test]
 #[ignore = "proves that `service explain` reads a hidden path as the gateway does; needs `service explain`"]
 fn explain_reads_a_path_as_the_gateway_does() {
+    const RULES: &str = r#"
+[[rules]]
+action = "read"
+methods = ["*"]
+path = "/api/**"
+reason = "All is open"
+
+[[rules]]
+action = "never"
+methods = ["*"]
+path = "/api/tokens/**"
+reason = "A token belongs to the user"
+"#;
     let fx = Fixture::new();
     let server = demo_server();
-    let demo = demo(&fx, &server);
+    let demo = service(&fx, "demo", &server.url, "", RULES);
     fx.config(&demo.table);
     let decided = |method: &str, path: &str| {
         let address = format!("{}{path}", server.url);
@@ -995,9 +1242,13 @@ fn explain_reads_a_path_as_the_gateway_does() {
     for path in NAMES.iter().chain(&["/api/a"]) {
         assert_eq!(decided("GET", path), "allow", "{path}");
     }
-    // The form of a method counts too.
-    for method in ["TRACE", "get"] {
-        assert_eq!(decided(method, "/api/a"), "refuse", "{method}");
+    // The form of a method counts too, because the rule allows each one.
+    for (method, decision) in [
+        ("TRACE", "refuse"),
+        ("delete", "refuse"),
+        ("DELETE", "allow"),
+    ] {
+        assert_eq!(decided(method, "/api/items"), decision, "{method}");
     }
     assert_eq!(server.lines(), [""; 0]);
 }
@@ -1524,7 +1775,6 @@ fn gateway_has_no_remote_control() {
 
 /// VERIFIES gateway:gateway-has-no-remote-control
 #[test]
-#[ignore = "proves that no request and no command in the jail opens a push; needs the project permissions in the gateway"]
 fn session_changes_no_setting() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -2004,7 +2254,6 @@ fn service_that_is_down_gives_502() {
 
 /// VERIFIES gateway:service-that-is-down-gives-502
 #[test]
-#[ignore = "proves that a service that never answers in TLS gives 502 within 15 seconds; needs the gateway to reach a service over `https`"]
 fn service_that_is_silent_in_tls_gives_502() {
     let fx = Fixture::new();
     // The kernel takes the connection, and nobody reads it.
