@@ -58,7 +58,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=services::service_values_
 
 ### `services:each-action-is-a-setting` — Each action is a setting
 
-The program MUST let the user allow or refuse each action that the service file names under `allow`, in general and for one project.
+The program MUST let the user allow or refuse each action that the service file names under `allow`, in general and for one project. The user documentation states one limit: a refusal for one project counts only for a request that names the project by its present name. A read with its number, where the service file has no lookup for it, a request with an old name after a rename, or a read that covers many projects, such as a search or a GraphQL query, does not name it. The way out is a credential that cannot reach the project.
 
 #### Scenario: A push for one repository
 
@@ -86,7 +86,7 @@ Where a service has projects, the gateway MUST allow a write only for a project 
 
 The value `true` at the user level opens an action for each listed project, and never for another one.
 
-A project name can end in `/*` to list every project of an owner, also one with more slashes in its name. For each action, the longest matching name that sets it wins.
+A project name can end in `/*` to list every project of an owner, also one with more slashes in its name. For each action, the longest matching name that sets it wins. A value `false` for a project also holds for each name below it, for a read too. A name is below a project where a part of it up to a `/` names that project. So `acme/foo/hooks/1` is below `acme/foo`, and `acme/foobar` is not. The comparison is that of `services:project-names-compare-loosely`. Below a refused project, a longer name wins over the refusal only by a setting that names it, or by a pattern below the project, such as `acme/foo/*`. A wider pattern, such as `acme/*`, and a value of the whole service never win. A value `true` and the place in the list hold for no name below the project. The user documentation says that on a git server where a repository can stand below another one, the refusal also holds for the lower one, until a setting names it.
 
 #### Scenario: A comment on a foreign project
 
@@ -106,7 +106,13 @@ A project name can end in `/*` to list every project of an owner, also one with 
 - WHEN a client creates a merge request in `acme/foo` with the id of `other/lib` as `target_project_id` in the body, then in the query, then with the id of `acme/foo` in the body and of `other/lib` in the query, and then with no such field and with a text that quotes its name
 - THEN the first three answers are 403, the reason for the second one names the field, and the last request reaches the forge
 
-Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=services::writes_need_a_listed_project) | test(=services::change_of_two_projects_needs_both)'`
+#### Scenario: A path below a refused project
+
+- GIVEN a rule of the service `work` with the action `delete` has the path `/repos/{project}`. `delete` is `true` for `acme/*` and for `acme/foo/hooks/2`, and `false` for `acme/foo` and for `acme/bar/*`
+- WHEN a client sends a `DELETE` to `/repos/acme/foo/hooks/1`, to `/repos/Acme/Foo.git/hooks/1`, to `/repos/acme/bar.git/hooks/1`, to `/repos/acme/foo/hooks/2`, and to `/repos/acme/foobar/hooks/1`. Then the user runs `agents-bunker service explain` for the first request
+- THEN the first three answers are 403, and the service received only the other two requests. The output says `refused`, and it names `services.work.projects."acme/foo".allow.delete`, as the first two reasons do. The third reason names `services.work.projects."acme/bar/*".allow.delete`
+
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=services::writes_need_a_listed_project) | test(=services::change_of_two_projects_needs_both) | test(=services::refusal_holds_below_a_project)'`
 
 ### `services:git-servers-over-ssh-are-served` — A git server over SSH is served with no key in the jail
 
@@ -290,15 +296,15 @@ Verify: `cargo nextest run --test acceptance -E 'test(=services::one_service_set
 
 ### `services:project-names-compare-loosely` — Project names compare without case
 
-The gateway MUST compare a project name without regard to case and without an end of `.git`.
+The gateway MUST compare a project name without regard to case and without an end of `/` or `.git`, however often it stands there. So `acme/foo/.git` and `acme/foo.git.git` are `acme/foo`. Where the gateway looks if a value `false` holds for a name, an end of `.git` counts in no part of the name, neither in the request nor in the setting. So a refusal of `acme/foo`, of `acme/foo/*`, or of `acme/foo/hooks/1` also holds for `Acme/Foo.git/hooks/1`. A value `true` counts for the name or the pattern as the user wrote it, apart from capitals and its own end of `/` and `.git`.
 
 This holds only for the name of a project of a forge, a git server, or Jira. In a path of a storage service, capitals count.
 
 #### Scenario: Another spelling
 
-- GIVEN `push` is allowed in general and refused for `acme/foo`
-- WHEN an agent pushes to `Acme/Foo.git`
-- THEN the push is refused
+- GIVEN `push` is allowed for `acme/*` and refused for `acme/foo`
+- WHEN an agent pushes to `Acme/Foo.git`, to `acme/foo/.git`, and to `acme/foo.git.git`
+- THEN each push is refused
 
 Verify: `cargo nextest run --test acceptance -E 'test(=services::project_names_compare_loosely)'`
 

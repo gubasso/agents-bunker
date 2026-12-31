@@ -109,7 +109,7 @@ The settings of a project:
 
 - An action of a service prints once, with the key `services.<name>.allow.<action>`. The level `project` says that a project table set it, so the key of that table has no line of its own, and `config get` does not take it.
 - The line shows the setting only. An action that needs a listed project is still refused for each other one, by `services:writes-need-a-listed-project`, and `agents-bunker service explain` prints that decision.
-- With `--all-levels`, each project table that sets the action has a line, the longest matching name first.
+- With `--all-levels`, each project table that sets the action has a line, the longest matching name first. A `false` for a project also counts for each name below it, by `services:writes-need-a-listed-project`.
 - `jail.processes` prints in the same way, with the level `project` where `projects."<folder>".processes` set it.
 - `projects."<folder>".large_files.*` and `projects."<folder>".env` print with their full key, only in the context of that project, and only where the configuration holds them. The folder prints as the configuration writes it, and `config get` takes it in that form.
 
