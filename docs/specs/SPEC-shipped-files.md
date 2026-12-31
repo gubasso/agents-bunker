@@ -253,13 +253,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::gitlab_com
 
 Each shipped forge file MUST decide by the setting `push` each request that writes a commit or moves a ref, through git, REST, or GraphQL, except a merge of a pull request and a release, which creates its tag where none exists.
 
-A push through git has two requests, the question for the refs and the upload. Both count as `push`, so `push = true` opens both.
+A push through git has two requests, the question for the refs and the upload. Both count as `push`, so `push = true` opens both. The wiki of a project is a git repository of its own, and so are the designs of a project on GitLab. In the files of GitHub and GitLab, a refusal of `push` or `read` for the project also holds there.
 
 #### Scenario: A commit through the API and an agent of the forge
 
-- GIVEN `push` is refused, and a project on GitHub is listed
-- WHEN a client creates a file with REST and then with GraphQL, gives an issue the assignee `copilot-swe-agent[bot]` in both ways and with JSON escapes under the content type of a form, and then sends `createIssue` with `agentAssignment`
-- THEN each answer is 403. The reason for the body with the type of a form prints the header to add. The reason for `createIssue` names `agentAssignment` as the field to leave out. Each other reason names `push`
+- GIVEN `push` is refused, and a project on GitHub is listed. In a second configuration, for GitHub and for GitLab, `push` is allowed for `acme/*` and refused for `acme/foo`
+- WHEN a client creates a file with REST and then with GraphQL, gives an issue the assignee `copilot-swe-agent[bot]` in both ways and with JSON escapes under the content type of a form, and then sends `createIssue` with `agentAssignment`. With the second configuration, the client sends both requests of a push, each one directly, to `/acme/foo.wiki.git` on both forges, and to `/acme/foo.design.git` on GitLab
+- THEN each answer is 403. The reason for the body with the type of a form prints the header to add. The reason for `createIssue` names `agentAssignment` as the field to leave out. Each other reason names `push`, and the reasons for the wiki and the designs also name `acme/foo`
 
 Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::push_covers_every_way_to_change_a_ref)'`
 

@@ -127,6 +127,10 @@ These entries serve `shipped-files:risky-actions-are-refused-by-default` and `se
 
 The rules for `target_project_id`, `parent_issue_id`, and `duplicate_issue_id` find the field with `body_unless` and an empty `values`, so a text that only quotes the name passes. Where `target_project_id` stands in the query, or more than one time, also in another spelling, the gateway refuses the request, and the reason says to send the field one time in the body. Where it stands in the body with no id, the gateway refuses the request too, by `gateway:body-can-name-the-project`. A request without the field needs only its own project in the list.
 
+The wiki of `acme/foo` is the git repository `acme/foo.wiki`, and on GitLab its designs are `acme/foo.design`. So the files `github` and `gitlab` have a second rule for each address of git, `info/refs`, `git-upload-pack`, and `git-receive-pack`, with and without `.git` in the address. In its path, the end stands behind the project, for example `/{project}.wiki.git/git-receive-pack`. The file `gitlab` has the same rules with `.design`. Each second rule has the same `query` and the same action as the first one. A request then needs its action for both names, so a refusal of `acme/foo` also holds for its wiki and its designs.
+
+The user documentation says: "A push to a wiki passes only where the configuration allows `push` for the project and for the wiki, for example with `acme/foo` and `acme/foo.wiki`." It also says: "In an own service file and with the shipped files for a git server, a repository with an end behind the name of its project, such as `acme/foo.wiki`, is a project of its own. A refusal of `acme/foo` does not hold for it, so the user also refuses that name, or adds a rule."
+
 The user documentation says that a merge request from a fork needs the fork and the target in the list. It also says that a merge on GitLab can remove the source branch in a fork that is not listed, where the credential can write there.
 
 ### Addresses of Firecrawl
