@@ -124,4 +124,10 @@ If a catalog file in use or an agent file holds an error, then the program MUST 
 - WHEN the user runs `agents-bunker doctor config`, and again with `/projects/{project}/links/*` in its place
 - THEN the first exit code is 78, and the output names the file and the line of `path`, and says that `{project}` can stand only one time in a pattern. The second exit code is 0
 
-Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=catalog::broken_entry_is_named) | test(=catalog::hosts_with_no_socket_is_an_error) | test(=catalog::pattern_with_two_projects_is_an_error) | test(=catalog::broken_agent_file_stops_each_command)'`
+#### Scenario: A write that needs no listed project
+
+- GIVEN a user file that the configuration uses has no `projects`, and its action `write` has `listed_only = false`
+- WHEN the user runs `agents-bunker doctor config`, and again after each of three changes to the file: first with `projects = false` added, then with `listed_only = true` in place of `false`, and then with no `listed_only`
+- THEN the first exit code is 78, and the output names the file, the line of `listed_only`, and the action `write`. It says that the way out is `listed_only = true`, or `projects = false` for a service with no projects. The second exit code is 0. The third one is 78, and the output names the same three, and says that `listed_only` counts only in a service with projects. The fourth one is 78, and the output names the file, the line of the action `write`, and the missing `listed_only`
+
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=catalog::broken_entry_is_named) | test(=catalog::hosts_with_no_socket_is_an_error) | test(=catalog::pattern_with_two_projects_is_an_error) | test(=catalog::broken_agent_file_stops_each_command) | test(=catalog::write_that_needs_no_listed_project_is_an_error)'`

@@ -57,7 +57,7 @@ An action with "yes" in the column "Listed only" never passes on a project that 
 | `fork`          | Fork a repository on the server                                                                                                                                                                        | `false` | yes         | gitolite                       |
 | `permissions`   | Change who can use a repository                                                                                                                                                                        | `false` | yes         | gitolite                       |
 
-The actions of the storage file are in [the storage contract](../SPEC-storage/interface-contract.md#configuration-keys), because a storage service has no projects.
+The actions of the storage file are in [the storage contract](../SPEC-storage/interface-contract.md#configuration-keys), because a storage service has no projects. The files `firecrawl` and `storage` have `projects = false`, because their services have no projects.
 
 A rule of the files `github` and `gitlab` names `POST` for an address only where a `DELETE` there needs the same action, or does not exist. For example, `repository/files/{path}` of GitLab needs `push` for both.
 
