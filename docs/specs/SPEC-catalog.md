@@ -118,4 +118,10 @@ If a catalog file in use or an agent file holds an error, then the program MUST 
 - WHEN the user runs `agents-bunker doctor config`, then again with `socket = false` in the file, and then with `socket = true`
 - THEN the first two exit codes are 78, and each output names the file and the line of `hosts`, and says that `hosts` counts only with a socket. The third exit code is 0
 
-Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=catalog::broken_entry_is_named) | test(=catalog::hosts_with_no_socket_is_an_error)'`
+#### Scenario: A pattern with two projects
+
+- GIVEN a rule of a user file that the configuration uses has the `path` `/projects/{project}/links/{project}`
+- WHEN the user runs `agents-bunker doctor config`, and again with `/projects/{project}/links/*` in its place
+- THEN the first exit code is 78, and the output names the file and the line of `path`, and says that `{project}` can stand only one time in a pattern. The second exit code is 0
+
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=catalog::broken_entry_is_named) | test(=catalog::hosts_with_no_socket_is_an_error) | test(=catalog::pattern_with_two_projects_is_an_error)'`

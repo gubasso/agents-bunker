@@ -107,18 +107,18 @@ An entry of `upstreams`, by `gateway:one-port-serves-each-part-of-a-service`:
 - Format: one JSON object
 - Rule: `services:explain-decides-without-sending`
 
-| Field         | Type           | Always present | Meaning                                                        |
-| ------------- | -------------- | -------------- | -------------------------------------------------------------- |
-| `request`     | string         | yes            | The method and the address                                     |
-| `service`     | string or null | yes            | The service, or null when no service has the address           |
-| `rule`        | table or null  | yes            | The fields of the rule that decided, or null when none matched |
-| `project`     | string or null | yes            | The project of the request                                     |
-| `decision`    | string         | yes            | `allow`, `refuse`, or `none` when no service has the address   |
-| `action`      | string or null | yes            | The action that decided                                        |
-| `setting`     | string or null | yes            | The full key of the setting                                    |
-| `level`       | string or null | yes            | `default`, `user`, or `project`                                |
-| `reason`      | string         | yes            | The reason of the rule                                         |
-| `remediation` | string or null | yes            | The line of `config.toml` that changes the decision            |
+| Field         | Type           | Always present | Meaning                                                                                                                                                     |
+| ------------- | -------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `request`     | string         | yes            | The method and the address                                                                                                                                  |
+| `service`     | string or null | yes            | The service, or null when no service has the address                                                                                                        |
+| `rule`        | table or null  | yes            | The fields of the rule that decided, or null when none matched                                                                                              |
+| `project`     | string or null | yes            | The project of the request. Where the path can name more than one, the shortest one that refuses, or the shortest one where each of them allows the request |
+| `decision`    | string         | yes            | `allow`, `refuse`, or `none` when no service has the address                                                                                                |
+| `action`      | string or null | yes            | The action that decided                                                                                                                                     |
+| `setting`     | string or null | yes            | The full key of the setting                                                                                                                                 |
+| `level`       | string or null | yes            | `default`, `user`, or `project`                                                                                                                             |
+| `reason`      | string         | yes            | The reason of the rule                                                                                                                                      |
+| `remediation` | string or null | yes            | The line of `config.toml` that changes the decision                                                                                                         |
 
 ### `agents-bunker service test --json`
 

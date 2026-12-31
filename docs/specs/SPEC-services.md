@@ -62,11 +62,11 @@ The program MUST let the user allow or refuse each action that the service file 
 
 #### Scenario: A push for one repository
 
-- GIVEN `services.github.projects."acme/foo".allow.push` is `true`, and the credential can write
-- WHEN an agent pushes to `acme/foo` and to `acme/bar`
-- THEN the first push passes, and the second is refused
+- GIVEN `services.github.projects."acme/foo".allow.push` is `true`, and the credential can write. In the test of a setting that refuses, `services.github.allow.comments` is `false`, and the service file allows comments
+- WHEN an agent pushes to `acme/foo` and to `acme/bar`. In the test of a setting that refuses, it comments on an issue of `acme/foo`
+- THEN the first push passes, and the second is refused. In the test of a setting that refuses, the comment is refused, and the reason names `services.github.allow.comments`
 
-Verify: `cargo nextest run --test acceptance -E 'test(=services::each_action_is_a_setting)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=services::each_action_is_a_setting) | test(=services::setting_refuses_what_the_file_allows)'`
 
 ### `services:reads-pass-by-default` — A read passes by default
 
@@ -86,7 +86,7 @@ Where a service has projects, the gateway MUST allow a write only for a project 
 
 The value `true` at the user level opens an action for each listed project, and never for another one.
 
-A project name can end in `/*` to list every project of an owner. For each action, the longest matching name that sets it wins.
+A project name can end in `/*` to list every project of an owner, also one with more slashes in its name. For each action, the longest matching name that sets it wins.
 
 #### Scenario: A comment on a foreign project
 
@@ -106,7 +106,7 @@ A project name can end in `/*` to list every project of an owner. For each actio
 - WHEN a client creates a merge request in `acme/foo` with the id of `other/lib` as `target_project_id` in the body, then in the query, then with the id of `acme/foo` in the body and of `other/lib` in the query, and then with no such field and with a text that quotes its name
 - THEN the first three answers are 403, the reason for the second one names the field, and the last request reaches the forge
 
-Verify: `cargo nextest run --test acceptance -E 'test(=services::writes_need_a_listed_project)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=services::writes_need_a_listed_project) | test(=services::change_of_two_projects_needs_both)'`
 
 ### `services:git-servers-over-ssh-are-served` — A git server over SSH is served with no key in the jail
 
