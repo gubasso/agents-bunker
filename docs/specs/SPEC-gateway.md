@@ -48,7 +48,7 @@ Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=gateway
 
 ### `gateway:credential-is-added-on-the-host` — The gateway replaces the credential of the client
 
-When the gateway forwards a request, the gateway MUST remove each credential that the client sent and add the credential of the service. Before it decides a request, it also removes each header of the client with a `_` in its name, because a service that reads `_` as `-` can see a second length or a second credential. The user documentation says that such a header does not reach the service. No message and no check of `doctor` prints the credential, also not in its base64 form.
+When the gateway forwards a request, the gateway MUST remove each credential that the client sent, each `Cookie` included, and add the credential of the service. Before it decides a request, it also removes each header of the client with a `_` in its name, because a service that reads `_` as `-` can see a second length or a second credential. The user documentation says that such a header does not reach the service. No message and no check of `doctor` prints the credential, also not in its base64 form.
 
 #### Scenario: A dummy token
 

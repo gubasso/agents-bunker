@@ -70,7 +70,7 @@ Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=service
 
 ### `services:reads-pass-by-default` — A read passes by default
 
-Where no setting refuses it, the gateway MUST allow each read of a service, whether the configuration lists the project or not.
+Where no setting refuses it, the gateway MUST allow each read of a service, whether the configuration lists the project or not. This does not cover a request that the service file names in no rule, or refuses with the action `never`.
 
 #### Scenario: A public repository of another owner
 

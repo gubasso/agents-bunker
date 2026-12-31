@@ -47,6 +47,8 @@ Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::product_kn
 
 The program MUST ship a service file for each of GitHub, GitLab, Firecrawl, Jira, a plain git server, a gitolite server, and a storage service.
 
+No shipped service file lets the request of Git LFS for a transfer pass, `POST` to an address that ends in `info/lfs/objects/batch`, with any setting and also for a download. Its answer can hold the token of the service, by `answers:answer-carries-no-login`.
+
 #### Scenario: Read the set
 
 - GIVEN a fresh installation
@@ -58,6 +60,12 @@ The program MUST ship a service file for each of GitHub, GitLab, Firecrawl, Jira
 - GIVEN a made-up service uses the shipped Jira file with its defaults
 - WHEN a client sends `GET /rest/api/2/myself`, `POST /rest/api/1.0/render`, and `GET /rest/other/1.0/list`
 - THEN the service receives the first two, and the answer to the third is 403
+
+#### Scenario: A request of Git LFS
+
+- GIVEN three made-up services use the shipped files of GitHub, GitLab, and the plain git server, each with the listed project `acme/foo` and with `push = true`
+- WHEN a client sends `POST /acme/foo.git/info/lfs/objects/batch` to each, with a JSON body that asks for a download
+- THEN each answer is 403, and no service received anything
 
 Verify: `cargo nextest run --test acceptance -E 'test(=shipped_files::forges_and_services_are_shipped)'`
 

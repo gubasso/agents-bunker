@@ -8,12 +8,13 @@
   - [`answers:next-page-stays-local` — The next page goes through the gateway](#answersnext-page-stays-local--the-next-page-goes-through-the-gateway)
   - [`answers:broken-answer-stays-broken` — A broken answer never looks complete](#answersbroken-answer-stays-broken--a-broken-answer-never-looks-complete)
   - [`answers:untrusted-server-gets-no-request` — A server with an untrusted certificate gets no request](#answersuntrusted-server-gets-no-request--a-server-with-an-untrusted-certificate-gets-no-request)
+  - [`answers:answer-carries-no-login` — An answer carries no login to the client](#answersanswer-carries-no-login--an-answer-carries-no-login-to-the-client)
 
 <!--TOC-->
 
 ## Purpose
 
-How the gateway passes the answer of a service on to the client: a redirect, the address of a next page, and an answer that breaks. It also says which server gets a request over `https`. The decision about a request belongs to `SPEC-gateway.md`. The fields of a service file are in [the services contract](./SPEC-services/interface-contract.md).
+How the gateway passes the answer of a service on to the client: a redirect, the address of a next page, an answer that breaks, and an answer with a login. It also says which server gets a request over `https`. The decision about a request belongs to `SPEC-gateway.md`. The fields of a service file are in [the services contract](./SPEC-services/interface-contract.md).
 
 ## Requirements
 
@@ -88,3 +89,19 @@ The user documentation says that no key turns this check off. For an own authori
 - THEN both reads pass, and the server received each one with the credential of the service
 
 Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=answers::untrusted_server_gets_no_request) | test(=answers::renewal_sends_no_secret_to_an_untrusted_server) | test(=answers::server_with_an_own_authority_gets_the_request)'`
+
+### `answers:answer-carries-no-login` — An answer carries no login to the client
+
+When the gateway passes an answer on to the client, the gateway MUST remove `Set-Cookie`, `Set-Cookie2`, and each header that the service file names in a `credential.header` or a `credential.remove`, also in one of a part under `upstreams`.
+
+This holds for each service and for each answer, also for an error, for the trailer fields after a body, and for the answer of the other host after a redirect. A service can answer a request that has a token with the cookie of a new login, and a client with that cookie could talk to the service directly, past each rule. The gateway keeps no cookie of an answer and sends none with a later request.
+
+Beside `credential.remove`, the user documentation states two limits. It says that a service can also give a new token in a header with another name, and that the user then adds this name to `credential.remove` in their own copy of the service file. It also says that a login in an address or in the body of an answer reaches the client, because the gateway does not look for it there. One example is an address that opens one file for a limited time. Only `follow_redirects` keeps it away, and only where it is the address of a redirect. Another example is Git LFS, whose answer can hold the token of the service itself. So the user opens no address of Git LFS in an own service file.
+
+#### Scenario: A service that starts a login session
+
+- GIVEN a service has `credential.header` = `X-Token` and `X-Renewed` under `credential.remove`, and it answers each request with two `Set-Cookie` headers, one `Set-Cookie2`, `X-Token`, `X-Renewed`, and `X-Other`
+- WHEN a client sends an allowed read with `Cookie: a=b`, and then the same read again
+- THEN each answer holds `X-Other` and none of the other headers, and the service received no `Cookie`
+
+Verify: `cargo nextest run --test acceptance -E 'test(=answers::answer_carries_no_login)'`
