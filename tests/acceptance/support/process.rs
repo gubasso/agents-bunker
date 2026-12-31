@@ -113,13 +113,15 @@ pub fn processes_with(entry: &str, closed: bool) -> Vec<(u32, String)> {
 /// its own jail. The kernel refuses the environment of each other process. The
 /// script first compares the user namespaces. In a jail with no namespace of its
 /// own, it could open each process of the user, so it stops there.
+/// `-ef` compares two files inside the shell, so the search starts no program for
+/// a process of the host.
 pub fn own_processes() -> String {
     let host = fs::read_link("/proc/self/ns/user").expect("a user namespace");
     format!(
         "own=$(readlink /proc/self/ns/user); \
          if [ -z \"$own\" ] || [ \"$own\" = '{}' ]; then echo 'no namespace of its own'; exit 9; fi; \
          for process in /proc/[0-9]*; do \
-         if [ \"$(readlink \"$process/ns/user\" 2>/dev/null)\" = \"$own\" ]; \
+         if [ \"$process/ns/user\" -ef /proc/self/ns/user ]; \
          then cat \"$process/environ\" \"$process/cmdline\" 2>/dev/null | tr '\\0' '\\n'; fi; done",
         host.display()
     )

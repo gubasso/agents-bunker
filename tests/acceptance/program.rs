@@ -87,8 +87,22 @@ fn session_shows_no_planted_secret() {
     fx.config(&format!("[services.github]\ntoken = {token}\n"));
     fx.write(project.join("known"), "planted-known\n");
 
-    let outcome = fx.jail(&project, &search()).go().exits(0);
+    // The search also reads a second process. The shell computes the two values, so
+    // they do not stand in the text of the script. Each pipe waits for its other end.
+    let script = format!(
+        "mkfifo up down
+         MADE_UP=variable-$((40 + 2)) sh -c 'echo > up; read -r line < down' sh argument-$((40 + 2)) &
+         read -r line < up
+         {}
+         echo > down; wait",
+        search()
+    );
+    let outcome = fx.jail(&project, &script).go().exits(0);
     finds_only_the_known_file(&outcome.stdout, &project);
+    for line in ["MADE_UP=variable-42", "argument-42"] {
+        let found = outcome.stdout.lines().any(|text| text == line);
+        assert!(found, "the search does not find {line}");
+    }
 }
 
 /// VERIFIES program:agent-holds-no-credential
