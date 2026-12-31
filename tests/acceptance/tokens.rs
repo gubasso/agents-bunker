@@ -2035,7 +2035,6 @@ fn token_writes_are_atomic() {
 
 /// VERIFIES tokens:credential-is-in-no-process-list
 #[test]
-#[ignore = "proves that the kernel writes no core dump of `agents-bunker run`; needs `run` to turn off its own dump"]
 fn run_writes_no_core_dump() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");

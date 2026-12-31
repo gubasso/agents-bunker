@@ -7,6 +7,8 @@ use std::os::fd::RawFd;
 use std::os::unix::process::CommandExt as _;
 use std::process::Command;
 
+use rustix::process::{DumpableBehavior, set_dumpable_behavior};
+
 use crate::adapters::bubblewrap::{HostBubblewrap, Variables};
 use crate::cli::RunArgs;
 use crate::context::Context;
@@ -14,6 +16,13 @@ use crate::error::{AppError, Exit};
 use crate::services::session;
 
 pub fn run(context: &Context<'_>, arguments: &RunArgs) -> Result<Exit, AppError> {
+    // A dump of this process could hold a login token.
+    // SATISFIES tokens:credential-is-in-no-process-list
+    set_dumpable_behavior(DumpableBehavior::NotDumpable).map_err(|why| AppError::Jail {
+        message: format!("the kernel does not turn off the core dump of the program: {why}"),
+        next: "take the call `prctl` out of the filter of system calls that starts the program"
+            .to_owned(),
+    })?;
     let (profile, command) = (arguments.profile.as_deref(), &arguments.command);
     if context.is_in_jail() {
         let (command, variables) = session::inside(context, profile, command)?;

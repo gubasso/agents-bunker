@@ -36,6 +36,13 @@ const SYSTEM: [&str; 11] = [
     "/run/current-system",
 ];
 
+/// The stored dumps of programs. One can hold the secrets of its program, so no line
+/// opens them.
+const DUMPS: [&str; 3] = ["/var/lib/systemd/coredump", "/var/crash", "/var/spool/abrt"];
+
+/// The stored journal. It can hold the variables of a program that crashed.
+const JOURNAL: &str = "/var/log/journal";
+
 /// The parts of the git folder that a session reads.
 const GIT: [&str; 5] = ["config", "ignore", "attributes", "hooks", "allowed_signers"];
 
@@ -203,6 +210,10 @@ impl<'a> Paths<'a> {
         for path in SYSTEM {
             self.add(path, Role::ReadOnly);
         }
+        // The real place, so that no link on the way stops a start.
+        for path in DUMPS {
+            self.add(end_of(self.context, path.as_ref()), Role::Hidden);
+        }
         self.add("/etc/resolv.conf", Role::NameServers);
         self.add("/dev", Role::Devices);
         self.add("/proc", Role::Processes);
@@ -272,7 +283,14 @@ impl<'a> Paths<'a> {
                 return Err(self.changeable(path.clone(), link));
             }
         }
-        self.lines(&[(None, &jail.show, &jail.write)], Vec::new())?;
+        // The journal is closed before the first line of `jail.show`, so a line opens it.
+        // SATISFIES jail:layout-has-safe-defaults
+        let journal = end_of(self.context, JOURNAL.as_ref());
+        let closed = vec![(0, journal.clone())];
+        self.lines(&[(None, &jail.show, &jail.write)], closed)?;
+        if let Some(role @ Role::Masked { .. }) = self.lists.decide(&journal).role {
+            self.add(journal, role);
+        }
         for (name, file) in &loaded.used.tools {
             let name = format!("`tools/{}`", printable(name));
             self.lines(&[(Some(name), &file.show, &file.write)], Vec::new())?;
@@ -368,8 +386,8 @@ mod tests {
     use crate::services::folders::login_file;
     use crate::services::load::load;
     use crate::services::session::fake::{
-        CLIENTS, FOLDER, FOO, Home, LOGIN, TOOL, given, holds, mount, names, on_the_host, session,
-        start_in, user, with_agent,
+        CLIENTS, FOLDER, FOO, Home, LOGIN, TOOL, given, holds, laid_out, mount, names, on_the_host,
+        session, start_in, user, with_agent,
     };
     use crate::services::session::load_with_agent;
 
@@ -1190,6 +1208,70 @@ mod tests {
         ));
         let result = start_in(&files, FOO, &[("XDG_CACHE_HOME", "/h/.cache")]);
         assert_eq!(result.err().expect("an error").exit().code(), 70);
+    }
+
+    /// VERIFIES jail:layout-has-safe-defaults
+    #[test]
+    fn no_line_opens_a_stored_dump() {
+        for show in ["", "/var/", "/var/crash/", "/data/", "/data/dumps/"] {
+            let files = user(&format!("[jail]\nshow = [{show:?}]\n").replace("\"\"", ""));
+            let files = files.with("/var/lib/systemd/coredump/a", "");
+            let files = files.with("/data/dumps/a", "");
+            let files = files.with_link("/var/crash", "/data/dumps");
+            let given = given(&files, &[]);
+            assert!(holds(&given, &["--tmpfs", "/var/lib/systemd/coredump"]));
+            // The place behind a link is closed where the session sees its folder.
+            let is_closed = holds(&given, &["--tmpfs", "/data/dumps"]);
+            assert_eq!(is_closed, show == "/data/", "{show}");
+            for open in ["/data/dumps", "/var/crash"] {
+                assert!(!holds(&given, &[&format!("fd:{open}")]), "{show}");
+            }
+            // The host has no such folder.
+            assert!(!given.arguments.iter().any(|it| it.contains("abrt")));
+        }
+    }
+
+    /// VERIFIES jail:layout-has-safe-defaults
+    #[test]
+    fn only_a_line_of_the_configuration_shows_the_journal() {
+        const JOURNAL: &str = "/var/log/journal";
+        for (list, is_link, opens) in [
+            ("show = []", false, false),
+            ("show = [\"/var/log/journal/\"]", false, true),
+            ("show = [\"/var/\"]", false, true),
+            ("show = [\"/var/log/*\"]", false, true),
+            ("show = [\"/var/\", \"!/var/log/journal/\"]", false, false),
+            ("write = [\"/var/log/journal/\"]", false, false),
+            ("write = [\"/var/log/\"]", false, false),
+            // Only the line of the real folder opens it.
+            ("show = []", true, false),
+            ("show = [\"/var/log/journal/\"]", true, false),
+            ("show = [\"/var/big/journal/\"]", true, true),
+            ("show = [\"/var/\"]", true, true),
+        ] {
+            let place = if is_link { "/var/big/journal" } else { JOURNAL };
+            let mut files = user(&format!("[jail]\n{list}\n"));
+            files = files.with(&format!("{place}/a"), "");
+            if is_link {
+                files = files.with_link(JOURNAL, place);
+            }
+            let given = given(&files, &[]);
+            let last = mount(&given, place);
+            assert_eq!(last != Some("--tmpfs"), opens, "{list} {is_link}");
+        }
+        // No catalog file opens it, and a host with no journal gets no message.
+        let show = "show = [\"/var/log/journal/\"]\n";
+        let tool = format!("version = 1\ndescription = \"made up\"\nkind = \"tool\"\n{show}");
+        let files = user("tools = [\"demo\"]\nagents = [\"one\"]\n");
+        let files = files.with(&format!("{FOLDER}/tools/demo.toml"), tool);
+        let files = with_agent(files, "one", &format!("command = \"one\"\n{show}"));
+        let given = given(&files.with(&format!("{JOURNAL}/a"), ""), &[]);
+        assert_eq!(mount(&given, JOURNAL), Some("--tmpfs"));
+        let home = Path::new("/h");
+        let (layout, notes) = laid_out(&user(""), &FakeGit(None), home, FOO.as_ref());
+        let layout = layout.expect("a layout");
+        assert!(!layout.arguments.contains(&Argument::Text(JOURNAL.into())));
+        assert_eq!(notes, Vec::<String>::new());
     }
 
     /// VERIFIES jail:missing-path-is-handled-by-its-kind

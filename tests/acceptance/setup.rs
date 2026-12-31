@@ -87,7 +87,7 @@ fn setup_makes_a_host_ready() {
 
 /// Requires each command to stop where `HOME` is wrong, and to change nothing.
 #[track_caller]
-fn stops_with_a_wrong_home(lines: &[&str]) {
+pub fn stops_with_a_wrong_home(lines: &[&str]) {
     let fx = Fixture::new();
     // The current folder holds a folder with the name of the relative path.
     let current = fx.mkdir("current");

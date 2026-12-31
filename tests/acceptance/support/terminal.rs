@@ -8,6 +8,16 @@ use std::process::{ChildStdin, Command, Stdio};
 use super::fixture::{Fixture, test_tool};
 use super::process::{LIMIT, Running, until};
 
+/// The number of the terminal of a process. The files of a process that protects
+/// its memory are closed, but each process can read its state.
+fn terminal_of(pid: u32) -> Option<u32> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The name before the last `)` can hold any sign.
+    let device = stat.rsplit_once(')')?.1.split_whitespace().nth(4)?;
+    let device: u64 = device.parse().ok()?;
+    (device != 0).then(|| rustix::fs::minor(device))
+}
+
 /// A command in a terminal.
 pub struct Terminal {
     process: Running,
@@ -83,10 +93,12 @@ impl Terminal {
     fn stty(&self, args: &[&str]) -> Option<String> {
         let child = self.process.0.id();
         let children = fs::read_to_string(format!("/proc/{child}/task/{child}/children")).ok()?;
-        let program = children.split_whitespace().next()?;
+        let program = children.split_whitespace().next()?.parse().ok()?;
+        // Before the program has its own terminal, it has the one of the test.
+        let terminal = terminal_of(program).filter(|&own| Some(own) != terminal_of(child))?;
         let output = Command::new("stty")
             .arg("-F")
-            .arg(format!("/proc/{program}/fd/0"))
+            .arg(format!("/dev/pts/{terminal}"))
             .args(args)
             .output()
             .ok()?;

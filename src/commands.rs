@@ -4,6 +4,7 @@
 mod catalog;
 mod config;
 mod doctor;
+mod gateway;
 mod run;
 mod service;
 mod setup;
@@ -18,7 +19,7 @@ use clap::error::ErrorKind;
 
 use crate::adapters::files::HostFiles;
 use crate::adapters::git::HostGit;
-use crate::cli::{CatalogCommand, Cli, Command, ConfigCommand, ServiceCommand};
+use crate::cli::{CatalogCommand, Cli, Command, ConfigCommand, GatewayCommand, ServiceCommand};
 use crate::context::Context;
 use crate::domain::key::printable;
 use crate::error::{AppError, Exit};
@@ -59,6 +60,7 @@ fn dispatch(command: Command) -> Result<Exit, AppError> {
         Command::Catalog(CatalogCommand::List(arguments)) => catalog::list(&context()?, &arguments),
         Command::Catalog(CatalogCommand::View(arguments)) => catalog::view(&context()?, &arguments),
         Command::Service(ServiceCommand::List(arguments)) => service::list(&context()?, &arguments),
+        Command::Gateway(GatewayCommand::Run) => gateway::run(&at_home(setup::no_home)?),
         Command::Setup(_) => setup::setup(&at_home(setup::no_home)?),
         Command::Doctor(arguments) => doctor::doctor(&context()?, &arguments),
     }
@@ -110,6 +112,7 @@ mod tests {
                 ("doctor config", 78),
                 ("run -- true", 78),
                 ("setup --yes", 78),
+                ("gateway run", 78),
             ] {
                 let arguments = std::iter::once("agents-bunker").chain(line.split(' '));
                 let arguments: Vec<OsString> = arguments.map(Into::into).collect();

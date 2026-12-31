@@ -542,6 +542,70 @@ fn layout_has_safe_defaults() {
     let jail = fx.jail(&project, "\"$AB\" config list").go().exits(0);
     assert!(!host.stdout.is_empty(), "no value on the host");
     assert_eq!(jail.stdout, host.stdout);
+
+    for open in hides_the_dumps_and_the_journal(&fx, &project) {
+        println!("not proven on this host: {open}");
+    }
+}
+
+/// The folders where a host stores the dumps of programs.
+const DUMPS: [&str; 3] = ["/var/lib/systemd/coredump", "/var/crash", "/var/spool/abrt"];
+
+/// The folder where a host stores its journal.
+const JOURNAL: &str = "/var/log/journal";
+
+/// Requires that a session sees no stored dump, and the journal only where a line
+/// opens it. It returns what this host cannot prove. It reads no name in a folder
+/// of the host: `stat` prints only the numbers of the folder itself.
+fn hides_the_dumps_and_the_journal(fx: &Fixture, project: &Path) -> Vec<String> {
+    let stat = |folder: &str| format!("stat -L -c %d:%i {folder} 2>/dev/null");
+    let on_the_host = |folder: &str| fx.start(&["sh", "-c", &stat(folder)]).go().stdout;
+    let direct = fs::canonicalize(JOURNAL).is_ok_and(|real| real == Path::new(JOURNAL));
+    let mut open = Vec::new();
+    for (line, shows_dumps, shows_journal) in [
+        ("", true, false),
+        ("/var/log/journal/", false, true),
+        ("/var/", true, true),
+    ] {
+        fx.config(&format!("[jail]\nshow = [\"{line}\"]\n").replace("\"\"", ""));
+        let mut session = fx.session(project);
+        let (code, usr) = session.run(&stat("/usr"));
+        assert!(code == 0 && usr.contains(':'), "stat does not run: {usr}");
+
+        let host = on_the_host(JOURNAL);
+        let seen = session.run(&stat(JOURNAL)).1;
+        if host.is_empty() {
+            open.push(format!("{JOURNAL} with the line {line:?}: no such folder"));
+        } else if !shows_journal {
+            assert_ne!(seen, host, "{JOURNAL} is open with the line {line:?}");
+        } else if direct {
+            assert_eq!(seen, host, "{JOURNAL} is closed with the line {line:?}");
+        } else {
+            open.push(format!(
+                "{JOURNAL} with the line {line:?}: a link is on the way"
+            ));
+        }
+        if !shows_dumps {
+            continue;
+        }
+
+        for folder in DUMPS {
+            let host = on_the_host(folder);
+            if host.is_empty() {
+                open.push(format!("{folder} with the line {line:?}: no such folder"));
+                continue;
+            }
+            let seen = session.run(&stat(folder)).1;
+            assert_ne!(seen, host, "{folder} is open with the line {line:?}");
+        }
+        // The count comes last, so it never runs in a folder of the host.
+        for folder in DUMPS {
+            let count = format!("test ! -e {folder} || ls -A {folder} 2>/dev/null | wc -l");
+            let count = session.run(&count).1;
+            assert!(["", "0"].contains(&count.trim()), "{folder}: {count}");
+        }
+    }
+    open
 }
 
 /// The value of `NoNewPrivs` in a text of `/proc/self/status`.
@@ -3314,22 +3378,64 @@ fn place_that_one_side_names_gives_no_variable() {
 fn variables_of_the_caller_pass() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
-    fx.config("[jail]\nremove_env = [\"MY_KEY\"]\nenv = { BOTH = \"configured\" }\n");
+    // No program can start, because neither path exists.
+    let missing = ["first", "second"].map(|name| fx.path(name).display().to_string());
+    let configure = |more: &str| {
+        fx.config(&format!(
+            "[jail]\nremove_env = [\"MY_KEY\"]\nenv = {{ BOTH = \"configured\"{more} }}\n"
+        ))
+    };
+    // The git of the host can have a program for logins in its own settings.
+    let session = |command: &[&str]| {
+        let start = fx.ab(&[&["run", "--"], command].concat()).dir(&project);
+        let start = start.env("GIT_CONFIG_NOSYSTEM", "1");
+        ["SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "GIT_ASKPASS"]
+            .iter()
+            .fold(start, |start, name| start.env(name, &missing[0]))
+    };
 
-    let outcome = fx
-        .ab(&["run", "--", "env"])
-        .dir(&project)
+    configure("");
+    let outcome = session(&["env"])
         .env("SESSION_NAME", "blue")
         .env("MY_KEY", fx.secret("key"))
         .env("BOTH", "caller")
         .go()
         .exits(0);
-
     let lines: Vec<&str> = outcome.stdout.lines().collect();
-    assert!(lines.contains(&"SESSION_NAME=blue"), "{lines:#?}");
-    assert!(lines.contains(&"BOTH=configured"), "{lines:#?}");
-    assert!(
-        !lines.iter().any(|line| line.starts_with("MY_KEY")),
-        "{lines:#?}"
-    );
+    for line in [
+        "SESSION_NAME=blue",
+        "BOTH=configured",
+        "GIT_ASKPASS=",
+        "GIT_TERMINAL_PROMPT=0",
+    ] {
+        assert!(lines.contains(&line), "no {line}: {lines:#?}");
+    }
+    for name in ["MY_KEY", "SSH_ASKPASS"] {
+        assert!(
+            !lines.iter().any(|line| line.starts_with(name)),
+            "{name}: {lines:#?}"
+        );
+    }
+
+    let server =
+        Server::start(|_| Answer::text(401, "").with("WWW-Authenticate", "Basic realm=\"demo\""));
+    let address = format!("{}/acme/foo.git", server.url);
+    let outcome = session(&["git", "ls-remote", &address]).go();
+    assert!(!server.seen().is_empty(), "git asked no server");
+    outcome
+        .exits(128)
+        .stderr_says(&["terminal prompts disabled"])
+        .never_says(&[&missing[0]]);
+
+    // The caller can ask for the prompt, and the configuration names a program.
+    configure(&format!(", GIT_ASKPASS = \"{}\"", missing[1]));
+    let outcome = session(&["env"]).env("GIT_TERMINAL_PROMPT", "1").go();
+    let outcome = outcome.exits(0);
+    let program = format!("GIT_ASKPASS={}", missing[1]);
+    for line in ["GIT_TERMINAL_PROMPT=1", &program] {
+        assert!(
+            outcome.stdout.lines().any(|own| own == line),
+            "no {line}: {outcome:#?}"
+        );
+    }
 }

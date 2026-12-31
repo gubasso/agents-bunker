@@ -9,6 +9,7 @@ mod config;
 mod context;
 mod domain;
 mod error;
+mod gateway;
 mod output;
 mod services;
 

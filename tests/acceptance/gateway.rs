@@ -67,6 +67,9 @@ fn one_local_port_per_service() {
     gateway.process.wait(LIMIT);
     let next = fx.gateway(&ports);
     get(demo.port, "/api/a").is(200);
+    let lock = fx.path("~/.local/state/agents-bunker/gateway.lock");
+    let lock = lock.metadata().expect("the lock").permissions().mode();
+    assert_eq!(lock & 0o777, 0o600, "the mode of the lock");
     drop(next);
 
     // A gateway that opens no port counts too.

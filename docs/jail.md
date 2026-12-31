@@ -24,13 +24,13 @@ If the jail cannot start, the program exits with 70, names the cause, and runs n
 
 ### The folders of the program
 
-The program has a folder `agents-bunker` below each of `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and `XDG_STATE_HOME`. A session protects only the three folders that its own variables name. Start each session with the values of the setup, and set none of these variables for a single project. With another value, a line for a whole folder, such as `~/` or `~/.local/`, can open such a folder of the gateway or of another session.
+The program has a folder `agents-bunker` below each of `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, and `XDG_STATE_HOME`. A session protects only the three folders that its own variables name. Start each session, and each gateway with `agents-bunker gateway run`, with the values of the setup. Set none of these variables for a single project. With another value, a line for a whole folder, such as `~/` or `~/.local/`, can open such a folder of the gateway or of another session.
 
 If the data folder or the state folder is in a folder of `jail.projects`, also through a link, the start stops with exit code 78. Set the variable to a folder outside the projects folders, or unset it. The default places `~/.local/share` and `~/.local/state` stop nothing for this reason.
 
 ## What a session sees
 
-- The programs and the system files of the host are read-only, such as `/usr`, `/etc`, `/var`, `/opt`, and `/nix`.
+- The programs and the system files of the host are read-only, such as `/usr`, `/etc`, `/var`, `/opt`, and `/nix`. The [stored dumps and the stored journal](#stored-dumps-and-the-journal) are hidden.
 - The home folder, `/tmp`, `/run`, and the runtime folder are empty and private. What the command writes there is gone after the session.
 - The folders of `jail.projects` are read-only, except for the repository of the start folder and a few other places. [Projects](./projects.md) lists them.
 - The configuration of git is read-only. It is `~/.gitconfig` and, in `~/.config/git`, the parts `config`, `ignore`, `attributes`, `hooks`, and `allowed_signers`. Where one of these files is a link, the file behind it is read-only too. Nothing else of that folder is visible, such as the login file `credentials`. `~/.git-credentials` is not visible either. Git ignores a missing included file with no message. If your `config` includes a file of that folder, for example one with another user name for work, a commit in a session can get the wrong author. Name such a file under `jail.show`. If it is a link, name its target too.
@@ -50,6 +50,24 @@ Two commands show what a session can reach:
 Both start with no agent file, except those under `agents`. So they do not show what only another agent file opens or closes.
 
 A line of `findmnt` with the source `tmpfs` and no path in brackets is usually a private folder of the session. A hidden folder is such an empty folder, also where the line says `rw`. The surest look at one path is `ls -l` in the session. A hidden file has the size 0 there.
+
+### Stored dumps and the journal
+
+A dump is a copy of the memory of a program that crashed, and it can hold a login or a key. Each session hides the folders in which a host stores dumps: `/var/lib/systemd/coredump`, `/var/crash`, and `/var/spool/abrt`. No line opens them. This protects the dumps from sessions only. They stay on the host, and every other program of your user can still read the ones that you can read.
+
+Each session also hides the stored journal, `/var/log/journal`. So a command cannot read the journal, for example to look into a failure of a service. To open it for each session, add this line:
+
+```toml
+[jail]
+show = ["/var/log/journal/"]
+```
+
+- A line for a folder above, such as `/var/`, opens the journal too.
+- Where the host keeps its journal in memory, the line is `/run/log/journal/`.
+- Where `/var/log/journal` is a link, name the real folder.
+- A line for `/var/log/journal` counts only under `jail.show`. It opens nothing under `jail.write` alone, in an agent file, or in a tool file.
+
+A session can then read there all that your user can read. That is what your programs wrote and the variables of a program that crashed, which can hold a login. On some hosts, it is the log of the whole host.
 
 ## Open and close paths
 
@@ -239,11 +257,22 @@ The cases below are rare.
 
 ## Variables
 
-The command gets the variables of your shell, except the ones that name a closed socket and [the login token of an agent](./agents.md#a-token-from-your-shell).
+The command gets the variables of your shell, except these:
+
+- the ones that name a closed socket
+- [the login token of an agent](./agents.md#a-token-from-your-shell)
+- `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE`, and `GIT_ASKPASS`, with which git and ssh start a program that asks for a login
+
+These settings change the variables:
 
 - `jail.remove_env` lists variables that do not reach the command.
 - `jail.env` sets variables for each session.
 - `projects."<folder>".env` sets variables for the sessions of one project and of its linked worktrees.
+
+Git itself asks for no password in a session. It fails at once where it needs a login, because `GIT_ASKPASS` is empty and `GIT_TERMINAL_PROMPT` is `0`. Two values under `jail.env` change this:
+
+- For a prompt in the terminal, set `GIT_TERMINAL_PROMPT` to `1`. The value of your shell counts too.
+- For a program that gives a token with no screen, set `GIT_ASKPASS` to its path.
 
 A checkout with a separate git folder is its own project, and so is each linked worktree of it. The same holds for a checkout whose git folder does not name it back, for example after you moved a linked worktree. `git worktree repair` corrects that.
 
@@ -339,12 +368,13 @@ Each of these risks stays open on purpose, because a stricter form makes the pro
 - A process that a command leaves behind can go on after the session. It then keeps the private `/tmp` of the session in memory for as long as it runs. End such a process on the host, by its number.
 - With `jail.processes` at `see`, a session can still end another program of your user: it can set a limit on the processor time of that program, and the kernel then ends it.
 - With `jail.processes` at `manage`, a command can send a signal to each process of your user, on the host and in another jail. So it can end your other programs, for example with `pkill`, and unsaved work in them is then lost. Tell your agent to end a process by its number, and never by its name.
-- `/etc`, `/var`, `/opt`, and `/nix` show each file there that your user can read. The reason is that programs need these folders. If one of these files holds a secret, hide its folder with a `!` line of `jail.show`.
+- `/etc`, `/var`, `/opt`, and `/nix` show each file there that your user can read, except in the [folders of the stored dumps and of the journal](#stored-dumps-and-the-journal). The reason is that programs need these folders. If one of these files holds a secret, hide its folder with a `!` line of `jail.show`.
 
 ### Hidden and closed paths
 
+- If a folder for stored dumps or the folder of the journal, `/var/log/journal`, does not exist when a session starts, and the host creates it later, the session can see it until its next start.
 - A program of the host can replace a hidden file during a session. The new file can then appear in the jail. Hide the folder in place of the file.
-- Each protection of a place behind a link counts for the place at the start of the session. If the host points the link to a new place, that place can have no protection until the next start. This covers [a secret file](#a-link-to-a-secret), a path that a `!` line hides, and a hidden folder of an agent.
+- Each protection of a place behind a link counts for the place at the start of the session. If the host points the link to a new place, that place can have no protection until the next start. This covers [a secret file](#a-link-to-a-secret), a path that a `!` line hides, a hidden folder of an agent, and the [folders of the stored dumps and of the journal](#stored-dumps-and-the-journal).
 - The protection of a closed path covers the commands of its own session. Another session with weaker lists can still show the same folder with no such protection. It can move that folder or copy a hidden file to a new name, and a program of the host can move the folder too. A hidden file can then show at its new place, and a new entry can take the old one. So the weakest open session decides for a shared folder.
   - Keep the `!` lines in the configuration, where they hold for each session.
   - After you change the configuration to close a path, end the open sessions.

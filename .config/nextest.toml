@@ -1,6 +1,8 @@
 # The commit stage: the unit and property tests in src/.
 [profile.pre-commit]
 fail-fast = true
+# A test that hangs fails after one minute.
+slow-timeout = { period = "60s", terminate-after = 1 }
 
 # The push stage: the tests in tests/, except the marked ones and the ones of
 # the profile vm.

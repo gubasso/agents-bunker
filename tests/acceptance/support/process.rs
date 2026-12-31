@@ -2,7 +2,7 @@
 //! end of each process that a test started.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
@@ -89,19 +89,23 @@ pub fn process_file(pid: u32, name: &str) -> String {
 }
 
 /// The processes of the test whose environment holds the entry, with their
-/// arguments.
-pub fn processes_with(entry: &str) -> Vec<(u32, String)> {
+/// arguments. With `closed`, a process that protects its memory counts too,
+/// because nobody can read its environment.
+pub fn processes_with(entry: &str, closed: bool) -> Vec<(u32, String)> {
     descendants()
         .into_iter()
-        .filter(|&pid| {
-            process_file(pid, "environ")
-                .lines()
-                .any(|line| line == entry)
+        .filter(|&pid| match fs::read(format!("/proc/{pid}/environ")) {
+            Ok(text) => text
+                .split(|&byte| byte == 0)
+                .any(|line| line == entry.as_bytes()),
+            Err(why) => closed && why.kind() == ErrorKind::PermissionDenied,
         })
         .map(|pid| {
             let line = process_file(pid, "cmdline");
             (pid, line.trim_end().replace('\n', " "))
         })
+        // A process that ended has no arguments.
+        .filter(|(_, line)| !line.is_empty())
         .collect()
 }
 

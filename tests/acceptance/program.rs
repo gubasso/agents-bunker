@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+use crate::setup::stops_with_a_wrong_home;
 use crate::support::agent::{Agent, BIN, variable_opens_no_folder_of_the_program};
 use crate::support::fixture::{Outcome, RAN, RUNS, names_the_start, stops_in_a_folder_of_the_host};
 use crate::support::forge::Forge;
@@ -169,7 +170,17 @@ fn state_folder_behind_a_link_to_nothing_stops_the_start() {
     outcome
         .never_says(&["mark-42"])
         .stderr_says(&["/.local/state"]);
+    let gateway = fx.ab(&["gateway", "run"]).go().exits(69);
+    gateway.stderr_says(&["/.local/state"]);
+
+    let home = fx.path("no-home");
+    let gateway = fx.ab(&["gateway", "run"]).env("HOME", &home).shielded();
+    gateway.go().exits(78).stderr_says(&["HOME"]);
     assert!(!gone.exists(), "the target of the link");
+    assert!(!home.exists(), "a new home folder");
+
+    // The other wrong values, such as none and a relative path.
+    stops_with_a_wrong_home(&["gateway run"]);
 }
 
 /// VERIFIES program:state-folder-is-closed

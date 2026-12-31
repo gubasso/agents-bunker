@@ -72,8 +72,13 @@ pub enum AppError {
     Refused { message: String, next: String },
     #[error("the variable of the path {} holds a relative path or a `..`", printable(.0))]
     WrongVariable(String),
-    #[error("the setup changes the host, and this command runs in the jail")]
-    NotInTheJail,
+    #[error("{message}, and this command runs in the jail")]
+    NotInTheJail {
+        message: &'static str,
+        next: &'static str,
+    },
+    #[error("the gateway cannot run: {message}")]
+    Gateway { message: String, next: String },
     #[error("{path} cannot be created: {1}", path = shown(.0))]
     NotCreated(PathBuf, io::Error),
     #[error("the output cannot be written: {0}")]
@@ -112,7 +117,8 @@ impl AppError {
             | Self::Creatable(..)
             | Self::Refused { .. }
             | Self::WrongVariable(_) => "invalid-config",
-            Self::NotInTheJail => "refused-in-jail",
+            Self::NotInTheJail { .. } => "refused-in-jail",
+            Self::Gateway { .. } => "gateway-down",
             Self::NotCreated(..) => "write-failed",
             Self::Output(_) => "output-failed",
         }
@@ -129,8 +135,8 @@ impl AppError {
             Self::Jail { .. } => Exit::Jail,
             Self::NotExecutable(_) => Exit::Command(126),
             Self::NoCommand(_) => Exit::Command(127),
-            Self::NotInTheJail => Exit::Refused,
-            Self::NoProgram(_) | Self::NotCreated(..) => Exit::Unavailable,
+            Self::NotInTheJail { .. } => Exit::Refused,
+            Self::NoProgram(_) | Self::NotCreated(..) | Self::Gateway { .. } => Exit::Unavailable,
             Self::Output(_) => Exit::Output,
         }
     }
@@ -138,7 +144,10 @@ impl AppError {
     /// The next step of the user.
     pub fn next(&self) -> &str {
         match self {
-            Self::Usage { next, .. } | Self::Jail { next, .. } | Self::Refused { next, .. } => next,
+            Self::Usage { next, .. }
+            | Self::Jail { next, .. }
+            | Self::Refused { next, .. }
+            | Self::Gateway { next, .. } => next,
             Self::UnknownEntry(_) => "agents-bunker catalog list",
             Self::UnknownService(_) => "agents-bunker service list",
             Self::NoProgram(_) => "install the program, and put it on the PATH",
@@ -154,7 +163,7 @@ impl AppError {
                 "create it empty on the host, or start a session that cannot write its folder"
             }
             Self::WrongVariable(_) => "set the variable to an absolute path with no `..`",
-            Self::NotInTheJail => "ask the user to run `agents-bunker setup --yes` on the host",
+            Self::NotInTheJail { next, .. } => next,
             Self::NotCreated(..) => {
                 "make sure that you can write in its folder, and run the command again"
             }

@@ -16,7 +16,10 @@ use crate::services::setup::{self, Missing};
 pub fn setup(context: &Context<'_>) -> Result<Exit, AppError> {
     // SATISFIES setup:setup-refuses-in-the-jail
     if context.is_in_jail() {
-        return Err(AppError::NotInTheJail);
+        return Err(AppError::NotInTheJail {
+            message: "the setup changes the host",
+            next: "ask the user to run `agents-bunker setup --yes` on the host",
+        });
     }
     if !has_home(context) {
         return Err(no_home());

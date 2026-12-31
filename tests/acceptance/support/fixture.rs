@@ -9,6 +9,7 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use std::{env, thread};
 
@@ -314,6 +315,9 @@ impl Gateway {
     }
 }
 
+/// The number of the fixtures that exist now.
+static FIXTURES: AtomicUsize = AtomicUsize::new(0);
+
 /// The world of one test.
 pub struct Fixture {
     pub root: PathBuf,
@@ -402,6 +406,7 @@ impl Fixture {
             root,
             _folder: folder,
         };
+        FIXTURES.fetch_add(1, Ordering::SeqCst);
         for path in ["~/Projects", "bin", "run", "systemd", "logs"] {
             fixture.mkdir(path);
         }
@@ -810,9 +815,12 @@ impl Fixture {
         gateway
     }
 
-    /// The processes that this test started, with their arguments.
+    /// The processes that this test started, with their arguments. A process that
+    /// protects its memory does not show its fixture, so it counts only while no
+    /// other fixture is there.
     pub fn processes(&self) -> Vec<(u32, String)> {
-        processes_with(&format!("AB_FIXTURE={}", self.root.display()))
+        let alone = FIXTURES.load(Ordering::SeqCst) == 1;
+        processes_with(&format!("AB_FIXTURE={}", self.root.display()), alone)
     }
 }
 
@@ -844,7 +852,9 @@ pub fn listens(port: u16) -> bool {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        // A process that a test left behind ends here, in the jail or outside.
+        // A process that a test left behind ends here, in the jail or outside. Where
+        // a test has several fixtures, the last one also ends each process that
+        // protects its memory, whichever fixture it came from.
         for _ in 0..100 {
             let left = self.processes();
             if left.is_empty() {
@@ -857,6 +867,7 @@ impl Drop for Fixture {
             }
             thread::sleep(Duration::from_millis(20));
         }
+        FIXTURES.fetch_sub(1, Ordering::SeqCst);
         if !thread::panicking() {
             for log in fs::read_dir(self.root.join("logs"))
                 .expect("the logs")

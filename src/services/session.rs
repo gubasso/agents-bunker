@@ -34,7 +34,7 @@ const TERMINAL_SETTING: &str = "/proc/sys/dev/tty/legacy_tiocsti";
 const OLDEST: [u32; 3] = [0, 12, 0];
 
 /// The state folder of the program. It holds the tokens and the empty file.
-const STATE: &str = "$XDG_STATE_HOME/agents-bunker";
+pub const STATE: &str = "$XDG_STATE_HOME/agents-bunker";
 
 /// Runs a command in a new jail, and returns its status.
 ///
@@ -400,8 +400,14 @@ fn variables_of(
     let agents = loaded.used.every_agent.values();
     let tokens = agents.filter_map(|file| Some(file.login.token_env.as_ref()?.as_str()));
     let tokens = tokens.filter(|name| Some(*name) != own_token);
-    for name in removed.chain(tokens).chain(socket::VARIABLES) {
+    // A window or a prompt for a login stops an agent, or takes a login into the session.
+    let prompts = ["SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "GIT_ASKPASS"];
+    let removed = removed.chain(tokens).chain(socket::VARIABLES);
+    for name in removed.chain(prompts) {
         variables.remove(&OsString::from(name));
+    }
+    for (name, value) in [("GIT_ASKPASS", ""), ("GIT_TERMINAL_PROMPT", "0")] {
+        variables.entry(name.into()).or_insert_with(|| value.into());
     }
     for entry in &values.variables {
         let name = entry.key.0.last().map(String::as_str);
@@ -479,7 +485,8 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 
     use super::fake::{
-        CLIENTS, FOO, FakeBubblewrap, Given, Home, TOOL, given, holds, start_in, user,
+        CLIENTS, FOO, FakeBubblewrap, Given, Home, TOOL, given, holds, start_command, start_in,
+        user, with_agent,
     };
     use super::*;
     use crate::adapters::git::fake::FakeGit;
@@ -510,9 +517,11 @@ mod tests {
                 ("AGENTS_BUNKER_JAIL", "1"),
                 ("BOTH", both),
                 ("GENERAL", "yes"),
+                ("GIT_ASKPASS", ""),
                 ("GIT_CONFIG_COUNT", "1"),
                 ("GIT_CONFIG_KEY_0", "push.default"),
                 ("GIT_CONFIG_VALUE_0", "current"),
+                ("GIT_TERMINAL_PROMPT", "0"),
                 ("HOME", "/h"),
                 ("SESSION_NAME", "blue"),
             ];
@@ -525,6 +534,38 @@ mod tests {
                 .map(|&(name, value)| (Some(name), Some(value)));
             assert_eq!(found.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
         }
+    }
+
+    /// VERIFIES jail:variables-of-the-caller-pass
+    #[test]
+    fn a_session_asks_for_no_login() {
+        let set = "env = { GIT_ASKPASS = \"/mine\", GIT_TERMINAL_PROMPT = \"1\" }";
+        for (config, own, prompt, program) in [
+            ("", None, "0", ""),
+            ("", Some("1"), "1", ""),
+            ("remove_env = [\"GIT_TERMINAL_PROMPT\"]", Some("1"), "0", ""),
+            (set, Some("0"), "1", "/mine"),
+        ] {
+            let mut caller = vec![
+                ("SSH_ASKPASS", "/a"),
+                ("SSH_ASKPASS_REQUIRE", "force"),
+                ("GIT_ASKPASS", "/a"),
+            ];
+            caller.extend(own.map(|own| ("GIT_TERMINAL_PROMPT", own)));
+            let files = user(&format!("[jail]\n{config}\n"));
+            let given = start_in(&files, FOO, &caller).expect("a start");
+            let value = |name: &str| given.variables.get(&OsString::from(name));
+            assert_eq!(value("GIT_TERMINAL_PROMPT"), Some(&prompt.into()));
+            assert_eq!(value("GIT_ASKPASS"), Some(&program.into()));
+            for name in ["SSH_ASKPASS", "SSH_ASKPASS_REQUIRE"] {
+                assert_eq!(value(name), None, "{config}");
+            }
+        }
+        // A catalog file wins too.
+        let file = "command = \"tool\"\nenv = { GIT_TERMINAL_PROMPT = \"1\" }\n";
+        let files = with_agent(user(""), "tool", file);
+        let given = start_command(&files, FOO, &[], None, &["tool"]).expect("a start");
+        assert_eq!(given.variables[&OsString::from("GIT_TERMINAL_PROMPT")], "1");
     }
 
     /// VERIFIES agents:sessions-have-a-folder-of-their-own

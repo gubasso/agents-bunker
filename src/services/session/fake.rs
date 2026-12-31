@@ -36,7 +36,7 @@ pub(super) struct Given {
 pub(super) struct FakeBubblewrap {
     end: End,
     cause: Cause,
-    pub(super) given: RefCell<Given>,
+    given: RefCell<Given>,
 }
 
 impl FakeBubblewrap {

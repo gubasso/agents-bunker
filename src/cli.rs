@@ -27,6 +27,9 @@ pub enum Command {
     /// Show the enabled services
     #[command(subcommand)]
     Service(ServiceCommand),
+    /// Run the gateway, which serves the network services
+    #[command(subcommand)]
+    Gateway(GatewayCommand),
     /// Create each missing writable path of the jail
     Setup(SetupArgs),
     /// Find what is wrong, and name the next step
@@ -142,6 +145,12 @@ pub struct ServiceListArgs {
     pub json: bool,
 }
 
+#[derive(Debug, Subcommand)]
+pub enum GatewayCommand {
+    /// Run the gateway here until Ctrl+C or another stop signal
+    Run,
+}
+
 #[derive(Debug, Args)]
 pub struct SetupArgs {
     /// Make the changes with no question
@@ -181,6 +190,7 @@ impl Command {
             | Self::Catalog(CatalogCommand::List(ListArgs { json, .. }))
             | Self::Doctor(DoctorArgs { json, .. }) => *json,
             Self::Run(_)
+            | Self::Gateway(_)
             | Self::Setup(_)
             | Self::Config(ConfigCommand::Migrate)
             | Self::Catalog(CatalogCommand::View(_)) => false,
@@ -209,6 +219,7 @@ mod tests {
             ("run --help", "run -h"),
             ("config get --help", "config get -h"),
             ("service list --help", "service list -h"),
+            ("gateway run --help", "gateway run -h"),
             ("doctor --help", "doctor -h"),
         ] {
             assert_eq!(help(long), help(other), "{other}");
