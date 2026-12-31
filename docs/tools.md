@@ -22,7 +22,7 @@ A tool file starts nothing. For example, `agents-bunker run -- env` in a project
 
 If a tool needs its login file in a session, open the file with a line of `jail.show`, or with one of `jail.write` where the tool renews the login itself. Each session can then read that login.
 
-The files `git-annex` and `rclone` have the kind `large-files`. The entry `large_files.tool` of a project names such a tool, and `tools` cannot. No session opens these two files yet, because the program has no gateway yet. The risks below exist today all the same.
+The files `git-annex` and `rclone` have the kind `large-files`. The entry `large_files.tool` of a project names such a tool, and `tools` cannot. No session opens these two files yet, because the gateway serves no storage yet. The risks below exist today all the same.
 
 ## Caches of the sessions
 

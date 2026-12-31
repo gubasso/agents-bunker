@@ -2,7 +2,6 @@
 
 use std::fmt::Write as _;
 use std::path::Path;
-use std::time::Duration;
 
 use serde_json::{Value, json};
 use toml::Table;
@@ -10,8 +9,7 @@ use toml::Table;
 use crate::support::Fixture;
 use crate::support::fixture::{RAN, RUNS};
 use crate::support::forge::shipped_file;
-use crate::support::http::{get, send_json};
-use crate::support::process::{listeners, throughout};
+use crate::support::http::get;
 use crate::support::service::{DEMO, demo_server, service, settings, token_file};
 use crate::support::storage::Storage;
 
@@ -95,7 +93,6 @@ fn every_entry_is_a_readable_file() {
 
 /// VERIFIES catalog:nothing-is-on-by-default
 #[test]
-#[ignore = "proves that a fresh host has no service, no tool variable, and no open port; needs a gateway that runs with no service"]
 fn nothing_is_on_by_default() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -132,14 +129,13 @@ fn nothing_is_on_by_default() {
             "{name}: {session}"
         );
     }
+}
 
-    let mut gateway = fx.gateway(&[]);
-    let id = gateway.process.0.id();
-    throughout(
-        Duration::from_secs(2),
-        "the gateway runs with no port",
-        || gateway.process.ended().is_none() && listeners(id).is_empty(),
-    );
+/// VERIFIES catalog:nothing-is-on-by-default
+#[test]
+fn gateway_with_no_service_opens_no_port() {
+    let fx = Fixture::new();
+    fx.gateway_listens_only_on(&[]);
 }
 
 /// VERIFIES catalog:user-file-replaces-the-shipped-one
@@ -270,7 +266,6 @@ fn update_keeps_user_files() {
 
 /// VERIFIES catalog:new-entry-needs-no-new-program
 #[test]
-#[ignore = "proves that a new catalog file adds a service, a tool, and an agent with no new program; needs the gateway to serve a service of the user"]
 fn new_entry_needs_no_new_program() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
@@ -287,7 +282,7 @@ fn new_entry_needs_no_new_program() {
     );
     fx.script("bin/robot", "#!/bin/sh\necho \"robot $* $ROBOT\"\n");
     fx.config(&format!(
-        "tools = [\"hammer\"]\n[jail]\nshow = [\"{{bin}}/\"]\n{}[services.forgejo.projects.\"acme/foo\"]\n",
+        "tools = [\"hammer\"]\n[jail]\nshow = [\"{{bin}}/\"]\n{}",
         forgejo.table
     ));
 
@@ -296,20 +291,28 @@ fn new_entry_needs_no_new_program() {
         &server.url,
         &forgejo.port.to_string(),
     ]);
-    let _gateway = fx.gateway(&[forgejo.port]);
-    get(forgejo.port, "/api/a").is(200);
-    let write = |project: &str| {
-        let path = format!("/api/projects/{project}/notes");
-        send_json("POST", forgejo.port, &path, &json!({}))
-    };
-    write("acme%2Ffoo").is(200);
-    write("acme%2Fbar").is(403);
     fx.jail(&project, "cat ~/.hammer/head; echo $HAMMER")
         .go()
         .exits(0)
         .says(&["heavy\nsteel\n"]);
     let outcome = fx.ab(&["run", "--", "robot", "go"]).dir(&project).go();
     assert_eq!(outcome.exits(0).stdout, "robot --quiet go yes\n");
+}
+
+/// VERIFIES catalog:new-entry-needs-no-new-program
+#[test]
+fn new_service_is_served_by_its_rules() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let forgejo = service(&fx, "forgejo", &server.url, "", DEMO);
+    fx.config(&forgejo.table);
+    let _gateway = fx.gateway(&[forgejo.port]);
+
+    get(forgejo.port, "/api/a").is(200);
+    get(forgejo.port, "/api/tokens/self")
+        .is(403)
+        .says(&["A token belongs to the user"]);
+    assert_eq!(server.lines(), ["GET /api/a"]);
 }
 
 /// VERIFIES catalog:list-shows-each-entry
@@ -393,8 +396,12 @@ fn broken_entry_is_named() {
         test = { method = \"GET\", path = \"/\", status = 200 }\n\
         actions.read = { default = true, listed_only = false, covers = \"Each read\" }\n\n\
         [[rules]]\naction = \"read\"\nmethods = [\"GET\"]\npath = \"/**\"\n";
-    assert_eq!(text.lines().nth(8), Some("[[rules]]"));
-    fx.write(path, text);
+    let second =
+        "[[rules]]\naction = \"never\"\nmethods = [\"delete\"]\npath = \"/**\"\nreason = \"No\"\n";
+    let both = format!("{text}{second}");
+    assert_eq!(both.lines().nth(8), Some("[[rules]]"));
+    assert_eq!(both.lines().nth(14), Some("methods = [\"delete\"]"));
+    fx.write(path, &both);
     let (_, token) = token_file(&fx, "demo");
     let table = format!("[services.demo]\ntoken = {token}\n");
 
@@ -402,11 +409,16 @@ fn broken_entry_is_named() {
     fx.ab(&["config", "list"]).go().exits(0);
 
     fx.config(&table);
-    fx.ab(&["doctor", "config"])
+    let first = fx
+        .ab(&["doctor", "config"])
         .go()
         .exits(78)
         .says(&["services/demo.toml", "reason"])
         .names_line(9);
+    // One run can show both errors, or it says that it did not look at all.
+    if !first.stdout.to_lowercase().contains("more checks follow") {
+        first.names_line(15);
+    }
     let project = fx.repository("~/Projects/foo");
     fx.jail(&project, RUNS)
         .go()
@@ -415,8 +427,47 @@ fn broken_entry_is_named() {
         .never_says(&[RAN])
         .names_line(9);
 
-    fx.write(path, &format!("{text}reason = \"A read is open\"\n"));
+    // The user corrects the first error, and the next one shows.
+    let next = format!("{text}reason = \"A read is open\"\n{second}");
+    assert_eq!(next.lines().nth(15), Some("methods = [\"delete\"]"));
+    fx.write(path, &next);
+    fx.ab(&["doctor", "config"])
+        .go()
+        .exits(78)
+        .says(&["services/demo.toml", "capital"])
+        .names_line(16);
+
+    fx.write(path, &next.replace("delete", "DELETE"));
     fx.ab(&["doctor", "config"]).go().exits(0);
+}
+
+/// VERIFIES catalog:broken-entry-is-named
+#[test]
+#[ignore = "proves that host names with no socket are an error of the file; needs the check of `hosts` in a service file"]
+fn hosts_with_no_socket_is_an_error() {
+    let fx = Fixture::new();
+    let (_, token) = token_file(&fx, "demo");
+    fx.config(&format!("[services.demo]\ntoken = {token}\n"));
+    let doctor = |socket: &str| {
+        let text = format!(
+            "version = 1\ndescription = \"A service\"\nport = 20001\nurl = \"http://demo.example\"\n\
+            hosts = {{ \"api.example.com\" = \"/api\" }}\n{socket}\
+            credential = {{ header = \"Authorization\", form = \"Bearer {{token}}\" }}\n\
+            test = {{ method = \"GET\", path = \"/\", status = 200 }}\n\
+            actions.read = {{ default = true, listed_only = false, covers = \"Each read\" }}\n\n\
+            [[rules]]\naction = \"read\"\nmethods = [\"GET\"]\npath = \"/**\"\nreason = \"Open\"\n"
+        );
+        fx.write("~/.config/agents-bunker/services/demo.toml", &text);
+        fx.ab(&["doctor", "config"]).go()
+    };
+
+    for socket in ["", "socket = false\n"] {
+        doctor(socket)
+            .exits(78)
+            .says(&["services/demo.toml", "hosts", "socket"])
+            .names_line(5);
+    }
+    doctor("socket = true\n").exits(0);
 }
 
 /// VERIFIES catalog:broken-entry-is-named

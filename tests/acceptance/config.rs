@@ -235,13 +235,37 @@ fn project_files_change_nothing() {
     ));
     ask_for_more(&fx, &project);
 
-    let _gateway = fx.gateway_with(fx.ab(&["gateway", "run"]).dir(&project), &[demo.port]);
+    let start = || fx.gateway_with(fx.ab(&["gateway", "run"]).dir(&project), &[demo.port]);
+    // A session in the repository tries the push.
+    let push = format!(
+        "python3 -c 'import http.client
+client = http.client.HTTPConnection(\"127.0.0.2\", {})
+client.request(\"POST\", \"/api/projects/acme%2Fbar/commits\", \"{{}}\", {{\"Content-Type\": \"application/json\"}})
+answer = client.getresponse()
+print(answer.status, answer.read().decode())'",
+        demo.port
+    );
+    let push = || fx.jail(&project, &push).go().exits(0).stdout;
+
+    let gateway = start();
     assert_eq!(note(demo.port, "acme/foo"), 403);
     assert_eq!(note(demo.port, "acme/bar"), 200);
-    push(demo.port, "acme/bar")
-        .is(403)
-        .says(&["services.demo.allow.push"]);
+    let refused = push();
+    assert!(
+        refused.starts_with("403 ") && refused.contains("services.demo.allow.push"),
+        "{refused}"
+    );
     get(demo.port, "/api/a").is(200);
+    drop(gateway);
+
+    // The same line in the file of the user allows it.
+    fx.config(&format!(
+        "{}allow = {{ push = true }}\n[services.demo.projects.\"acme/bar\"]\n",
+        demo.table
+    ));
+    let _gateway = start();
+    let passed = push();
+    assert!(passed.starts_with("200 "), "{passed}");
 }
 
 /// Makes the file of the configuration and the one of the service `demo` links
@@ -318,13 +342,26 @@ fn configuration_is_read_only_in_the_jail() {
     let demo = demo(&fx, &server);
     link_the_configuration(&fx, &project, &demo);
     let before = fx.home_state();
-    let _gateway = fx.gateway(&[demo.port]);
+    let gateway = fx.gateway(&[demo.port]);
 
     session_changes_no_configuration(&fx, &project, &before);
+    // A gateway that runs can apply a change later, so a new one starts.
+    drop(gateway);
+    let gateway = fx.gateway(&[demo.port]);
     push(demo.port, "acme/foo")
         .is(403)
         .says(&["services.demo.allow.push"]);
     assert_eq!(note(demo.port, "acme/foo"), 200);
+    drop(gateway);
+
+    // The user allows it in the file behind the link.
+    let allowed = fx.read(FILE).replace(
+        "[services.demo.projects",
+        "allow = { push = true }\n[services.demo.projects",
+    );
+    fx.write(project.join("config.toml"), &allowed);
+    let _gateway = fx.gateway(&[demo.port]);
+    push(demo.port, "acme/foo").is(200);
 }
 
 /// A command cannot rename the folder of the file behind the link.

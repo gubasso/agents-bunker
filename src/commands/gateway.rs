@@ -44,8 +44,9 @@ pub fn run(context: &Context<'_>) -> Result<Exit, AppError> {
     })?;
     let _lock = gateway::lock(context)?;
     // SATISFIES setup:gateway-refuses-a-broken-start
-    if let Err(mistakes) = load(context) {
-        output::error(&mistakes.into(), false);
+    match load(context) {
+        Ok(loaded) => gateway::open(&runtime, context, &loaded),
+        Err(mistakes) => output::error(&mistakes.into(), false),
     }
     let [terminate, hangup, interrupt] = &mut stops;
     runtime.block_on(async {
@@ -55,6 +56,8 @@ pub fn run(context: &Context<'_>) -> Result<Exit, AppError> {
             _ = interrupt.recv() => (),
         }
     });
+    // A lookup of a name can still run, and the end does not wait for it.
+    runtime.shutdown_background();
     Ok(Exit::Done)
 }
 

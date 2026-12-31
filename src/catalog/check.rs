@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 
 use super::entries::{Catalog, Kind};
 use super::types::{AgentFile, CredentialList, NEVER, ServiceFile, ToolFile};
+use crate::domain::decision::{METHOD, METHODS, PATTERN, are_methods, is_method, pattern};
 use crate::domain::document::Document;
 use crate::domain::problem::{Fault, Problem, Quoted};
 use crate::domain::text::{FolderName, PathText, VariableName, is_path};
@@ -310,11 +311,29 @@ impl CatalogFile for ServiceFile {
 
     fn mistakes(&self) -> Vec<(Vec<String>, Fault)> {
         let known = |action: &str| self.actions.contains_key(action);
+        let wrong = |expected: &str| Fault::Wrong {
+            expected: expected.to_owned(),
+            value: None,
+        };
         let mut found = wrong_variables(&["session", "env"], self.session.env.keys());
+        if !is_method(&self.test.method) {
+            found.push((at(&["test", "method"]), wrong(METHOD)));
+        }
         for (index, rule) in self.rules.iter().enumerate() {
             let index = index.to_string();
             if rule.action != NEVER && !known(&rule.action) {
                 found.push((at(&["rules", &index, "action"]), Fault::NoAction));
+            }
+            let lookup = rule.project.lookup.as_ref();
+            let is_right = lookup.is_none_or(|it| is_method(&it.method));
+            for (key, is_right, expected) in [
+                (&["methods"][..], are_methods(&rule.methods), METHODS),
+                (&["path"], pattern(&rule.path).is_some(), PATTERN),
+                (&["project", "lookup", "method"], is_right, METHOD),
+            ] {
+                if !is_right {
+                    found.push((at(&[&["rules", &index], key].concat()), wrong(expected)));
+                }
             }
             let needs_lookup = rule.project.id_field.is_some() || rule.path.contains("{id}");
             if needs_lookup && rule.project.lookup.is_none() {

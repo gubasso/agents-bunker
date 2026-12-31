@@ -7,7 +7,7 @@ use toml::{Table, Value};
 use super::types::{Config, Format, Processes, Service};
 use crate::catalog::check::InUse;
 use crate::catalog::entries::{Catalog, Kind};
-use crate::catalog::types::{LocalHost, ServiceFile};
+use crate::catalog::types::ServiceFile;
 use crate::domain::document::Document;
 use crate::domain::key::{Key, printable};
 use crate::domain::level::{Given, Giver, Level, levels, variables};
@@ -489,10 +489,7 @@ fn variable(name: &str, given: Given<(&Document, Vec<&str>)>) -> Entry {
 
 /// The text of each placeholder in a variable of a service file.
 fn placeholders(service: &Service, file: &ServiceFile) -> Vec<(&'static str, String)> {
-    let host = match file.local_host {
-        LocalHost::Address => "127.0.0.1",
-        LocalHost::Name => "localhost",
-    };
+    let host = file.local_host.address();
     let host = format!("{host}:{}", u16::from(service.port.unwrap_or(file.port)));
     vec![
         ("{gateway_url}", format!("http://{host}")),

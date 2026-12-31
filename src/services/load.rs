@@ -599,6 +599,60 @@ mod tests {
             ),
             (
                 "services",
+                DEMO.replace(
+                    "rules = []\n",
+                    "rules = [{ action = \"never\", methods = [\"get\"], path = \"/**\", reason = \"A change\" }]\n",
+                ),
+                "services/a.toml:6 the value of `rules.methods` is wrong: it must be a list of HTTP methods in capitals, or `[\"*\"]`",
+            ),
+            (
+                "services",
+                DEMO.replace(
+                    "rules = []\n",
+                    "rules = [{ action = \"never\", methods = [], path = \"/**\", reason = \"A change\" }]\n",
+                ),
+                "services/a.toml:6 the value of `rules.methods` is wrong: it must be a list of HTTP methods in capitals, or `[\"*\"]`",
+            ),
+            (
+                "services",
+                DEMO.replace(
+                    "rules = []\n",
+                    "rules = [{ action = \"never\", methods = [\"\"], path = \"/**\", reason = \"A change\" }]\n",
+                ),
+                "services/a.toml:6 the value of `rules.methods` is wrong: it must be a list of HTTP methods in capitals, or `[\"*\"]`",
+            ),
+            (
+                "services",
+                DEMO.replace(
+                    "rules = []\n",
+                    "rules = [{ action = \"never\", methods = [\"GET\", \"*\"], path = \"/**\", reason = \"A change\" }]\n",
+                ),
+                "services/a.toml:6 the value of `rules.methods` is wrong: it must be a list of HTTP methods in capitals, or `[\"*\"]`",
+            ),
+            (
+                "services",
+                DEMO.replace(
+                    "rules = []\n",
+                    "rules = [{ action = \"never\", methods = [\"GET\"], path = \"/{name}\", reason = \"A change\" }]\n",
+                ),
+                "services/a.toml:6 the value of `rules.path` is wrong: it must be a path pattern that starts with `/`, with no `{` and no `}` except in `{project}` and `{id}`",
+            ),
+            (
+                "services",
+                DEMO.replace("method = \"GET\"", "method = \"get\""),
+                "services/a.toml:4 the value of `test.method` is wrong: it must be an HTTP method in capitals",
+            ),
+            (
+                "services",
+                DEMO.replace(
+                    "rules = []\n",
+                    "rules = [{ action = \"read\", methods = [\"GET\"], path = \"/{id}\", reason = \"A read\", \
+                    project = { lookup = { method = \"Get\", path = \"/\", body = \"\", field = \"a\" } } }]\n",
+                ),
+                "services/a.toml:6 the value of `rules.project.lookup.method` is wrong: it must be an HTTP method in capitals",
+            ),
+            (
+                "services",
                 format!("{DEMO}commands.create = \"create\"\n"),
                 "services/a.toml:7 `commands.create` names no action of the file",
             ),

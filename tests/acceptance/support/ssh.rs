@@ -2,10 +2,11 @@
 //! with gitolite.
 
 use std::fs::{self, File};
+use std::net::{Ipv4Addr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use super::fixture::{Fixture, listens, test_tool};
+use super::fixture::{Fixture, test_tool};
 use super::process::{LIMIT, Running, until};
 
 /// Serves the repositories of one folder, and records each command.
@@ -20,6 +21,10 @@ case "$1 $2" in
 esac
 path="@root@/repositories/${path#/}"
 [ -d "$path" ] || path=$path.git
+if grep -qsx "$verb ${path##*/}" "@root@/closed"; then
+    echo "this key has no such right" >&2
+    exit 1
+fi
 exec git "$verb" "$path"
 "#;
 
@@ -170,7 +175,8 @@ SetEnv HOME={root} PATH={path} AB_FIXTURE={fixture} LC_ALL=C.UTF-8
             if let Some(status) = process.ended() {
                 panic!("sshd ended with {status}: {}", fx.read(&log));
             }
-            listens(port).then_some(())
+            let open = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_ok();
+            open.then_some(())
         });
         let user = fx.start(&["id", "-un"]).go().exits(0).stdout;
         let server = Self {
@@ -208,6 +214,11 @@ SetEnv HOME={root} PATH={path} AB_FIXTURE={fixture} LC_ALL=C.UTF-8
     /// The address of a repository, as the user clones it.
     pub fn address(&self, name: &str) -> String {
         format!("{}/{name}.git", self.url)
+    }
+
+    /// Refuses the key from now on for each line, such as `upload-pack foo.git`.
+    pub fn close(fx: &Fixture, lines: &str) {
+        fx.write("ssh/closed", lines);
     }
 
     /// The commands that the server ran for the user.

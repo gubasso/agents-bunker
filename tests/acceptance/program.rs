@@ -51,6 +51,46 @@ fn words(line: &str) -> Vec<&str> {
     line.split_whitespace().collect()
 }
 
+/// Prints what a session holds: the variables and the arguments of each process,
+/// and the name of each file with a planted secret. The start function fails the
+/// test where the output itself holds one. The pattern does not match its own
+/// text. The search opens no file where the jail shows a folder of the host, which
+/// can hold a secret of the user.
+fn search() -> String {
+    format!(
+        "{}; env
+         echo == fi''les
+         {}
+         grep -rlsE 'plante[d]-' /run /tmp \"$HOME\" | sort -u",
+        own_processes(),
+        stops_in_a_folder_of_the_host()
+    )
+}
+
+/// Requires that the search ran and found only the file `known` of the project.
+#[track_caller]
+fn finds_only_the_known_file(output: &str, project: &Path) {
+    let (processes, files) = output.split_once("== files\n").expect("the files");
+    assert!(
+        processes.contains("AGENTS_BUNKER_JAIL=1"),
+        "no process shows"
+    );
+    assert_eq!(files, format!("{}\n", project.join("known").display()));
+}
+
+/// VERIFIES program:agent-holds-no-credential
+#[test]
+fn session_shows_no_planted_secret() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let (_, token) = token_file(&fx, "github");
+    fx.config(&format!("[services.github]\ntoken = {token}\n"));
+    fx.write(project.join("known"), "planted-known\n");
+
+    let outcome = fx.jail(&project, &search()).go().exits(0);
+    finds_only_the_known_file(&outcome.stdout, &project);
+}
+
 /// VERIFIES program:agent-holds-no-credential
 #[test]
 #[ignore = "proves that a session uses `gh` and holds no token; needs the forge clients through the gateway"]
@@ -62,36 +102,11 @@ fn agent_holds_no_credential() {
     fx.write(project.join("known"), "planted-known\n");
     let _gateway = fx.gateway(&[github.port]);
 
-    // The output of the start function holds no planted secret, or it fails the
-    // test. The pattern of the search does not match its own text. The search
-    // opens no file where the jail shows a folder of the host, which can hold a
-    // secret of the user.
-    let outcome = fx
-        .jail(
-            &project,
-            &format!(
-                "{}; env
-             echo == fi''les
-             {}
-             grep -rlsE 'plante[d]-' /run /tmp \"$HOME\" | sort -u
-             echo == login
-             gh api user --jq .login",
-                own_processes(),
-                stops_in_a_folder_of_the_host()
-            ),
-        )
-        .go()
-        .exits(0);
-
-    let (processes, rest) = outcome.stdout.split_once("== files\n").expect("the files");
-    assert!(
-        processes.contains("AGENTS_BUNKER_JAIL=1"),
-        "no process shows"
-    );
-    assert_eq!(
-        rest,
-        format!("{}\n== login\nada\n", project.join("known").display())
-    );
+    // The search proves more after a request and while the gateway runs.
+    let script = format!("gh api user --jq .login || exit\n{}", search());
+    let outcome = fx.jail(&project, &script).go().exits(0);
+    let rest = outcome.stdout.strip_prefix("ada\n");
+    finds_only_the_known_file(rest.expect("the login of the user"), &project);
 }
 
 /// VERIFIES program:state-folder-is-closed

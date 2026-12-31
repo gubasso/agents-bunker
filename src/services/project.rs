@@ -416,7 +416,7 @@ env = { EDITOR = "hammer", HAMMER = "{gateway_url}" }
         let [plain, json] = output(config, &git, None, true);
         assert_eq!(
             places(&plain, "session.env.WORK_URL"),
-            ["session 9 \"http://127.0.0.1:20002\""]
+            ["session 9 \"http://127.0.0.2:20002\""]
         );
         assert_eq!(
             places(&plain, "services.work.key_created"),

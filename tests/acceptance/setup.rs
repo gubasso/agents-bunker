@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::TcpListener;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::Duration;
@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::support::Fixture;
 use crate::support::agent::Agent;
-use crate::support::fixture::{host_with_other_etc, listens, program};
+use crate::support::fixture::{RUNS, host_with_other_etc, listens, program};
 use crate::support::http::get;
 use crate::support::issuer::Issuer;
 use crate::support::process::{LIMIT, signal, until};
@@ -231,6 +231,21 @@ fn setup_creates_nothing_behind_a_link_below_the_projects() {
 #[test]
 fn setup_with_a_wrong_home_changes_nothing() {
     stops_with_a_wrong_home(&["setup --yes"]);
+}
+
+/// VERIFIES setup:setup-makes-a-host-ready
+#[test]
+#[ignore = "proves that `setup` creates no state folder in a project; needs the stop of `setup` at a folder of the program in a project"]
+fn setup_stops_with_its_folders_in_a_project() {
+    let fx = Fixture::new();
+    let state = fx.repository("~/Projects/a").join(".state");
+    let run = |args: &[&str]| fx.ab(args).env("XDG_STATE_HOME", &state).go();
+
+    for args in [&["setup", "--yes"][..], &["setup", "skills", "--yes"]] {
+        run(args).exits(78).stderr_says(&["XDG_STATE_HOME"]);
+    }
+    run(&["setup", "--check"]).exits(0);
+    assert!(!state.exists(), "a new state folder in the project");
 }
 
 /// VERIFIES setup:setup-makes-a-host-ready
@@ -490,20 +505,23 @@ fn setup_refuses_in_the_jail() {
         ),
     );
     fx.config("[services.demo]\nrotate = true\n");
+    // The first start of a session creates its folders.
+    fx.jail(&project, RUNS).go().exits(0);
     let before = fx.home_state();
 
-    for line in [
-        "setup --yes",
-        "setup",
-        "setup --remove --yes",
-        "setup token demo",
-        "setup skills --yes",
-        "gateway restart",
+    for (command, rest) in [
+        ("setup", "--yes"),
+        ("setup", ""),
+        ("setup", "--remove --yes"),
+        ("setup token", "demo"),
+        ("setup skills", "--yes"),
+        ("gateway restart", ""),
     ] {
-        fx.jail(&project, &format!("echo text | \"$AB\" {line}"))
+        let named = format!("agents-bunker {command}");
+        fx.jail(&project, &format!("echo text | \"$AB\" {command} {rest}"))
             .go()
             .exits(77)
-            .stderr_says(&["user"]);
+            .stderr_says(&[&named, "user", "host"]);
     }
     for line in ["setup --check", "setup --print", "setup skills --print"] {
         fx.jail(&project, &format!("\"$AB\" {line}")).go().exits(0);
@@ -617,7 +635,7 @@ fn status_names_each_listener() {
     let demo = demo(&fx, &server);
     // A program that never answers holds the port of the other service.
     let port = fx.port();
-    let _other = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("the port is free");
+    let _other = TcpListener::bind(("127.0.0.2", port)).expect("the port is free");
     fx.config(&format!(
         "{}[services.jira]\nurl = \"http://127.0.0.1:9\"\nport = {port}\ntoken = {{ file = \"{{root}}/secrets/demo\" }}\n",
         demo.table
@@ -676,6 +694,32 @@ fn status_names_each_listener() {
 fn sorted<T: Ord>(mut list: Vec<T>) -> Vec<T> {
     list.sort();
     list
+}
+
+/// VERIFIES setup:status-names-each-listener
+#[test]
+#[ignore = "proves that a session starts and says that the gateway does not run; needs this line in `run`"]
+fn session_starts_without_the_gateway() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    let run = || {
+        let outcome = fx.ab(&["run", "--", "true"]).dir(&project).go().exits(0);
+        outcome.stderr.to_lowercase()
+    };
+
+    fx.config(&demo.table);
+    let text = run();
+    let says = |line: &str| {
+        ["gateway", "not run", "agents-bunker doctor"]
+            .iter()
+            .all(|part| line.contains(part))
+    };
+    assert!(text.lines().any(says), "no line on the gateway: {text}");
+    fx.config("");
+    let text = run();
+    assert!(!text.contains("gateway"), "{text}");
 }
 
 /// VERIFIES setup:removal-leaves-the-files-of-the-user
@@ -823,12 +867,18 @@ fn gateway_starts_with_the_session() {
 /// VERIFIES setup:gateway-starts-with-the-session
 /// VERIFIES setup:setup-refuses-in-the-jail
 #[test]
-#[ignore = "proves that `gateway run` ends with the right exit code; needs `gateway run` with its exit codes and with the open port of a service"]
 fn gateway_run_ends_with_its_code() {
     let fx = Fixture::new();
     let project = fx.repository("~/Projects/foo");
     let server = demo_server();
     let demo = demo(&fx, &server);
+    let file = fx.config(&format!("{}[jail]\nshow = [\"!~/open\n", demo.table));
+    let broken = fx.gateway(&[]);
+    until(LIMIT, "the log names the file", || {
+        broken.log().contains(file.to_str()?).then_some(())
+    });
+    assert_eq!(broken.output(), "", "the log is on stderr only");
+    drop(broken);
     fx.config(&demo.table);
 
     fx.ab(&["gateway", "run"])
@@ -841,6 +891,7 @@ fn gateway_run_ends_with_its_code() {
         signal(name, gateway.process.0.id());
         let status = gateway.process.wait(LIMIT);
         assert_eq!(status.code(), Some(0), "{name}: {}", gateway.log());
+        assert_eq!(gateway.output(), "", "{name}: the log is on stderr only");
     }
     // Only the gateway ran so far, so it created the state folder.
     let state = fx.path(STATE).metadata().expect("the state folder");

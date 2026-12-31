@@ -9,9 +9,23 @@ use crate::support::Fixture;
 use crate::support::fixture::{Outcome, RAN, RUNS};
 use crate::support::forge::{Forge, shipped_file};
 use crate::support::http::{Answer, Server, get, send_json};
+use crate::support::secure::StorageHost;
 use crate::support::service::{DEMO, demo, demo_server, service, settings, token_file};
 use crate::support::ssh::{SshServer, make_key};
 use crate::support::storage::storage_table;
+
+/// Requires that a text names the SSH server as the one that refused, and no
+/// setting. The server has the name of its service or its address.
+#[track_caller]
+fn server_refused(text: &str) {
+    let named = text.contains("127.0.0.1")
+        || text
+            .split(|letter: char| !letter.is_alphanumeric())
+            .any(|word| word == "work");
+    assert!(named, "no server: {text}");
+    assert!(text.contains("refused"), "no refusal: {text}");
+    assert!(!text.contains(".allow"), "a setting: {text}");
+}
 
 /// Requires a failure, and returns the outcome.
 #[track_caller]
@@ -340,15 +354,16 @@ reason = "A link of two items is daily work"
 }
 
 /// VERIFIES services:git-servers-over-ssh-are-served
+/// VERIFIES services:test-sends-one-request
 #[test]
-#[ignore = "proves that a clone and a push work with the SSH key hidden; needs git servers over SSH in the gateway"]
+#[ignore = "proves that a clone and a push work over SSH; needs git servers over SSH in the gateway"]
 fn git_servers_over_ssh_are_served() {
     let fx = Fixture::new();
     let server = SshServer::plain(&fx, "");
     let (port, table) = server.table(&fx, "work", "git");
     let work = fx.mkdir("~/Projects/work");
     fx.config(&format!(
-        "{table}[services.work.projects.\"acme/foo\".allow]\npush = true\n[jail]\nshow = [\"~/keys/\"]\n"
+        "{table}[services.work.projects.\"acme/foo\".allow]\npush = true\n"
     ));
     let _gateway = fx.gateway(&[port]);
 
@@ -357,11 +372,6 @@ fn git_servers_over_ssh_are_served() {
         .exits(0);
     let clone = work.join("foo");
     assert_eq!(fx.read(clone.join("README.md")), "a project\n");
-    // The jail opens the folder of the key, and the key stays hidden.
-    assert_eq!(
-        fx.can(&work, &["cat ~/keys/work.pub", "grep -q . ~/keys/work"]),
-        [true, false]
-    );
 
     let push = "git commit -q --allow-empty -m new && git push origin HEAD:refs/heads/new";
     fx.jail(&clone, push).go().exits(0);
@@ -369,6 +379,48 @@ fn git_servers_over_ssh_are_served() {
         server.branch(&fx, "acme/foo", "new"),
         fx.git(&clone, &["rev-parse", "HEAD"])
     );
+
+    // The test of the service is a read, and it says nothing about a public
+    // repository.
+    let test = |name: &str| fx.ab(&["service", "test", "work", "--project", name]).go();
+    test("acme/foo.git").exits(0).never_says(&["public"]);
+
+    // The server refuses the key for one repository and has no other one, and then
+    // it also refuses a push.
+    SshServer::close(&fx, "upload-pack bar.git\nreceive-pack foo.git\n");
+    for name in ["acme/bar", "acme/none"] {
+        let folder = fx.repository(&format!("~/Projects/work/{name}"));
+        fx.git(&folder, &["remote", "add", "origin", &server.address(name)]);
+        let fetch = fails(fx.jail(&folder, "git fetch").go());
+        assert!(fetch.stderr.contains("403"), "{fetch:#?}");
+        server_refused(&fetch.stderr);
+        let tested = test(&format!("{name}.git")).exits(69);
+        server_refused(&format!("{}{}", tested.stdout, tested.stderr));
+    }
+    let push = "git commit -q --allow-empty -m more && git push origin HEAD:refs/heads/more";
+    let push = fails(fx.jail(&clone, push).go());
+    assert!(push.stderr.contains("403"), "{push:#?}");
+    server_refused(&push.stderr);
+    assert_eq!(server.branch(&fx, "acme/foo", "more"), "");
+    fx.jail(&clone, "git fetch").go().exits(0);
+}
+
+/// VERIFIES services:git-servers-over-ssh-are-served
+#[test]
+#[ignore = "proves that a refusal by the SSH server names that server and no setting; needs git servers over SSH in the gateway"]
+fn refused_key_is_no_setting() {
+    let fx = Fixture::new();
+    let server = SshServer::gitolite(&fx);
+    let (port, table) = server.table(&fx, "work", "git");
+    // The server does not know this key.
+    let key = make_key(&fx, "~/keys/other", "").display().to_string();
+    fx.config(&table.replace(&server.key.display().to_string(), &key));
+    let _gateway = fx.gateway(&[port]);
+
+    let refused = get(port, "/acme/foo.git/info/refs?service=git-upload-pack").is(403);
+
+    server_refused(&refused.text());
+    assert_eq!(server.logins(), 0);
 }
 
 /// VERIFIES services:locked-key-comes-from-the-ssh-agent
@@ -680,8 +732,14 @@ fn session_gets_only_enabled_services() {
     let outcome = fx.ab(&["run", "--", "env"]).dir(&project).go().exits(0);
     let outcome = outcome.says(&["AGENTS_BUNKER_JAIL=1"]);
     assert!(!outcome.stdout.contains("FIRECRAWL"), "{outcome:#?}");
+}
 
-    // A client file is in the jail only, beside the file of the user.
+/// VERIFIES services:session-gets-only-enabled-services
+#[test]
+#[ignore = "proves that a client file of a service stands in the jail only; needs the client files of a service at its local address"]
+fn client_file_is_in_the_jail_only() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
     let demo = service(
         &fx,
         "demo",
@@ -696,26 +754,33 @@ fn session_gets_only_enabled_services() {
     fx.config(&demo.table);
     let script = "cat ~/.config/demo/client; echo; echo \"$DEMO_URL $DEMO_HOST\"";
     let outcome = fx.jail(&project, script).go().exits(0);
-    let host = format!("127.0.0.1:{}", demo.port);
+    let host = format!("127.0.0.2:{}", demo.port);
     let line = format!("http://{host} {host}\n");
     assert_eq!(outcome.stdout, line.repeat(2));
     assert_eq!(fx.read("~/.config/demo/client"), "the login of the user\n");
+}
 
-    // A service file can give the local address another name, which a service with
-    // no client settings does not use.
+/// VERIFIES services:session-gets-only-enabled-services
+/// VERIFIES gateway:one-local-port-per-service
+#[test]
+#[ignore = "proves that a session gets the local address that the service file picks; needs `local_host` with the two addresses"]
+fn session_gets_the_local_address_of_the_service_file() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    // A service with no client settings does not use the address of its file.
     let renamed = service(
         &fx,
         "renamed",
         "http://127.0.0.1:1",
-        "local_host = \"localhost\"",
+        "local_host = \"127.0.0.3\"",
         &format!(
             "{DEMO}\n[git]\naddresses = [\"https://renamed.example/\"]\n[session.env]\nRENAMED = \"{{gateway_url}}\"\n"
         ),
     );
     let script = "echo \"$RENAMED\"; git ls-remote --get-url https://renamed.example/a";
     for (more, local) in [
-        ("", "localhost"),
-        ("client_settings = false\n", "127.0.0.1"),
+        ("", "127.0.0.3"),
+        ("client_settings = false\n", "127.0.0.2"),
     ] {
         fx.config(&format!("{}{more}", renamed.table));
         let url = format!("http://{local}:{}", renamed.port);
@@ -746,7 +811,7 @@ fn client_file_in_a_folder_of_the_sessions_stays_or_comes_new() {
     );
     fx.config(&demo.table);
     let content = |port: u16| {
-        format!("url: http://127.0.0.1:{port}\nmode: plain\nhosts:\n  local:\n    user: robot\n")
+        format!("url: http://127.0.0.2:{port}\nmode: plain\nhosts:\n  local:\n    user: robot\n")
     };
     let folder = fx.path("~/.local/share/agents-bunker/clients/demo/conf");
     let run = |script: &str| fx.jail(&project, script).go().exits(0).stdout;
@@ -763,7 +828,7 @@ fn client_file_in_a_folder_of_the_sessions_stays_or_comes_new() {
     // another order and beside a setting of the session.
     let port = demo.port;
     let kept = format!(
-        "aliases:\n    co: pr checkout\nmode: plain\nhosts:\n    local:\n        user: robot\nurl: http://127.0.0.1:{port}\n"
+        "aliases:\n    co: pr checkout\nmode: plain\nhosts:\n    local:\n        user: robot\nurl: http://127.0.0.2:{port}\n"
     );
     run(&format!("printf '%s' '{kept}' > \"$DEMO_DIR/config.yml\""));
     for _ in 0..2 {
@@ -1047,6 +1112,66 @@ fn test_sends_one_request() {
         .exits(69)
         .says(&["jira", "refused the token"]);
     assert_eq!(refuses.lines().len(), 1);
+
+    // No other service takes a project.
+    server.forget();
+    fx.ab(&["service", "test", "demo", "--project", "acme/foo"])
+        .go()
+        .exits(64)
+        .stderr_says(&["no project", "agents-bunker service test demo"])
+        .never_says(&["service test demo --project"]);
+    assert_eq!(server.lines(), [""; 0]);
+}
+
+/// VERIFIES services:test-sends-one-request
+#[test]
+#[ignore = "proves that the test of a git server reads one repository; needs `service test` and `gateway run`"]
+fn test_of_a_git_server_reads_one_repository() {
+    let fx = Fixture::new();
+    let server = StorageHost::start(&fx, "0000");
+    let table = |name: &str, more: &str| {
+        let (_, token) = token_file(&fx, name);
+        let port = fx.port();
+        let url = &server.url;
+        let table = format!(
+            "[services.{name}]\ntemplate = \"git\"\nurl = \"{url}\"\nport = {port}\ntoken = {token}\n{more}"
+        );
+        (port, table)
+    };
+    let (work, first) = table("work", "");
+    let (shut, second) = table("shut", "client_settings = false\nallow.read = false\n");
+    fx.config(&format!("{first}{second}"));
+    let start = fx
+        .ab(&["gateway", "run"])
+        .env("SSL_CERT_FILE", &server.authority);
+    let _gateway = fx.gateway_with(start, &[work, shut]);
+    let test =
+        |name: &str, project: &str| fx.ab(&["service", "test", name, "--project", project]).go();
+
+    fx.ab(&["service", "test", "work"])
+        .go()
+        .exits(64)
+        .stderr_says(&["agents-bunker service test work --project"]);
+    // The gateway refuses this one, and not the service.
+    test("shut", "files/foo.git")
+        .exits(69)
+        .says(&["services.shut.allow.read", "gateway refused"]);
+    assert_eq!(server.seen(), []);
+
+    test("work", "files/foo.git").exits(0).says(&["public"]);
+    let path = "/files/foo.git/info/refs?service=git-upload-pack";
+    let paths: Vec<String> = server.seen().into_iter().map(|(path, _)| path).collect();
+    assert_eq!(paths, [path]);
+
+    for name in ["closed/bar.git", "missing/bar.git"] {
+        test("work", name)
+            .exits(69)
+            .says(&[name, "exist"])
+            .never_says(&[".allow"]);
+    }
+    test("work", "unknown/bar.git")
+        .exits(69)
+        .says(&["work", "refused the token"]);
 }
 
 /// VERIFIES services:one-service-sets-the-client
@@ -1113,6 +1238,18 @@ fn one_service_sets_the_client() {
         "{:?}",
         second.web.lines()
     );
+
+    // Later the user lets both of them set the client.
+    fx.config(&format!(
+        "{}{}client_settings = true\n",
+        table("one", &first),
+        table("two", &second)
+    ));
+    fx.ab(&["run", "--", "true"])
+        .dir(&home)
+        .go()
+        .exits(78)
+        .stderr_says(&["one", "two"]);
 }
 
 /// VERIFIES services:project-names-compare-loosely

@@ -897,6 +897,7 @@ fn next_login_of_an_agent_is_named() {
 }
 
 /// VERIFIES tokens:secret-file-is-hidden-in-the-jail
+/// VERIFIES services:git-servers-over-ssh-are-served
 #[test]
 fn secret_file_is_hidden_in_the_jail() {
     let fx = Fixture::new();
@@ -1900,7 +1901,6 @@ fn service_with_no_token_says_so() {
 
 /// VERIFIES tokens:plain-token-is-used-as-it-is
 #[test]
-#[ignore = "proves that a token from a file is never renewed or changed; needs the gateway to accept a service file with a renewal"]
 fn plain_token_is_used_as_it_is() {
     let fx = Fixture::new();
     let issuer = Issuer::start(&fx, Duration::from_mins(10));
@@ -2060,7 +2060,6 @@ fn run_writes_no_core_dump() {
 
 /// VERIFIES tokens:credential-is-in-no-process-list
 #[test]
-#[ignore = "proves that no other process reads or traces the gateway, and that it writes no core dump; needs the gateway to protect its memory"]
 fn gateway_is_closed_to_other_processes() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -2102,10 +2101,21 @@ fn credential_is_in_no_process_list() {
     let key = issuer.app_key(&fx);
     let (token, source) = token_file(&fx, "plain");
     issuer.accept(&token);
+    // The command of this service fails until the file `ready` exists. Then it
+    // writes down its own variables.
+    let asks = service(&fx, "asks", &issuer.server.url, "", DEMO).port;
+    let given = fx.secret("given");
+    issuer.accept(&given);
+    let root = fx.root.display();
+    let command = fx.script(
+        "source",
+        &format!("#!/bin/sh\ntest -e '{root}/ready' || exit 1\nenv > '{root}/variables'\necho '{given}'\n"),
+    );
     fx.config(&format!(
-        "{}{}[services.plain]\nport = {plain}\ntoken = {source}\n",
+        "{}{}[services.plain]\nport = {plain}\ntoken = {source}\n[services.asks]\nport = {asks}\ntoken = {{ command = \"{}\" }}\n",
         app_table("app", app, &key),
-        rotate_table("demo", demo)
+        rotate_table("demo", demo),
+        command.display()
     ));
 
     // Another process lists the arguments for the whole time of the test: those of
@@ -2130,13 +2140,16 @@ fn credential_is_in_no_process_list() {
     set_token(&fx, &[], &first).exits(0);
     let before = issuer.requests();
     {
-        let _gateway = fx.gateway(&[app, demo, plain]);
+        let _gateway = fx.gateway(&[app, demo, plain, asks]);
         wait_for_new_token(&issuer, app, &first);
         wait_for_new_token(&issuer, demo, &first);
         get(plain, "/api/a").is(200);
         until(LIMIT, "both renewals ran", || {
             (issuer.requests() == before + 2).then_some(())
         });
+        // Now the gateway holds the key and the renewed tokens.
+        fx.write("ready", "");
+        get(asks, "/api/a").is(200);
     }
     stop.store(true, Ordering::Relaxed);
     let lists = watch.join().expect("the lists");
@@ -2146,8 +2159,16 @@ fn credential_is_in_no_process_list() {
         lists.contains("gateway\nrun\n"),
         "no list shows the gateway"
     );
-    let lists = fx.write("lists", &lists);
-    fx.start(&["cat", lists.to_str().unwrap()]).go().exits(0);
+    fx.write("lists", &lists);
+    assert_ne!(
+        fx.read("variables").trim(),
+        "",
+        "no variable of the command"
+    );
+    for file in ["lists", "variables"] {
+        let file = fx.path(file).display().to_string();
+        fx.start(&["cat", &file]).go().exits(0);
+    }
 }
 
 /// VERIFIES tokens:token-state-is-visible

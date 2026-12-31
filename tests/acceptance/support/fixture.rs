@@ -5,18 +5,22 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, File, Permissions};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpListener};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{env, thread};
 
 use serde_json::Value;
 use tempfile::TempDir;
 
-use super::process::{LIMIT, Running, Session, adopt_orphans, processes_with, signal, until};
+use super::http::{GATEWAY, connect};
+use super::process::{
+    LIMIT, Running, Session, adopt_orphans, child_of, listeners, process_file, processes_with,
+    signal, throughout, until,
+};
 
 /// Answers for the user manager of systemd, and keeps a record of each call.
 const SYSTEMCTL: &str = r#"#!/bin/sh
@@ -306,12 +310,18 @@ impl Start<'_> {
 pub struct Gateway {
     pub process: Running,
     log: PathBuf,
+    output: PathBuf,
 }
 
 impl Gateway {
-    /// What the gateway wrote so far, which systemd puts in its journal.
+    /// What the gateway wrote to stderr so far, which systemd puts in its journal.
     pub fn log(&self) -> String {
         fs::read_to_string(&self.log).expect("the log is readable")
+    }
+
+    /// What the gateway wrote to stdout so far.
+    pub fn output(&self) -> String {
+        fs::read_to_string(&self.output).expect("the output is readable")
     }
 }
 
@@ -759,15 +769,17 @@ impl Fixture {
             .collect()
     }
 
-    /// A port of `127.0.0.1` that no other test takes, in this run or in another
-    /// run at the same time. The ports stay below those of outgoing connections.
+    /// A port that no other test takes, in this run or in another run at the same
+    /// time. It is free for the gateway and for a server on `127.0.0.1`. The ports
+    /// stay below those of outgoing connections.
     pub fn port(&self) -> u16 {
         let (first, _) = self.range.get_or_init(claim_range);
         loop {
             let next = self.ports.get();
             assert!(next < RANGE - 1, "the test took each port of its range");
             self.ports.set(next + 1);
-            if TcpListener::bind((Ipv4Addr::LOCALHOST, first + next)).is_ok() {
+            let free = |address| TcpListener::bind((address, first + next)).is_ok();
+            if free(Ipv4Addr::LOCALHOST) && GATEWAY.into_iter().all(free) {
                 return first + next;
             }
         }
@@ -789,17 +801,18 @@ impl Fixture {
     #[track_caller]
     pub fn gateway_with(&self, start: Start<'_>, ports: &[u16]) -> Gateway {
         let log = self.new_log("gateway");
-        let file = File::create(&log).expect("a log");
+        let output = self.new_log("gateway-output");
         let child = start
             .command()
             .stdin(std::process::Stdio::null())
-            .stdout(file.try_clone().expect("a log"))
-            .stderr(file)
+            .stdout(File::create(&output).expect("a file"))
+            .stderr(File::create(&log).expect("a log"))
             .spawn()
             .expect("the gateway starts");
         let mut gateway = Gateway {
             process: Running(child),
             log,
+            output,
         };
         until(LISTENS, "the gateway listens", || {
             if let Some(status) = gateway.process.ended() {
@@ -813,6 +826,33 @@ impl Fixture {
             gateway.log()
         );
         gateway
+    }
+
+    /// Requires that the gateway has these TCP listeners and no other one. The
+    /// gateway closes its open files to each other process, so nobody can ask which
+    /// sockets are its own. Here it has a network of its own, where each listener
+    /// is its own. No other gateway of the test can run at the same time.
+    #[track_caller]
+    pub fn gateway_listens_only_on(&self, expected: &[(String, u16)]) {
+        let outer = "bwrap --die-with-parent --dev-bind / / --unshare-net --";
+        let outer = outer.split(' ').map(str::to_owned).collect();
+        let mut gateway = self.gateway_with(self.ab(&["gateway", "run"]).under(outer), &[]);
+        let bwrap = gateway.process.0.id();
+        let inside = until(LIMIT, "the gateway has its own network", || {
+            assert!(gateway.process.ended().is_none(), "{}", gateway.log());
+            child_of(bwrap).filter(|&pid| process_file(pid, "comm").trim() != "bwrap")
+        });
+        let start = Instant::now();
+        while listeners(inside) != expected && start.elapsed() < LISTENS {
+            assert!(gateway.process.ended().is_none(), "{}", gateway.log());
+            thread::sleep(Duration::from_millis(20));
+        }
+        throughout(Duration::from_secs(2), "the listeners stay", || {
+            assert_eq!(listeners(inside), expected);
+            gateway.process.ended().is_none()
+        });
+        signal("KILL", inside);
+        gateway.process.wait(LIMIT);
     }
 
     /// The processes that this test started, with their arguments. A process that
@@ -845,9 +885,9 @@ pub fn base64_forms(secret: &str) -> [String; 3] {
     })
 }
 
-/// Tells whether a server accepts a connection on `127.0.0.1`.
+/// Tells whether the gateway accepts a connection on a port.
 pub fn listens(port: u16) -> bool {
-    TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_ok()
+    connect(port).is_ok()
 }
 
 impl Drop for Fixture {
@@ -915,12 +955,10 @@ pub fn stops_in_a_folder_of_the_host() -> String {
 pub const RUNS: &str = "echo mark-$((6*7))";
 pub const RAN: &str = "mark-42";
 
-/// Tells whether a text names a command that starts the gateway: the one that
-/// restarts it, or the setup where the service file is missing.
+/// Tells whether a text names the command that starts the gateway where its
+/// service file is missing.
 pub fn names_the_start(text: &str) -> bool {
-    ["agents-bunker gateway restart", "agents-bunker setup"]
-        .iter()
-        .any(|command| text.contains(command))
+    text.contains("agents-bunker gateway run")
 }
 
 /// The ports that one test can take.

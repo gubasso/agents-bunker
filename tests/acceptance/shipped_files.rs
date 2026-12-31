@@ -928,8 +928,20 @@ fn forges_and_services_are_shipped() {
         let file = shipped_file(&fx, &format!("services/{name}"));
         assert_eq!(file["port"].as_integer(), Some(port), "{name}");
         let local = file.get("local_host").and_then(toml::Value::as_str);
-        assert_eq!(local == Some("localhost"), name == "github", "{name}");
+        let expected = if name == "github" {
+            "127.0.0.3"
+        } else {
+            "127.0.0.2"
+        };
+        assert_eq!(local.unwrap_or("127.0.0.2"), expected, "{name}");
         assert_eq!(file.contains_key("url"), address, "{name}");
+        if ["git", "gitolite"].contains(&name) {
+            let test = &file["test"];
+            let path = "/{project}/info/refs?service=git-upload-pack";
+            assert_eq!(test["method"].as_str(), Some("GET"), "{name}");
+            assert_eq!(test["path"].as_str(), Some(path), "{name}");
+            assert_eq!(test["status"].as_integer(), Some(200), "{name}");
+        }
 
         if name == "storage" {
             continue;

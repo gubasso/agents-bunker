@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::{ChildStdin, Command, Stdio};
 
 use super::fixture::{Fixture, test_tool};
-use super::process::{LIMIT, Running, until};
+use super::process::{LIMIT, Running, child_of, until};
 
 /// The number of the terminal of a process. The files of a process that protects
 /// its memory are closed, but each process can read its state.
@@ -92,8 +92,7 @@ impl Terminal {
     /// Runs `stty` on the terminal, and returns what it printed.
     fn stty(&self, args: &[&str]) -> Option<String> {
         let child = self.process.0.id();
-        let children = fs::read_to_string(format!("/proc/{child}/task/{child}/children")).ok()?;
-        let program = children.split_whitespace().next()?.parse().ok()?;
+        let program = child_of(child)?;
         // Before the program has its own terminal, it has the one of the test.
         let terminal = terminal_of(program).filter(|&own| Some(own) != terminal_of(child))?;
         let output = Command::new("stty")

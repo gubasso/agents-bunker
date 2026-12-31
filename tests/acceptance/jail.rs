@@ -16,6 +16,7 @@ use crate::support::fixture::{
 };
 use crate::support::http::{Answer, Server};
 use crate::support::process::{LIMIT, Running, Session, descendants, process_file, signal};
+use crate::support::service::{DEMO, service};
 use crate::support::terminal::Terminal;
 use crate::support::{Fixture, until};
 
@@ -3237,6 +3238,48 @@ fn configuration_sets_variables() {
     outcome
         .stderr_says(&["TOOL_MODE", "one", "starter"])
         .never_says(&[RAN]);
+}
+
+/// VERIFIES jail:configuration-sets-variables
+#[test]
+#[ignore = "proves that a service file and another file cannot set two values of a variable; needs the stop of `run` where both set another value"]
+fn service_file_and_another_file_agree_on_a_variable() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    let of_service = |name: &str, value: &str| {
+        let env = format!("{DEMO}\n[session.env]\nDEMO_MODE = \"{value}\"\n");
+        service(&fx, name, "http://127.0.0.1:1", "", &env).table
+    };
+    let of_tool = |value: &str| {
+        let text = format!(
+            "description = \"A tool\"\nkind = \"tool\"\nenv = {{ DEMO_MODE = \"{value}\" }}\n"
+        );
+        fx.catalog("tools/hammer", &text);
+        "tools = [\"hammer\"]\n".to_owned()
+    };
+    let first = of_service("lantern", "first");
+    let script = format!("echo \"$DEMO_MODE\"; {RUNS}");
+
+    for (other, name) in [
+        (of_tool("second"), "hammer"),
+        (of_service("compass", "second"), "compass"),
+    ] {
+        fx.config(&format!("{other}{first}"));
+        fx.jail(&project, &script)
+            .go()
+            .exits(78)
+            .stderr_says(&["DEMO_MODE", "lantern", name])
+            .never_says(&[RAN]);
+    }
+
+    // A service with no client settings sets no variable.
+    let quiet = format!("{}{first}client_settings = false\n", of_tool("second"));
+    fx.config(&quiet);
+    let outcome = fx.jail(&project, &script).go().exits(0);
+    assert_eq!(outcome.stdout, format!("second\n{RAN}\n"));
+    fx.config(&format!("{}{first}", of_tool("first")));
+    let outcome = fx.jail(&project, &script).go().exits(0);
+    assert_eq!(outcome.stdout, format!("first\n{RAN}\n"));
 }
 
 /// VERIFIES jail:read-only-inside-writable

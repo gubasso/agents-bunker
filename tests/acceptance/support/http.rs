@@ -4,7 +4,7 @@
 use std::convert::Infallible;
 use std::future::poll_fn;
 use std::io::{Read as _, Write as _};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -115,11 +115,20 @@ impl Reply {
     }
 }
 
+/// The local addresses of the gateway. A service file picks one of them.
+pub const GATEWAY: [Ipv4Addr; 2] = [Ipv4Addr::new(127, 0, 0, 2), Ipv4Addr::new(127, 0, 0, 3)];
+
+/// Opens a connection to the port of a service, on the address where the gateway
+/// listens. `gateway::one_local_port_per_service` proves which one that is.
+pub fn connect(port: u16) -> std::io::Result<TcpStream> {
+    TcpStream::connect(&GATEWAY.map(|address| SocketAddr::from((address, port)))[..])
+}
+
 /// The error of a request that got no whole answer before the limit.
 pub const LATE: &str = "no answer in time";
 
-/// Sends one request, and returns the whole answer or the error of the
-/// connection. The path goes out as it is.
+/// Sends one request to the gateway, and returns the whole answer or the error of
+/// the connection. The path goes out as it is.
 pub fn try_send(
     method: &str,
     port: u16,
@@ -133,17 +142,18 @@ pub fn try_send(
         .body(Whole(Some(body.into())))
         .expect("a request");
     *request.headers_mut() = header_map(headers);
-    let host = HeaderValue::from_str(&format!("127.0.0.1:{port}")).expect("a host");
+    let stream = connect(port).map_err(|why| why.to_string())?;
+    let host = stream.peer_addr().expect("an address").to_string();
+    let host = HeaderValue::from_str(&host).expect("a host");
     request.headers_mut().entry("host").or_insert(host);
+    stream.set_nonblocking(true).expect("a connection");
     let runtime = Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("a runtime");
     runtime.block_on(async {
         let work = async {
-            let stream = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))
-                .await
-                .map_err(|why| why.to_string())?;
+            let stream = tokio::net::TcpStream::from_std(stream).expect("a connection");
             let (mut sender, connection) =
                 hyper::client::conn::http1::handshake(TokioIo::new(stream))
                     .await
@@ -169,11 +179,11 @@ pub fn try_send(
     })
 }
 
-/// Sends the bytes of a request as they are, and returns the status of the
-/// answer, or nothing when the connection ends with no answer.
+/// Sends the bytes of a request to the gateway as they are, and returns the status
+/// of the answer, or nothing when the connection ends with no answer.
 #[track_caller]
 pub fn send_bytes(port: u16, request: &[u8]) -> Option<u16> {
-    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("a connection");
+    let mut stream = connect(port).expect("a connection");
     stream.set_read_timeout(Some(LIMIT)).expect("a limit");
     // The server can close the connection before it read the whole request.
     let _ = stream.write_all(request);
@@ -190,6 +200,23 @@ pub fn send_bytes(port: u16, request: &[u8]) -> Option<u16> {
     let text = String::from_utf8_lossy(&answer);
     let status = text.split(' ').nth(1).and_then(|code| code.parse().ok());
     Some(status.unwrap_or_else(|| panic!("no status: {text}")))
+}
+
+/// Sends the bytes to the gateway as they are, and returns all that comes back
+/// until the gateway closes the connection. The client itself does not close it.
+#[track_caller]
+pub fn until_closed(port: u16, request: &[u8]) -> String {
+    let mut stream = connect(port).expect("a connection");
+    stream.set_read_timeout(Some(LIMIT)).expect("a limit");
+    let _ = stream.write_all(request);
+    let mut answer = Vec::new();
+    let end = stream.read_to_end(&mut answer);
+    let answer = String::from_utf8_lossy(&answer).into_owned();
+    if let Err(why) = end {
+        let reset = why.kind() == std::io::ErrorKind::ConnectionReset;
+        assert!(reset, "the connection stays open: {why}: {answer}");
+    }
+    answer
 }
 
 /// Sends one request that must get an answer.

@@ -8,17 +8,22 @@ use serde_json::Value;
 use super::Fixture;
 use super::process::{LIMIT, Running, until};
 
-/// Answers each path that starts with `/file` with the file `body`, sends half of it for each other
-/// path, and writes the headers of each request to the file `seen`.
+/// Answers each path that starts with `/file` with the file `body`, refuses those of
+/// `REFUSES`, sends half of the file for each other path, and writes the headers of
+/// each request to the file `seen`.
 const SERVER: &str = r#"
 import http.server, json, os, ssl
 
 body = open("body", "rb").read()
+REFUSES = {"unknown": 401, "closed": 403, "missing": 404}
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         with open("seen", "a") as seen:
             seen.write(json.dumps([self.path, self.headers.items()]) + "\n")
+        status = REFUSES.get(self.path.split("/")[1])
+        if status:
+            return self.send_error(status)
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()

@@ -1,7 +1,7 @@
 //! The source of a secret: a file or a command of the user.
 
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
 use std::io::{self, BufRead as _, BufReader, IsTerminal as _, PipeReader, Read};
 use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::MetadataExt as _;
@@ -35,11 +35,7 @@ impl From<io::Error> for Failure {
 /// The first line of a file that only the user can read and change.
 /// SATISFIES tokens:agent-login-has-a-source
 pub fn of_file(path: &Path) -> Result<OsString, Failure> {
-    let found = fs::metadata(path)?;
-    // A pipe or a device can wait with no end.
-    if !found.is_file() {
-        return Err(Failure::Nothing("it is no regular file".to_owned()));
-    }
+    let found = regular(path)?;
     if found.uid() != geteuid().as_raw() {
         let owner = match found.uid() {
             0 => "root".to_owned(),
@@ -53,6 +49,20 @@ pub fn of_file(path: &Path) -> Result<OsString, Failure> {
         return Err(Failure::Open(format!("chmod go= {path}")));
     }
     first_line(File::open(path)?)
+}
+
+/// The first line of a file with any owner and any mode.
+/// SATISFIES tokens:secret-has-a-source
+pub fn of_any_file(path: &Path) -> Result<OsString, Failure> {
+    regular(path)?;
+    first_line(File::open(path)?)
+}
+
+/// What the system says of a file. A pipe or a device can wait with no end.
+fn regular(path: &Path) -> Result<Metadata, Failure> {
+    let found = fs::metadata(path)?;
+    let why = || Failure::Nothing("it is no regular file".to_owned());
+    found.is_file().then_some(found).ok_or_else(why)
 }
 
 /// SATISFIES tokens:secret-has-a-source

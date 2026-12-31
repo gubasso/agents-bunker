@@ -151,7 +151,7 @@ A session reads each login that these files hold:
 For git, use one of two ways out:
 
 - A credential helper of git.
-- A service of `agents-bunker`, where the session needs no login in the address. The program has no gateway yet, so this way does not work today.
+- A service of `agents-bunker`, where the session needs no login in the address. No session gets the addresses of a service for git yet, so this way does not work today.
 
 ## Protect more files of a project
 

@@ -10,6 +10,23 @@ use crate::support::storage::{
     B2, RCLONE, Storage, annex_remote, dav, files_under, storage_check, storage_table,
 };
 
+/// Puts the file `one` at an address, and gets it again as `two`. It sends the path
+/// as it is, and rclone would encode the `;`.
+const COPIES: &str = r#"
+import base64, http.client, sys
+
+login = {"authorization": "Basic " + base64.b64encode(b"agents-bunker:agents-bunker").decode()}
+address, path = sys.argv[1:]
+for method in ["PUT", "GET"]:
+    client = http.client.HTTPConnection(address, timeout=20)
+    client.request(method, path, open("one", "rb").read() if method == "PUT" else None, login)
+    answer = client.getresponse()
+    content = answer.read()
+    if answer.status not in (200, 201, 204):
+        sys.exit(f"{method}: {answer.status} {content}")
+open("two", "wb").write(content)
+"#;
+
 /// VERIFIES storage:storage-is-a-local-webdav-address
 #[test]
 #[ignore = "proves that a session stores a file through a local WebDAV address; needs the storage services"]
@@ -19,15 +36,16 @@ fn storage_is_a_local_webdav_address() {
     let storage = Storage::new(&fx, "nextcloud");
     fx.config(&storage.table);
     let _gateway = fx.gateway(&[storage.port]);
+    fx.write(project.join("copies.py"), COPIES);
 
     let outcome = fx
         .jail(
             &project,
             &format!(
-                "set -e; head -c 300000 /dev/urandom > one
-                 export RCLONE_CONFIG=/tmp/none RCLONE_WEBDAV_URL=http://127.0.0.1:{} RCLONE_WEBDAV_USER=agents-bunker
+                "set -e; head -c 300000 /dev/urandom > one; address=127.0.0.2:{}
+                 export RCLONE_CONFIG=/tmp/none RCLONE_WEBDAV_URL=http://$address RCLONE_WEBDAV_USER=agents-bunker
                  export RCLONE_WEBDAV_PASS=$(rclone obscure agents-bunker)
-                 rclone copyto one :webdav:folder/file; rclone copyto :webdav:folder/file two
+                 rclone mkdir :webdav:folder; python3 copies.py $address '/folder/a;file'
                  cmp one two; rclone lsf -R :webdav:",
                 storage.port
             ),
@@ -35,7 +53,7 @@ fn storage_is_a_local_webdav_address() {
         .go()
         .exits(0);
 
-    assert_eq!(outcome.stdout, "folder/\nfolder/file\n");
+    assert_eq!(outcome.stdout, "folder/\nfolder/a;file\n");
     assert_eq!(storage.files(), 1);
     let test = fx.ab(&["service", "test", "nextcloud", "--json"]);
     let answer = test.go().exits(0).json();
@@ -43,9 +61,9 @@ fn storage_is_a_local_webdav_address() {
     assert_eq!(status.map(serde_json::Value::as_u64), [Some(207); 2]);
     let wrong = ("authorization", "Basic YWRhOmFkYQ==");
     for headers in [&[][..], &[wrong]] {
-        send("GET", storage.port, "/folder/file", headers, "").is(401);
+        send("GET", storage.port, "/folder/a;file", headers, "").is(401);
     }
-    dav("GET", storage.port, "/folder/file", "").is(200);
+    dav("GET", storage.port, "/folder/a;file", "").is(200);
 }
 
 /// VERIFIES storage:any-remote-of-rclone
@@ -290,7 +308,7 @@ fn delete_is_refused_by_default() {
         annex_remote(&fx, &project, port);
     }
     configure("");
-    let host = format!("127.0.0.1:{port}");
+    let host = format!("127.0.0.2:{port}");
     let move_to = |from: &str, to: &str| {
         let target = format!("http://{host}{to}");
         let login = (

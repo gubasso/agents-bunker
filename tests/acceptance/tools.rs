@@ -243,7 +243,7 @@ fn large_files_tool_is_per_project() {
     assert_eq!(lines[0], lines[1]);
     let login = " agents-bunker agents-bunker";
     let address = lines[1].strip_suffix(login).expect("the fixed login");
-    let url = format!("http://127.0.0.1:{}", storage.port);
+    let url = format!("http://127.0.0.2:{}", storage.port);
     assert_eq!(address.trim_end_matches('/'), url);
     assert_eq!(fx.jail(&none, show).go().exits(0).stdout, "\nnone\n");
 }

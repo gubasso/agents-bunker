@@ -10,6 +10,7 @@ pub mod issuer;
 pub mod links;
 pub mod memory;
 pub mod process;
+pub mod raw;
 pub mod secure;
 pub mod service;
 pub mod ssh;

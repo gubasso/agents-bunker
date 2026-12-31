@@ -125,30 +125,21 @@ pub fn own_processes() -> String {
     )
 }
 
-/// The address and the port of each TCP socket on which the process listens.
+/// The first child of a process.
+pub fn child_of(pid: u32) -> Option<u32> {
+    let children = fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).ok()?;
+    children.split_whitespace().next()?.parse().ok()
+}
+
+/// The address and the port of each TCP listener in the network of the process.
 pub fn listeners(pid: u32) -> Vec<(String, u16)> {
-    let sockets: Vec<String> = fs::read_dir(format!("/proc/{pid}/fd"))
-        .expect("the files of the process")
-        .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
-        .filter_map(|link| {
-            Some(
-                link.to_str()?
-                    .strip_prefix("socket:[")?
-                    .strip_suffix(']')?
-                    .to_owned(),
-            )
-        })
-        .collect();
     let mut found = Vec::new();
-    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        for line in fs::read_to_string(table)
-            .unwrap_or_default()
-            .lines()
-            .skip(1)
-        {
+    for table in ["tcp", "tcp6"] {
+        let table = fs::read_to_string(format!("/proc/{pid}/net/{table}"));
+        for line in table.unwrap_or_default().lines().skip(1) {
             let fields: Vec<&str> = line.split_whitespace().collect();
             // 0A is the state of a socket that listens.
-            if fields[3] == "0A" && sockets.iter().any(|socket| socket == fields[9]) {
+            if fields[3] == "0A" {
                 let (address, port) = fields[1].split_once(':').expect("an address");
                 found.push((
                     address.to_owned(),
@@ -161,9 +152,9 @@ pub fn listeners(pid: u32) -> Vec<(String, u16)> {
     found
 }
 
-/// `127.0.0.1` in the form of `listeners`, on each byte order.
-pub fn loopback() -> String {
-    format!("{:08X}", u32::from_ne_bytes([127, 0, 0, 1]))
+/// `127.0.0.<last>` in the form of `listeners`, on each byte order.
+pub fn local(last: u8) -> String {
+    format!("{:08X}", u32::from_ne_bytes([127, 0, 0, last]))
 }
 
 /// A child process that ends with its owner.

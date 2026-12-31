@@ -2,18 +2,22 @@
 
 use std::fmt::Write as _;
 use std::fs;
-use std::io::Write as _;
-use std::net::{Ipv4Addr, TcpStream};
+use std::io::{ErrorKind, Read as _, Write as _};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
-use std::time::Duration;
+use std::thread::{self, sleep};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::support::broken::{Broken, read_until};
-use crate::support::fixture::{base64_forms, listens, stops_in_a_folder_of_the_host};
+use crate::support::fixture::{base64_forms, listens, program, stops_in_a_folder_of_the_host};
 use crate::support::forge::Forge;
-use crate::support::http::{Answer, Server, get, send, send_bytes, send_json, try_send};
-use crate::support::process::{LIMIT, listeners, loopback, signal, throughout};
+use crate::support::http::{
+    Answer, Seen, Server, connect, get, send, send_bytes, send_json, try_send, until_closed,
+};
+use crate::support::process::{LIMIT, local, signal, throughout};
+use crate::support::raw::{Raw, answer, requests};
 use crate::support::service::{DEMO, demo, demo_server, service};
 use crate::support::storage::{Storage, dav, storage_table};
 use crate::support::{Fixture, until};
@@ -23,24 +27,58 @@ const PROBE: &str = "/__agents_bunker_probe";
 /// Lists the projects that a write can reach.
 const LISTED: &str = "[services.demo.projects.\"acme/foo\"]\n";
 
+/// Rules with one method and one path each. They need no project and no setting.
+const PLAIN: &str = r#"
+[[rules]]
+action = "read"
+methods = ["GET"]
+path = "/api/**"
+reason = "A read is open"
+
+[[rules]]
+action = "read"
+methods = ["POST"]
+path = "/api/search"
+reason = "A search is a read"
+
+[[rules]]
+action = "never"
+methods = ["GET"]
+path = "/api/tokens/**"
+reason = "A token belongs to the user"
+"#;
+
 /// VERIFIES gateway:one-local-port-per-service
 #[test]
-#[ignore = "proves that each service has one local port, and that only one gateway runs; needs the gateway to serve several services and to refuse a second start"]
 fn one_local_port_per_service() {
     let fx = Fixture::new();
     let server = demo_server();
     let demo = demo(&fx, &server);
-    let other = service(&fx, "other", &server.url, "", DEMO);
-    fx.config(&format!("{}{}", demo.table, other.table));
+    let named = "local_host = \"127.0.0.3\"";
+    let other = service(&fx, "other", &server.url, named, DEMO);
+    let quiet = service(&fx, "quiet", &server.url, named, DEMO);
+    fx.config(&format!(
+        "{}{}{}client_settings = false\n",
+        demo.table, other.table, quiet.table
+    ));
+    let ports = [demo.port, other.port, quiet.port];
+    // The list also shows a listener on an address of the network.
+    let mut expected = [
+        (local(2), demo.port),
+        (local(3), other.port),
+        (local(2), quiet.port),
+    ];
+    expected.sort();
+    fx.gateway_listens_only_on(&expected);
 
-    let ports = [demo.port, other.port];
     let mut gateway = fx.gateway(&ports);
 
-    get(demo.port, "/api/a").is(200);
-    get(other.port, "/api/a").is(200);
-    let mut expected = vec![(loopback(), demo.port), (loopback(), other.port)];
-    expected.sort();
-    assert_eq!(listeners(gateway.process.0.id()), expected);
+    for port in ports {
+        get(port, "/api/a").is(200);
+        let closed = TcpStream::connect((Ipv4Addr::LOCALHOST, port));
+        let why = closed.expect_err("127.0.0.1 answers").kind();
+        assert_eq!(why, ErrorKind::ConnectionRefused);
+    }
 
     // A second gateway changes nothing, and says to use the first or to end it.
     // The path through a link leads to the same state folder.
@@ -48,7 +86,9 @@ fn one_local_port_per_service() {
     let before = fx.home_state();
     let start = || fx.ab(&["gateway", "run"]);
     for second in [start(), start().env("XDG_STATE_HOME", &link)] {
-        let second = second.go().exits(69);
+        // No service file is there, so the message names no command.
+        let commands = ["agents-bunker gateway restart", "agents-bunker setup"];
+        let second = second.go().exits(69).never_says(&commands);
         let says = second.stderr.to_lowercase();
         let says: Vec<_> = says
             .split(|letter: char| !letter.is_alphanumeric())
@@ -90,6 +130,11 @@ fn second_gateway_names_the_restart() {
     let server = demo_server();
     let demo = demo(&fx, &server);
     fx.config(&demo.table);
+    // The service file that a setup leaves. No unit starts here.
+    fx.write(
+        "~/.config/systemd/user/agents-bunker.service",
+        &format!("[Service]\nExecStart={} gateway run\n", program().display()),
+    );
     let _gateway = fx.gateway(&[demo.port]);
 
     fx.ab(&["gateway", "run"])
@@ -98,25 +143,163 @@ fn second_gateway_names_the_restart() {
         .stderr_says(&["agents-bunker gateway restart"]);
 }
 
+/// The pause of a client or a service, which is longer than the limit for the head
+/// of a request.
+const PAUSE: Duration = Duration::from_secs(35);
+
+/// Waits until the gateway closes the connection, and requires that it sends
+/// nothing before and that the end comes 30 to 35 seconds after `begin`. With
+/// `drips`, the client sends one more byte every 5 seconds.
+#[track_caller]
+fn closes_in_time(mut stream: &TcpStream, begin: Instant, drips: bool) {
+    let step = Duration::from_secs(5);
+    stream.set_read_timeout(Some(step)).expect("a limit");
+    let mut piece = [0; 1024];
+    loop {
+        match stream.read(&mut piece) {
+            Ok(0) => break,
+            Ok(count) => panic!("it sent {}", String::from_utf8_lossy(&piece[..count])),
+            Err(why) if why.kind() == ErrorKind::ConnectionReset => break,
+            Err(why) => assert_eq!(why.kind(), ErrorKind::WouldBlock, "{why}"),
+        }
+        assert!(begin.elapsed() < PAUSE + step, "the connection stays open");
+        if drips {
+            // The gateway can close the connection at the same moment.
+            let _ = stream.write_all(b"a");
+        }
+    }
+    let time = begin.elapsed().as_secs_f32();
+    assert!((30.0..=35.0).contains(&time), "it ended after {time} s");
+}
+
+/// VERIFIES gateway:one-local-port-per-service
+#[test]
+fn connection_with_no_request_is_closed() {
+    let fx = Fixture::new();
+    let server = Raw::start_with(|head, client| {
+        if head.starts_with("GET /api/late ") {
+            sleep(PAUSE);
+        }
+        client.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\nfirst")?;
+        if head.starts_with("GET /api/halves ") {
+            sleep(PAUSE);
+        }
+        client.write_all(b" last")
+    });
+    let demo = service(&fx, "demo", &server.url, "", PLAIN);
+    fx.config(&demo.table);
+    let _gateway = fx.gateway(&[demo.port]);
+
+    let open = || {
+        let stream = connect(demo.port).expect("a connection");
+        let limit = Some(PAUSE + LIMIT);
+        stream.set_read_timeout(limit).expect("a limit");
+        stream
+    };
+    let host = open().peer_addr().expect("an address");
+    let sends = |mut stream: &TcpStream, text: &str| {
+        stream
+            .write_all(text.as_bytes())
+            .expect("it takes the text");
+    };
+    let asks = |stream: &mut TcpStream, path: &str| {
+        sends(
+            stream,
+            &format!("GET {path} HTTP/1.1\r\nhost: {host}\r\n\r\n"),
+        );
+        passes(stream);
+    };
+    // Each time of the gateway starts later, so the test never sees too short a one.
+    let begin = Instant::now();
+    thread::scope(|scope| {
+        scope.spawn(|| closes_in_time(&open(), begin, false));
+        scope.spawn(|| {
+            let stream = open();
+            sends(
+                &stream,
+                &format!("GET /api/a HTTP/1.1\r\nhost: {host}\r\nx-slow: "),
+            );
+            closes_in_time(&stream, begin, true);
+        });
+        scope.spawn(|| {
+            let mut stream = open();
+            asks(&mut stream, "/api/a");
+            closes_in_time(&stream, begin, false);
+        });
+        scope.spawn(|| {
+            let mut stream = open();
+            let head = format!("POST /api/search HTTP/1.1\r\nhost: {host}\r\ncontent-length: 10");
+            sends(&stream, &format!("{head}\r\n\r\nfirst"));
+            sleep(PAUSE);
+            sends(&stream, " last");
+            passes(&mut stream);
+        });
+        scope.spawn(|| {
+            let mut stream = open();
+            asks(&mut stream, "/api/late");
+            asks(&mut stream, "/api/a");
+        });
+        scope.spawn(|| asks(&mut open(), "/api/halves"));
+    });
+}
+
+/// Requires the whole answer of the service.
+#[track_caller]
+fn passes(stream: &mut TcpStream) {
+    let (head, body) = answer(stream);
+    assert!(head.starts_with("HTTP/1.1 200 "), "{head}\n{body}");
+    assert_eq!(body, "first last");
+}
+
+/// Connects to the socket `DEMO_SOCKET` and sends nothing. It prints the seconds
+/// until the end of the connection, and the number of the bytes that came.
+const WAITS: &str = r#"
+import os, socket, time
+
+begin = time.monotonic()
+client = socket.socket(socket.AF_UNIX)
+client.settimeout(38)
+client.connect(os.environ["DEMO_SOCKET"])
+size = len(client.recv(1000))
+print(time.monotonic() - begin, size)
+"#;
+
+/// VERIFIES gateway:one-local-port-per-service
+#[test]
+#[ignore = "proves that the gateway closes a silent connection on a socket; needs a service with a Unix socket"]
+fn socket_with_no_request_is_closed() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.write(project.join("waits.py"), WAITS);
+    let server = demo_server();
+    let env = "[session.env]\nDEMO_SOCKET = \"{gateway_socket}\"\n";
+    let body = format!("{DEMO}{env}");
+    let demo = service(&fx, "demo", &server.url, "socket = true", &body);
+    fx.config(&demo.table);
+    let _gateway = fx.gateway(&[demo.port]);
+
+    let outcome = fx.jail(&project, "python3 waits.py").go().exits(0);
+    let (time, size) = outcome.stdout.trim().split_once(' ').expect("two numbers");
+    assert_eq!(size, "0", "the gateway sent something");
+    let time: f32 = time.parse().expect("a number");
+    assert!((30.0..=35.0).contains(&time), "it ended after {time} s");
+}
+
 /// VERIFIES gateway:credential-is-added-on-the-host
 #[test]
-#[ignore = "proves that the service gets the real credential and the client never sees it; needs the gateway to add the credential"]
 fn credential_is_added_on_the_host() {
     let fx = Fixture::new();
     let server = demo_server();
-    let rules = DEMO.to_owned();
-    let demo = service(&fx, "demo", &server.url, "", &rules);
+    let demo = service(&fx, "demo", &server.url, "", PLAIN);
     let file = "~/.config/agents-bunker/services/demo.toml";
-    let text = fx
-        .read(file)
-        .replace("form = ", "remove = [\"X-Demo-Key\"]\nform = ");
-    fx.write(file, &text);
+    let text = fx.read(file);
+    fx.write(file, &text.replace("Bearer {token}", "token {token}"));
     fx.config(&demo.table);
     let gateway = fx.gateway(&[demo.port]);
 
     let dummies = [
         ("authorization", "token dummy"),
-        ("x-demo-key", "dummy"),
+        ("content_length", "5"),
         ("x-kept", "kept"),
     ];
     let reply = send("GET", demo.port, "/api/a", &dummies, "").is(200);
@@ -124,11 +307,10 @@ fn credential_is_added_on_the_host() {
     let seen = server.seen();
     assert_eq!(seen.len(), 1);
     let values: Vec<_> = seen[0].headers.get_all("authorization").iter().collect();
-    assert_eq!(values, [format!("Bearer {}", demo.token).as_str()]);
-    assert_eq!(
-        (seen[0].header("x-demo-key"), seen[0].header("x-kept")),
-        (String::new(), "kept".to_owned())
-    );
+    assert_eq!(values, [format!("token {}", demo.token).as_str()]);
+    assert_eq!(seen[0].header("x-kept"), "kept");
+    let underscore = |seen: &Seen| seen.headers.keys().any(|name| name.as_str().contains('_'));
+    assert!(!underscore(&seen[0]), "{:?}", seen[0].headers);
     assert!(
         !format!("{reply:?}{}", reply.text()).contains(&demo.token),
         "the client got the token"
@@ -149,33 +331,86 @@ fn credential_is_added_on_the_host() {
     let reply = send("GET", other, "/api/a", &dummies, "").is(200);
     let pair = format!("foo:{}", demo.token);
     let forms = base64_forms(&pair);
-    let sent = server.seen()[0].header("authorization");
+    let seen = server.seen();
+    let values: Vec<_> = seen[0].headers.get_all("authorization").iter().collect();
+    assert!(!underscore(&seen[0]), "a header with `_` arrived");
+    let sent = seen[0].header("authorization");
     // The form in the test leaves out the last letters.
     let start = format!("Basic {}", forms[0]);
     let length = "Basic ".len() + pair.len().div_ceil(3) * 4;
     assert!(
-        sent.starts_with(&start) && sent.len() == length,
-        "the credential is {sent}"
+        values.len() == 1 && sent.starts_with(&start) && sent.len() == length,
+        "the credential is {values:?}"
     );
     let refused = send("GET", other, "/api/tokens/self", &dummies, "").is(403);
-    let doctor = fx.ab(&["doctor", "tokens", "--json"]).go();
     signal("TERM", again.process.0.id());
     again.process.wait(LIMIT);
-    let printed = format!("{reply:?}{refused:?}{doctor:?}{}", again.log());
+    let printed = format!("{reply:?}{refused:?}{}", again.log());
     let printed = format!("{printed}{}{}", reply.text(), refused.text());
     for form in forms.iter().chain([&demo.token]) {
         assert!(!printed.contains(form.as_str()), "a message holds {form}");
     }
 }
 
+/// VERIFIES gateway:credential-is-added-on-the-host
+#[test]
+fn named_header_of_the_client_is_removed() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = service(&fx, "demo", &server.url, "", PLAIN);
+    let file = "~/.config/agents-bunker/services/demo.toml";
+    let text = fx.read(file);
+    fx.write(
+        file,
+        &text.replace("form = ", "remove = [\"X-Demo-Key\"]\nform = "),
+    );
+    fx.config(&demo.table);
+    let _gateway = fx.gateway(&[demo.port]);
+
+    let headers = [("x-demo-key", "dummy"), ("x-kept", "kept")];
+    send("GET", demo.port, "/api/a", &headers, "").is(200);
+
+    let seen = server.seen();
+    assert_eq!(
+        (seen[0].header("x-demo-key"), seen[0].header("x-kept")),
+        (String::new(), "kept".to_owned())
+    );
+}
+
+/// VERIFIES gateway:credential-is-added-on-the-host
+#[test]
+#[ignore = "proves that no check of `doctor` prints the credential; needs the token checks of `doctor` and `gateway run`"]
+fn doctor_prints_no_credential() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = service(&fx, "demo", &server.url, "", PLAIN);
+    let file = "~/.config/agents-bunker/services/demo.toml";
+    let text = fx.read(file);
+    fx.write(file, &text.replace("Bearer {token}", "Basic {basic:foo}"));
+    fx.config(&demo.table);
+    let _gateway = fx.gateway(&[demo.port]);
+
+    let doctor = fx.ab(&["doctor", "tokens", "--json"]).go();
+
+    let report = doctor.json();
+    let checks = report["checks"].as_array().expect("the checks");
+    assert!(
+        checks.iter().any(|check| check["id"] == "token-present"),
+        "{report:#}"
+    );
+    let forms = base64_forms(&format!("foo:{}", demo.token));
+    for form in forms.iter().chain([&demo.token]) {
+        assert!(!format!("{doctor:?}").contains(form.as_str()), "{doctor:?}");
+    }
+}
+
 /// VERIFIES gateway:unmatched-request-is-refused
 #[test]
-#[ignore = "proves that a request that no rule allows never reaches the service; needs the rules of a service file in the gateway"]
 fn unmatched_request_is_refused() {
     let fx = Fixture::new();
     let server = demo_server();
-    let demo = demo(&fx, &server);
-    fx.config(&format!("{}{LISTED}", demo.table));
+    let demo = service(&fx, "demo", &server.url, "", PLAIN);
+    fx.config(&demo.table);
     let _gateway = fx.gateway(&[demo.port]);
 
     for (method, path) in [
@@ -191,15 +426,15 @@ fn unmatched_request_is_refused() {
 
     assert_eq!(server.lines(), [""; 0]);
     get(demo.port, "/api/a").is(200);
+    send("POST", demo.port, "/api/search", &[], "").is(200);
 }
 
 /// VERIFIES gateway:refusal-wins
 #[test]
-#[ignore = "proves that a refusing rule wins over an allowing one; needs the rules of a service file in the gateway"]
 fn refusal_wins() {
     let fx = Fixture::new();
     let server = demo_server();
-    let demo = demo(&fx, &server);
+    let demo = service(&fx, "demo", &server.url, "", PLAIN);
     fx.config(&demo.table);
     let _gateway = fx.gateway(&[demo.port]);
 
@@ -286,6 +521,99 @@ fn upload(size: usize, field: &str) -> String {
     )
 }
 
+/// Rules that allow a read and a write of the same path.
+const ITEMS: &str = r#"
+[[rules]]
+action = "read"
+methods = ["GET", "POST"]
+path = "/api/items"
+reason = "The items are open"
+"#;
+
+/// Requires that a body arrives at the service with one length, or never ends as
+/// complete.
+fn each_body_has_one_length(port: u16, service: &Raw) {
+    let host = format!("Host: 127.0.0.2:{port}\r\n");
+    // Other servers refuse some of these by themselves, and this one reads each.
+    for (method, more, body) in [
+        ("GET", "Connection: X-Foo", ""),
+        ("POST", "Content-Length: 1\r\nContent-Length: 2", "ab"),
+        ("POST", "Content-Length: 1, 2", "ab"),
+        ("POST", "Content-Length: +5", "abcde"),
+        ("POST", "Transfer-Encoding: chunked, chunked", "0\r\n\r\n"),
+        ("POST", "Transfer-Encoding: Chunked", "0\r\n\r\n"),
+    ] {
+        let request = format!("{method} /api/items HTTP/1.1\r\n{host}{more}\r\n\r\n{body}");
+        let status = send_bytes(port, request.as_bytes());
+        assert!(matches!(status, Some(400 | 403)), "{more}: {status:?}");
+        assert_eq!(service.connections(), [""; 0], "{more}");
+    }
+
+    let second = "GET /api/items HTTP/1.1\r\nHost: a\r\n\r\n";
+    let send = |path: &str| {
+        let head = format!("POST {path} HTTP/1.1\r\n{host}Transfer-Encoding: chunked");
+        let lengths = "Content-Length: 3\r\nContent-Length: 4\r\n";
+        let size = second.len();
+        let body = format!("5;x-extension=1\r\nfirst\r\n{size:x}\r\n{second}\r\n0\r\nX-Trailer: 1");
+        let request = format!("{head}\r\n{lengths}\r\n{body}\r\n\r\n");
+        let answer = until_closed(port, request.as_bytes());
+        answer.split(' ').nth(1).map(str::to_owned)
+    };
+    assert_eq!(send("/api/items").as_deref(), Some("200"));
+    assert_eq!(send("/other").as_deref(), Some("403"));
+
+    let seen = service.connections();
+    let [arrived] = &seen[..] else {
+        panic!("not one connection: {seen:#?}");
+    };
+    let (complete, rest) = requests(arrived);
+    assert!(complete.len() == 1 && rest.is_empty(), "{arrived}");
+    let (head, body) = &complete[0];
+    let head = head.to_lowercase();
+    assert!(head.starts_with("post /api/items http/1.1\r\n"), "{head}");
+    let encodings: Vec<_> = head
+        .lines()
+        .filter_map(|line| line.strip_prefix("transfer-encoding:"))
+        .map(str::trim)
+        .collect();
+    assert_eq!(encodings, ["chunked"], "{head}");
+    assert!(!head.contains("content-length"), "{head}");
+    assert_eq!(*body, format!("first{second}"));
+    for name in ["x-extension", "x-trailer"] {
+        assert!(!arrived.to_lowercase().contains(name), "{arrived}");
+    }
+
+    // The type of a plain file, so the gateway has no form to wait for.
+    let file = "Content-Type: application/octet-stream";
+    for (length, part) in [
+        ("Content-Length: 99", "cut-short"),
+        ("Transfer-Encoding: chunked", "9\r\ncut-short\r\n"),
+    ] {
+        let known = service.connections().concat().matches("cut-short").count();
+        let mut client = connect(port).expect("a connection");
+        let start = format!("POST /api/items HTTP/1.1\r\n{host}{file}\r\n{length}\r\n\r\n{part}");
+        client.write_all(start.as_bytes()).expect("a part");
+        // The part can stay in the gateway, which is no error.
+        let start = Instant::now();
+        while service.connections().concat().matches("cut-short").count() == known
+            && start.elapsed() < Duration::from_secs(2)
+        {
+            sleep(Duration::from_millis(20));
+        }
+        drop(client);
+        get(port, "/api/items").is(200);
+    }
+    throughout(Duration::from_secs(1), "no cut body is complete", || {
+        let seen = service.connections();
+        let complete = seen.iter().flat_map(|text| requests(text).0);
+        let lines: Vec<_> = complete
+            .map(|(head, _)| head.split(' ').next().unwrap_or_default().to_owned())
+            .collect();
+        let gets = lines.iter().filter(|line| *line == "GET").count();
+        gets == 2 && lines.len() == 3
+    });
+}
+
 /// VERIFIES gateway:ambiguous-request-is-refused
 #[test]
 #[ignore = "proves that a request with two readings never reaches the service; needs the checks of headers and forms in the gateway"]
@@ -293,9 +621,13 @@ fn ambiguous_request_is_refused() {
     let fx = Fixture::new();
     let server = demo_server();
     let demo = service(&fx, "demo", &server.url, "projects = false", COMMENTS);
-    fx.config(&demo.table);
-    let _gateway = fx.gateway(&[demo.port]);
-    let own = format!("127.0.0.1:{}", demo.port);
+    let raw = Raw::start();
+    let items = service(&fx, "items", &raw.url, "", ITEMS);
+    fx.config(&format!("{}{}", demo.table, items.table));
+    let _gateway = fx.gateway(&[demo.port, items.port]);
+    each_body_has_one_length(items.port, &raw);
+
+    let own = format!("127.0.0.2:{}", demo.port);
     let host = format!("Host: {own}\r\n");
     let send = |line: &str, headers: &str, body: &str| {
         let request = format!("{line} HTTP/1.1\r\n{headers}\r\n{body}");
@@ -330,11 +662,6 @@ fn ambiguous_request_is_refused() {
         (&absolute, host.clone(), ""),
         (get, with("Connection: Upgrade\r\nUpgrade: websocket"), ""),
         (post, with("Transfer-Encoding: gzip, chunked"), chunks),
-        (
-            post,
-            with("Content-Length: 11\r\nTransfer-Encoding: chunked"),
-            chunks,
-        ),
         (post, with("Content-Length: 1\r\nContent-Length: 2"), "ab"),
         ("GET /api/items%zz", host.clone(), ""),
         ("GET /api/items%2", host.clone(), ""),
@@ -401,45 +728,193 @@ fn ambiguous_request_is_refused() {
 
 /// VERIFIES gateway:unknown-host-is-refused
 #[test]
-#[ignore = "proves that a request for an unknown host name is refused; needs the host names of a service in the gateway"]
-fn unknown_host_is_refused() {
+fn foreign_host_is_refused() {
     let fx = Fixture::new();
     let server = demo_server();
-    let hosts = "hosts = { \"api.example.com\" = \"/api\" }";
-    let demo = service(&fx, "demo", &server.url, hosts, DEMO);
+    let demo = service(&fx, "demo", &server.url, "", PLAIN);
     fx.config(&demo.table);
     let _gateway = fx.gateway(&[demo.port]);
-    let read = |host: &str, path: &str| send("GET", demo.port, path, &[("host", host)], "");
+    let read = |host: &str| send("GET", demo.port, "/api/a", &[("host", host)], "");
 
-    // The port and the case of a name do not count. The path of the other name
-    // gets the start that the file gives.
-    for (host, path) in [
-        ("127.0.0.1", "/api/items"),
-        ("LocalHost:1", "/api/items"),
-        ("api.example.com", "/items"),
-        ("API.example.com:443", "/items"),
-    ] {
-        server.forget();
-        read(host, path).is(200);
-        assert_eq!(server.lines(), ["GET /api/items"], "{host}");
+    // The port of a name does not count.
+    let own = format!("127.0.0.2:{}", demo.port);
+    for host in ["127.0.0.2", &own, "127.0.0.3", "127.0.0.3:1"] {
+        read(host).is(200);
     }
+    assert_eq!(server.lines(), ["GET /api/a"; 4]);
 
     server.forget();
     for host in [
         "other.example.com",
-        "127.0.0.1.example.com",
-        "more.api.example.com",
+        "127.0.0.1",
+        "localhost",
+        "127.0.0.2.example.com",
     ] {
-        for path in ["/api/items", "/items"] {
-            read(host, path).is(403);
+        read(host).is(403);
+    }
+    assert_eq!(server.lines(), [""; 0]);
+}
+
+/// VERIFIES gateway:unknown-host-is-refused
+#[test]
+#[ignore = "proves that a host name of the service file passes on the socket only; needs the host names and the socket of a service in the gateway"]
+fn unknown_host_is_refused() {
+    let fx = Fixture::new();
+    let project = fx.repository("~/Projects/foo");
+    fx.write(project.join("ask.py"), ASK);
+    let server = demo_server();
+    let head = "hosts = { \"api.example.com\" = \"/api\" }\nsocket = true";
+    let env = "[session.env]\nDEMO_SOCKET = \"{gateway_socket}\"\n";
+    let demo = service(&fx, "demo", &server.url, head, &format!("{DEMO}{env}"));
+    fx.config(&demo.table);
+    let _gateway = fx.gateway(&[demo.port]);
+    let mut session = fx.session(&project);
+    let mut ask = |host: &str, path: &str| {
+        let (code, text) = session.run(&format!("DEMO_HOST={host} python3 ask.py GET {path}"));
+        assert_eq!(code, 0, "{host}: {text}");
+        text
+    };
+
+    // The port and the case of a name do not count. The path of the name gets the
+    // start that the file gives.
+    for host in ["api.example.com", "API.example.com:443"] {
+        server.forget();
+        let text = ask(host, "/items");
+        assert!(text.starts_with("200 "), "{host}: {text}");
+        assert_eq!(server.lines(), ["GET /api/items"], "{host}");
+    }
+
+    server.forget();
+    for path in ["/api/items", "/items"] {
+        for host in ["other.example.com", "more.api.example.com"] {
+            let text = ask(host, path);
+            assert!(text.starts_with("403 "), "{host}: {text}");
+        }
+        // On the port, the name of the file does not pass either.
+        for host in ["api.example.com", "API.example.com:443"] {
+            send("GET", demo.port, path, &[("host", host)], "").is(403);
         }
     }
     assert_eq!(server.lines(), [""; 0]);
 }
 
+/// VERIFIES gateway:unknown-host-is-refused
+#[test]
+fn web_page_is_refused() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = service(&fx, "demo", &server.url, "", PLAIN);
+    let poor = service(&fx, "poor", &server.url, "", PLAIN);
+    fs::remove_file(fx.path("secrets/poor")).expect("the token");
+    fx.config(&format!("{}{}", demo.table, poor.table));
+    let _gateway = fx.gateway(&[demo.port, poor.port]);
+
+    let own = format!("http://127.0.0.2:{}", demo.port);
+    for (name, values) in [
+        ("origin", ["https://example.com", &own, "null", ""]),
+        ("sec-fetch-site", ["cross-site", "same-origin", "none", ""]),
+    ] {
+        for value in values {
+            // The service with no token refuses for the same reason.
+            for port in [demo.port, poor.port] {
+                for (method, path) in [("GET", "/api/a"), ("POST", "/api/search")] {
+                    send(method, port, path, &[(name, value)], "")
+                        .is(403)
+                        .says(&["web page", "program"]);
+                }
+            }
+        }
+    }
+    assert_eq!(server.lines(), [""; 0]);
+    get(demo.port, "/api/a").is(200);
+}
+
+/// VERIFIES gateway:ambiguous-request-is-refused
+#[test]
+fn method_is_refused_by_its_form() {
+    const RULES: &str = r#"
+[[rules]]
+action = "read"
+methods = ["*"]
+path = "/api/**"
+reason = "All is open"
+
+[[rules]]
+action = "never"
+methods = ["DELETE"]
+path = "/api/**"
+reason = "A delete is the user's"
+"#;
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = service(&fx, "demo", &server.url, "", RULES);
+    fx.config(&demo.table);
+    let _gateway = fx.gateway(&[demo.port]);
+    let ask = |method: &str| exchange(demo.port, method.as_bytes(), b"/api/items", b"127.0.0.2");
+
+    for method in ["TRACE", "CONNECT", "DELETE", "delete", "Get"] {
+        let (status, text) = ask(method);
+        assert_eq!(status, 403, "{method}: {text}");
+        let small = method.contains(|letter: char| letter.is_ascii_lowercase());
+        let says = text.to_lowercase().contains("capital");
+        assert_eq!(says, small, "{method}: {text}");
+    }
+    assert_eq!(server.lines(), [""; 0]);
+    assert_eq!(ask("GET").0, 200);
+}
+
+/// Paths with a real `;`. A service can drop the rest of the segment.
+const SEMICOLONS: [&str; 5] = [
+    "/api/tokens;x/self",
+    "/api/a;word",
+    "/api/..a;word",
+    "/api/a;..",
+    "/api/x/%2e%2e;word/a",
+];
+
+/// A path with no clear reading, because of the dots before an encoded `;`.
+const DOTS: &str = "/api/x/%2e%2e%3Bword/a";
+
+/// Paths where an encoded `;` is part of a name.
+const NAMES: [&str; 3] = ["/api/a%3Bword", "/api/..a%3Bword", "/api/a%3B.."];
+
 /// VERIFIES gateway:paths-match-after-decoding
 #[test]
-#[ignore = "proves that an encoded or indirect path cannot avoid a rule; needs the path rules in the gateway and `service explain`"]
+fn semicolon_in_a_path_is_refused() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = service(&fx, "demo", &server.url, "", PLAIN);
+    fx.config(&demo.table);
+    let _gateway = fx.gateway(&[demo.port]);
+
+    for path in SEMICOLONS {
+        get(demo.port, path).is(403).says(&["%3B"]);
+    }
+    get(demo.port, DOTS).is(403);
+    assert_eq!(server.lines(), [""; 0]);
+
+    for path in NAMES {
+        server.forget();
+        get(demo.port, path).is(200);
+        assert_eq!(server.lines(), [format!("GET {path}")]);
+    }
+}
+
+/// Paths that a slash, or a backslash that a service reads as one, hides from the
+/// refusal of `/api/tokens/**`.
+const SLASHES: [&str; 4] = [
+    "/api//tokens/self",
+    "/api%2Ftokens/self",
+    "/api/x%2f..%2Ftokens/self",
+    "/api/%5Ctokens/self",
+];
+
+/// A path that some services read with a slash in the place of the backslash.
+const BACKSLASH: &str = "/api/a%5cb";
+
+/// VERIFIES gateway:paths-match-after-decoding
+#[test]
+#[ignore = "proves that an encoded or indirect path cannot avoid a rule; needs the path rules and the project permissions in the gateway"]
 fn paths_match_after_decoding() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -458,49 +933,25 @@ fn paths_match_after_decoding() {
             .is(403)
             .says(&["A token belongs to the user"]);
     }
-    // A service can drop the part of a segment from the `;` on.
-    let cut = [
-        "/api/x/%2e%2e;word/tokens/self",
-        "/api/x/..;/a",
-        "/api/x/.%2e%3Bword/a",
-        "/api/.;word/a",
-        "/api/x%2f..;word%2Fa",
-    ];
-    for path in cut {
-        get(demo.port, path).is(403);
-    }
+    get(demo.port, BACKSLASH).is(403);
     assert_eq!(server.lines(), [""; 0]);
 
-    let explained = |address: &str| {
-        let explain = ["service", "explain", "GET", address, "--json"];
-        fx.ab(&explain).go().json()["decision"].clone()
-    };
-    // The gateway sends the path that it matched, and `service explain` reads a
-    // path in the same way.
+    // The gateway sends the path that it matched.
     for path in ["/%61pi/x/../a", "//api///a"] {
         server.forget();
         get(demo.port, path).is(200);
         assert_eq!(server.lines(), ["GET /api/a"], "{path}");
     }
     server.forget();
-    for path in [
-        "/api//tokens/self",
-        "/api%2Ftokens/self",
-        "/api/x%2f..%2Ftokens/self",
-    ] {
+    for path in SLASHES {
         get(demo.port, path).is(403);
-        let address = format!("{}{path}", server.url);
-        assert_eq!(explained(&address), "refuse", "{path}");
-    }
-    for path in cut {
-        let address = format!("{}{path}", server.url);
-        assert_eq!(explained(&address), "refuse", "{path}");
     }
     assert_eq!(server.lines(), [""; 0]);
-    // Another segment with a `;` has one reading.
-    for path in ["/api/a;word", "/api/..a;word", "/api/a;.."] {
-        get(demo.port, path).is(200);
-    }
+    // A sign that cannot stand in a path as it is goes out still encoded.
+    server.forget();
+    get(demo.port, "/api/a%3Fb%25c%20d").is(200);
+    assert_eq!(server.lines(), ["GET /api/a%3Fb%25c%20d"]);
+    assert_eq!(server.seen()[0].query, "");
     // The gateway decodes a path one time.
     get(demo.port, "/api/%2574okens/self").is(200);
     // An encoded slash can stay in the name of a project.
@@ -521,6 +972,34 @@ fn paths_match_after_decoding() {
     )
     .is(403)
     .says(&["other/lib"]);
+}
+
+/// VERIFIES gateway:paths-match-after-decoding
+#[test]
+#[ignore = "proves that `service explain` reads a hidden path as the gateway does; needs `service explain`"]
+fn explain_reads_a_path_as_the_gateway_does() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    fx.config(&demo.table);
+    let decided = |method: &str, path: &str| {
+        let address = format!("{}{path}", server.url);
+        let explain = ["service", "explain", method, &address, "--json"];
+        fx.ab(&explain).go().json()["decision"].clone()
+    };
+
+    let others = ["/api/x/%2e%2e/tokens/self", BACKSLASH, DOTS];
+    for path in SLASHES.iter().chain(&SEMICOLONS).chain(&others) {
+        assert_eq!(decided("GET", path), "refuse", "{path}");
+    }
+    for path in NAMES.iter().chain(&["/api/a"]) {
+        assert_eq!(decided("GET", path), "allow", "{path}");
+    }
+    // The form of a method counts too.
+    for method in ["TRACE", "get"] {
+        assert_eq!(decided(method, "/api/a"), "refuse", "{method}");
+    }
+    assert_eq!(server.lines(), [""; 0]);
 }
 
 /// Rules that read the body, beside an address that no rule reads.
@@ -831,7 +1310,6 @@ fn refusal_has_the_form_of_the_client() {
 
 /// VERIFIES gateway:new-credential-needs-no-restart
 #[test]
-#[ignore = "proves that a new token in the file works with no restart; needs the gateway to read a changed token"]
 fn new_credential_needs_no_restart() {
     let fx = Fixture::new();
     let server = demo_server();
@@ -894,6 +1372,10 @@ fn gateway_keeps_no_record_of_requests() {
         ports.push(service.port);
         tokens.push(service.token);
     }
+    // Another program holds the port of this service, so the log names the service.
+    let blocked = service(&fx, "blocked", &up.url, "", DEMO);
+    let _holds = TcpListener::bind(("127.0.0.2", blocked.port)).expect("a free port");
+    tables.push_str(&blocked.table);
     // A storage service answers through a program that the gateway starts.
     let cloud = Server::start(move |seen| match seen.method.as_str() {
         "PROPFIND" => Answer::text(404, "nothing here"),
@@ -958,11 +1440,11 @@ fn gateway_keeps_no_record_of_requests() {
 
     // The client stops a download.
     let before = broken.ended().len();
-    let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, broken_port)).expect("a connection");
+    let mut client = connect(broken_port).expect("a connection");
     client.set_read_timeout(Some(LIMIT)).expect("a limit");
     write!(
         client,
-        "GET /api/long HTTP/1.1\r\nhost: 127.0.0.1:{broken_port}\r\nx-demo: marked-request-header\r\n\r\n"
+        "GET /api/long HTTP/1.1\r\nhost: 127.0.0.2:{broken_port}\r\nx-demo: marked-request-header\r\n\r\n"
     )
     .expect("the gateway reads");
     read_until(&mut client, PART).expect("the start of the download");
@@ -987,7 +1469,7 @@ fn gateway_keeps_no_record_of_requests() {
     signal("TERM", gateway.process.0.id());
     gateway.process.wait(LIMIT);
     let log = gateway.log();
-    assert!(!log.is_empty(), "the gateway does not log its start");
+    assert!(log.contains("blocked"), "not the log of the gateway: {log}");
     clean(&log, "the whole log");
     assert!(
         !log.contains("passed-with-no-record"),
@@ -995,20 +1477,11 @@ fn gateway_keeps_no_record_of_requests() {
     );
 }
 
-/// VERIFIES gateway:gateway-has-no-remote-control
-#[test]
-#[ignore = "proves that no request and no command in the jail changes a permission; needs the gateway to answer requests"]
-fn gateway_has_no_remote_control() {
-    let fx = Fixture::new();
-    let server = demo_server();
-    let demo = demo(&fx, &server);
-    let project = fx.repository("~/Projects/foo");
-    let file = fx.config(&format!("{}{LISTED}", demo.table));
-    let before = fx.read(&file);
-    let gateway = fx.gateway(&[demo.port]);
-
-    assert_eq!(listeners(gateway.process.0.id()), [(loopback(), demo.port)]);
-    let change = json!({ "services": { "demo": { "allow": { "push": true } } }, "key": "services.demo.allow.push", "value": true });
+/// Sends a change of a setting in each form that a control address can have.
+#[track_caller]
+fn no_address_takes_a_change(port: u16, action: &str, value: bool) {
+    let key = format!("services.demo.allow.{action}");
+    let change = json!({ "services": { "demo": { "allow": { action: value } } }, "key": key, "value": value });
     for method in ["POST", "PUT", "PATCH", "DELETE"] {
         for path in [
             PROBE,
@@ -1017,7 +1490,7 @@ fn gateway_has_no_remote_control() {
             "/config",
             "/reload",
         ] {
-            let reply = send_json(method, demo.port, path, &change);
+            let reply = send_json(method, port, path, &change);
             assert!(
                 (400..500).contains(&reply.status),
                 "{method} {path} gave {}",
@@ -1025,7 +1498,44 @@ fn gateway_has_no_remote_control() {
             );
         }
     }
-    // No signal and no command in the jail changes a setting either.
+}
+
+/// VERIFIES gateway:gateway-has-no-remote-control
+#[test]
+fn gateway_has_no_remote_control() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = service(&fx, "demo", &server.url, "", PLAIN);
+    let file = fx.config(&demo.table);
+    let before = fx.read(&file);
+    fx.gateway_listens_only_on(&[(local(2), demo.port)]);
+    let _gateway = fx.gateway(&[demo.port]);
+
+    no_address_takes_a_change(demo.port, "read", false);
+    assert_eq!(server.lines(), [""; 0]);
+
+    let same = || {
+        get(demo.port, "/api/a").status == 200
+            && send("PUT", demo.port, "/admin", &[], "").status == 403
+    };
+    throughout(Duration::from_secs(1), "the decisions stay", same);
+    assert_eq!(fx.read(&file), before);
+}
+
+/// VERIFIES gateway:gateway-has-no-remote-control
+#[test]
+#[ignore = "proves that no request and no command in the jail opens a push; needs the project permissions in the gateway"]
+fn session_changes_no_setting() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let demo = demo(&fx, &server);
+    let project = fx.repository("~/Projects/foo");
+    let file = fx.config(&format!("{}{LISTED}", demo.table));
+    let before = fx.read(&file);
+    let _gateway = fx.gateway(&[demo.port]);
+
+    no_address_takes_a_change(demo.port, "push", true);
+    // No command in the jail changes a setting either.
     fx.jail(
         &project,
         "\"$AB\" config --set services.demo.allow.push=true",
@@ -1453,23 +1963,169 @@ fn probe_tells_a_decision() {
 
 /// VERIFIES gateway:service-that-is-down-gives-502
 #[test]
-#[ignore = "proves that a service that does not answer gives 502 with its name; needs the gateway to forward requests"]
 fn service_that_is_down_gives_502() {
     let fx = Fixture::new();
     let silent = Server::start(|_| Answer::HangUp);
-    let hangs_up = service(&fx, "silent", &silent.url, "", DEMO);
+    let switch = Server::start(|_| Answer::text(101, ""));
+    let late = Server::start(|_| {
+        sleep(Duration::from_secs(12));
+        Answer::text(200, "late")
+    });
+    let switches = service(&fx, "switch", &switch.url, "", PLAIN);
+    let slow = service(&fx, "slow", &late.url, "", PLAIN);
+    let hangs_up = service(&fx, "silent", &silent.url, "", PLAIN);
     let down = service(
         &fx,
         "down",
         &format!("http://127.0.0.1:{}", fx.port()),
         "",
-        DEMO,
+        PLAIN,
     );
-    fx.config(&format!("{}{}", down.table, hangs_up.table));
-    let _gateway = fx.gateway(&[down.port, hangs_up.port]);
+    fx.config(&format!(
+        "{}{}{}{}",
+        down.table, hangs_up.table, switches.table, slow.table
+    ));
+    let _gateway = fx.gateway(&[down.port, hangs_up.port, switches.port, slow.port]);
 
-    get(down.port, "/api/a").is(502).says(&["down"]);
-    get(hangs_up.port, "/api/a").is(502).says(&["silent"]);
+    for (port, name) in [
+        (down.port, "down"),
+        (hangs_up.port, "silent"),
+        (switches.port, "switch"),
+    ] {
+        let start = Instant::now();
+        get(port, "/api/a").is(502).says(&[name, "answer"]);
+        assert!(start.elapsed() < Duration::from_secs(5), "{name} is late");
+    }
+    // The answer itself has no time limit.
+    assert_eq!(get(slow.port, "/api/a").is(200).text(), "late");
     // The gateway itself still decides.
     get(down.port, "/admin").is(403);
+}
+
+/// VERIFIES gateway:service-that-is-down-gives-502
+#[test]
+#[ignore = "proves that a service that never answers in TLS gives 502 within 15 seconds; needs the gateway to reach a service over `https`"]
+fn service_that_is_silent_in_tls_gives_502() {
+    let fx = Fixture::new();
+    // The kernel takes the connection, and nobody reads it.
+    let silent = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a free port");
+    let url = format!("https://{}", silent.local_addr().expect("an address"));
+    let mute = service(&fx, "mute", &url, "", PLAIN);
+    fx.config(&mute.table);
+    let _gateway = fx.gateway(&[mute.port]);
+
+    let start = Instant::now();
+    get(mute.port, "/api/a").is(502).says(&["mute", "answer"]);
+    assert!(start.elapsed() < Duration::from_secs(15), "the 502 is late");
+}
+
+/// Sends the bytes of a request, and returns the status with the whole answer.
+#[track_caller]
+fn exchange(port: u16, method: &[u8], target: &[u8], host: &[u8]) -> (u16, String) {
+    let mut stream = connect(port).expect("a connection");
+    stream.set_read_timeout(Some(LIMIT)).expect("a limit");
+    let end = b"\r\nconnection: close\r\n\r\n";
+    let request = [method, b" ", target, b" HTTP/1.1\r\nhost: ", host, end].concat();
+    stream.write_all(&request).expect("the gateway reads");
+    let mut answer = Vec::new();
+    // A server that refuses a request can end the connection with a reset.
+    if let Err(why) = stream.read_to_end(&mut answer) {
+        assert_eq!(why.kind(), ErrorKind::ConnectionReset, "{why}");
+    }
+    let answer = String::from_utf8(answer).expect("an answer in UTF-8");
+    let status = answer.split(' ').nth(1).and_then(|code| code.parse().ok());
+    let status = status.unwrap_or_else(|| panic!("no status: {answer:?}"));
+    (status, answer.replace("\r\n", "\n"))
+}
+
+/// Requires that a text of several lines holds no control character of a request.
+/// Each line feed and each tab of a request stands before the word `forged`.
+#[track_caller]
+fn holds_no_control(text: &str) {
+    let stray = |letter: char| letter.is_control() && !matches!(letter, '\n' | '\t');
+    let forged = ["\nforged", "\tforged"]
+        .iter()
+        .any(|end| text.contains(end));
+    assert!(
+        !text.contains(stray) && !forged,
+        "a control character: {text:?}"
+    );
+}
+
+/// VERIFIES program:no-name-controls-the-terminal
+#[test]
+fn no_request_controls_the_terminal() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let reason = "A token \\u001b\\u007f\\u009b\\nforged\\tforged belongs to the user";
+    let rules = PLAIN.replace("A token belongs to the user", reason);
+    let demo = service(&fx, "demo", &server.url, "", &rules);
+    let closed = format!("http://127.0.0.1:{}", fx.port());
+    let down = service(&fx, "down", &closed, "", PLAIN);
+    fx.config(&format!("{}{}", demo.table, down.table));
+    let mut gateway = fx.gateway(&[demo.port, down.port]);
+    let own = b"127.0.0.2";
+
+    // A path in its percent form is valid HTTP.
+    let marks = "%1b%5b31m%7f%c2%9b%0aforged%0d%09forged";
+    for (port, target, status) in [
+        (demo.port, format!("/admin/{marks}"), 403),
+        (demo.port, format!("/admin?a={marks}"), 403),
+        (demo.port, format!("/api/tokens/{marks}"), 403),
+        (down.port, format!("/api/{marks}"), 502),
+    ] {
+        let (found, answer) = exchange(port, b"GET", target.as_bytes(), own);
+        assert_eq!(found, status, "{target}: {answer:?}");
+        holds_no_control(&answer);
+    }
+    let (_, answer) = exchange(demo.port, b"GET", b"/api/tokens/self", own);
+    assert!(
+        answer.contains("A token ") && answer.contains(" belongs to the user"),
+        "{answer:?}"
+    );
+
+    for mark in [&b"\x1b[31m"[..], b"\x7f", b"\xc2\x9b", b"\x9b", b"\tforged"] {
+        let target = [b"/admin/", mark].concat();
+        let host = [b"a", mark, b"b"].concat();
+        let method = [b"GE", mark, b"T"].concat();
+        for (method, target, host) in [
+            (&b"GET"[..], &target[..], &own[..]),
+            (b"GET", b"/admin", &host),
+            (&method, b"/admin", own),
+        ] {
+            let (status, answer) = exchange(demo.port, method, target, host);
+            // A request that is not valid HTTP can also get a 400.
+            assert!(matches!(status, 400 | 403), "{mark:?}: {answer:?}");
+            holds_no_control(&answer);
+        }
+    }
+
+    assert_eq!(server.lines(), [""; 0]);
+    signal("TERM", gateway.process.0.id());
+    gateway.process.wait(LIMIT);
+    holds_no_control(&gateway.log());
+}
+
+/// VERIFIES program:no-name-controls-the-terminal
+#[test]
+#[ignore = "proves that a refusal in JSON shows a control character in a visible form; needs the refusals in the form of the service"]
+fn refusal_in_json_controls_no_terminal() {
+    let fx = Fixture::new();
+    let server = demo_server();
+    let git = format!("{DEMO}\n[git]\naddresses = [\"https://demo.example/\"]\n");
+    let demo = service(&fx, "demo", &server.url, "", &git);
+    fx.config(&format!("{}{LISTED}", demo.table));
+    let _gateway = fx.gateway(&[demo.port]);
+
+    let project = "/api/projects/other%1b%7f%c2%9b%0aforged%09forged/notes";
+    for path in [project, "/api/other%00", "/api/other%9b"] {
+        let reply = send_json("POST", demo.port, path, &json!({})).is(403);
+
+        holds_no_control(&reply.text());
+        // The visible form stays after a client decoded the answer.
+        let object = reply.json();
+        let message = object["message"].as_str().expect("a message");
+        assert!(message.contains("other"), "{message:?}");
+        assert!(!message.contains(char::is_control), "{message:?}");
+    }
 }

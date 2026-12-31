@@ -1,15 +1,18 @@
 //! The tests of `SPEC-answers.md`.
 
+use std::io::Write as _;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use serde_json::json;
 
-use crate::support::Fixture;
 use crate::support::broken::Broken;
 use crate::support::forge::{Forge, carries};
-use crate::support::http::{Answer, LATE, Seen, Server, get, try_send};
+use crate::support::http::{Answer, LATE, Seen, Server, connect, get, try_send, until_closed};
+use crate::support::process::{LIMIT, throughout};
 use crate::support::secure::StorageHost;
 use crate::support::service::{DEMO, service, token_file};
+use crate::support::{Fixture, until};
 
 /// VERIFIES answers:redirect-is-followed-on-the-host
 #[test]
@@ -167,7 +170,7 @@ fn next_page_stays_local() {
     assert_eq!(pages, [false, true]);
 
     let reply = get(port, "/api/v4/projects").is(200);
-    let local = format!("http://127.0.0.1:{port}/api/v4/projects");
+    let local = format!("http://127.0.0.2:{port}/api/v4/projects");
     assert_eq!(
         reply.header("link"),
         format!(
@@ -179,7 +182,7 @@ fn next_page_stays_local() {
     assert_eq!(reply.json()[0]["web_url"], list);
 
     let link = get(demo.port, "/api/v2/list").is(200).header("link");
-    let start = format!("<http://127.0.0.1:{}", demo.port);
+    let start = format!("<http://127.0.0.2:{}", demo.port);
     let path = link
         .strip_prefix(&start)
         .and_then(|rest| rest.split_once('>'));
@@ -235,4 +238,29 @@ fn broken_answer_stays_broken() {
         }
     }
     assert_eq!(storage.seen().len(), 1);
+
+    // The service answered both requests above, and gets no other one.
+    until(LIMIT, "both connections ended", || {
+        (whole.ended().len() == 2).then_some(())
+    });
+    let old = format!(
+        "GET /api/file HTTP/1.0\r\nHost: 127.0.0.2:{}\r\n\r\n",
+        two.port
+    );
+    let answer = until_closed(two.port, old.as_bytes());
+    let status = answer.split(' ').nth(1);
+    assert!(
+        status == Some("403") && answer.contains("HTTP/1.0"),
+        "{answer}"
+    );
+    // The start of HTTP/2, its settings, and the same `GET`.
+    let mut client = connect(two.port).expect("a connection");
+    let http2 = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0\
+        \0\0\x18\x01\x05\0\0\0\x01\x82\x86\x04\x09/api/file\x01\x09127.0.0.2";
+    client.write_all(http2).expect("the gateway reads");
+    throughout(
+        Duration::from_secs(2),
+        "nothing reaches the service",
+        || whole.ended().len() == 2,
+    );
 }

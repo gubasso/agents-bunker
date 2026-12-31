@@ -2,6 +2,7 @@
 //! the meaning of the fields.
 
 use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -137,10 +138,19 @@ const fn yes() -> bool {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema)]
 pub enum LocalHost {
     #[default]
-    #[serde(rename = "127.0.0.1")]
-    Address,
-    #[serde(rename = "localhost")]
-    Name,
+    #[serde(rename = "127.0.0.2")]
+    First,
+    #[serde(rename = "127.0.0.3")]
+    Second,
+}
+
+impl LocalHost {
+    pub const fn address(self) -> Ipv4Addr {
+        match self {
+            Self::First => Ipv4Addr::new(127, 0, 0, 2),
+            Self::Second => Ipv4Addr::new(127, 0, 0, 3),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -225,17 +235,26 @@ pub struct Rule {
     pub source: Option<String>,
 }
 
+impl Rule {
+    /// Tells whether the rule reads more of a request than its method and its path.
+    pub fn reads_more(&self) -> bool {
+        !(self.query.is_empty() && self.headers.is_empty() && self.body.is_empty())
+            || self.graphql != GraphQl::default()
+            || self.project != ProjectOfBody::default()
+    }
+}
+
 /// The action of a rule that no setting allows.
 pub const NEVER: &str = "never";
 
-#[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct GraphQl {
     pub queries: bool,
     pub mutations: Vec<String>,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct ProjectOfBody {
     pub field: Option<String>,
@@ -243,7 +262,7 @@ pub struct ProjectOfBody {
     pub lookup: Option<Lookup>,
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Lookup {
     pub method: String,

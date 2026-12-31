@@ -90,7 +90,7 @@ pub fn dav(method: &str, port: u16, path: &str, body: impl Into<Vec<u8>>) -> Rep
 pub fn annex_remote(fx: &Fixture, repository: &Path, port: u16) {
     let script = format!(
         "git annex init --quiet && git annex initremote --quiet st type=webdav \
-         url=http://127.0.0.1:{port}/annex encryption=none"
+         url=http://127.0.0.2:{port}/annex encryption=none"
     );
     fx.start(&["sh", "-c", &script])
         .dir(repository)

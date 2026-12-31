@@ -9,6 +9,15 @@ slow-timeout = { period = "60s", terminate-after = 1 }
 [profile.pre-push]
 fail-fast = false
 
+# Each of these two waits for a time limit, 30 and 40 seconds long. They start
+# first and run beside the others, so the whole run gets no longer by their sum.
+[[profile.pre-push.overrides]]
+filter = """
+test(=gateway::connection_with_no_request_is_closed)
++ test(=gateway::socket_with_no_request_is_closed)
+"""
+priority = 100
+
 # The virtual machine: the tests that need the systemd of a user, and one that
 # needs a caller with NoNewPrivs 0, which the session of an agent does not have.
 # That one changes nothing, so it can also run in a terminal. The others
