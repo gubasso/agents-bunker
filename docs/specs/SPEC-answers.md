@@ -7,12 +7,13 @@
   - [`answers:redirect-is-followed-on-the-host` — The gateway follows a redirect to another host](#answersredirect-is-followed-on-the-host--the-gateway-follows-a-redirect-to-another-host)
   - [`answers:next-page-stays-local` — The next page goes through the gateway](#answersnext-page-stays-local--the-next-page-goes-through-the-gateway)
   - [`answers:broken-answer-stays-broken` — A broken answer never looks complete](#answersbroken-answer-stays-broken--a-broken-answer-never-looks-complete)
+  - [`answers:untrusted-server-gets-no-request` — A server with an untrusted certificate gets no request](#answersuntrusted-server-gets-no-request--a-server-with-an-untrusted-certificate-gets-no-request)
 
 <!--TOC-->
 
 ## Purpose
 
-How the gateway passes the answer of a service on to the client: a redirect, the address of a next page, and an answer that breaks. The decision about a request belongs to `SPEC-gateway.md`. The fields of a service file are in [the services contract](./SPEC-services/interface-contract.md).
+How the gateway passes the answer of a service on to the client: a redirect, the address of a next page, and an answer that breaks. It also says which server gets a request over `https`. The decision about a request belongs to `SPEC-gateway.md`. The fields of a service file are in [the services contract](./SPEC-services/interface-contract.md).
 
 ## Requirements
 
@@ -57,3 +58,33 @@ The gateway sends on only a request that came as HTTP/1.1, and as HTTP/1.1, and 
 - THEN the first client reports an error, and not a complete file. The answer to the second one is 403 and names HTTP/1.0, and the service received nothing from the second and the third one
 
 Verify: `cargo nextest run --test acceptance -E 'test(=answers::broken_answer_stays_broken)'`
+
+### `answers:untrusted-server-gets-no-request` — A server with an untrusted certificate gets no request
+
+If a server that the program reaches over `https` shows a certificate that the program does not trust, or one for another name, then the program MUST send no byte of the request to that server, and the gateway answers 502 and names the service and the certificate as the reason.
+
+This holds for each request that the program itself sends to a service: one of a client, one of `agents-bunker service test`, the question for the project of an id, and each request that renews or rotates a token. It also holds for the address of a redirect. After a renewal that fails for this reason, `tokens:failed-renewal-keeps-the-token` holds, and where the service then has no usable credential, the answer is that of `tokens:service-with-no-token-says-so`. Where `agents-bunker service test`, `agents-bunker setup token`, or `agents-bunker doctor` shows this error, it gives the same reason. The rule does not cover the connections of another program, such as rclone for a storage service or the command of a secret source. For an SSH server, `services:ssh-server-is-verified` holds.
+
+The program trusts the authorities of the host. Where `SSL_CERT_FILE` or `SSL_CERT_DIR` is set in its environment, only the authorities in that file or in those folders count, and where both are set, those of both. Where systemd runs the gateway, it does not get a variable that only a shell sets.
+
+The user documentation says that no key turns this check off. For an own authority, such as that of the GitLab server of a company, it names two ways: the user adds it to the authorities of the host, or names it in one of the two variables. It says that a variable replaces the authorities of the host, so the trust in each other service gets lost with a variable that names only an own authority. The way out is to set both: `SSL_CERT_DIR` to the folder with the own authority, and `SSL_CERT_FILE` to the file with the authorities of the host. The user documentation says that for a gateway that systemd runs, the user sets the variable for the systemd user manager, and also in the shell for a command that itself sends a request to a service, such as `agents-bunker setup token`, and that the user runs `agents-bunker gateway restart` after a change of the authorities. It advises to keep such a file or folder where no session can write.
+
+#### Scenario: A server with a wrong certificate
+
+- GIVEN two services with an `https://` address, each with a credential. The first server shows a certificate of an authority that the gateway does not trust. The second one shows a certificate of a trusted authority for another name
+- WHEN a client sends an allowed read to each service, and then the user runs `agents-bunker service test` for each
+- THEN each answer is 502 and names the service and the certificate. Each exit code is 69, and the output gives the same reason. Neither server received a request or a credential
+
+#### Scenario: A renewal at a server with a wrong certificate
+
+- GIVEN a service renews its token with a `signing_key` and has no token yet, and the server of the renewal shows a certificate of an authority that the gateway does not trust
+- WHEN the gateway starts, and then a client sends an allowed read
+- THEN the gateway opened a connection to the server of the renewal, this server received no request and no secret, and the answer to the client is 503
+
+#### Scenario: A server with an own authority
+
+- GIVEN the certificate of a server comes from an authority that the test made and the host does not know, and `SSL_CERT_FILE` of the gateway names the file of this authority
+- WHEN a client sends an allowed read, and then the same read to a gateway that has only `SSL_CERT_DIR`, with the folder of that file
+- THEN both reads pass, and the server received each one with the credential of the service
+
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=answers::untrusted_server_gets_no_request) | test(=answers::renewal_sends_no_secret_to_an_untrusted_server) | test(=answers::server_with_an_own_authority_gets_the_request)'`

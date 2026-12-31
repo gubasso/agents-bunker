@@ -228,7 +228,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=tokens::plain_token_is_us
 
 When the user runs `agents-bunker setup token <service>`, the program MUST read the first token from the terminal with no echo, or from stdin, and store it only when the service has none.
 
-With `--replace`, the program replaces the stored token. The command asks for no other yes, because the token that the user gives is the yes. The program then rotates the token at once, and makes sure that the new one is in use. Where it is not, the command fails with exit code 69 and names the cause.
+With `--replace`, the program replaces the stored token. The command asks for no other yes, because the token that the user gives is the yes. The command itself then sends the request that rotates the token, at once, and makes sure that the new one is in use. Where it is not, the command fails with exit code 69 and names the cause.
 
 #### Scenario: A second run
 

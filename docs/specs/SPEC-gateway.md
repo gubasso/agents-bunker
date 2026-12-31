@@ -112,7 +112,7 @@ A request that names a second method is one too. The name stands in the header `
 
 - GIVEN `comments` is allowed and `delete` is refused. In the test of the method, one rule allows each method for `/api/**`, and another one refuses `DELETE` there
 - WHEN a client sends an allowed `POST` with `X-HTTP-Method-Override: DELETE`, then one with the form field `_method=delete`, then a `multipart/form-data` upload that holds this field after a file of 20 MiB, then `multipart/mixed` with this field, and then an allowed `POST` with two content types. It also sends `{"a":"x&_method=DELETE&y"}` and `{"a":"x&%5Fmethod=DELETE&y"}`, each with no content type and with the one of a form. In the test of the method, a client sends `TRACE /api/items` and `delete /api/items`
-- THEN the answer to each is 403, and the service received nothing. In the test of the method, the reason for `delete` says to write the method in capitals, and `agents-bunker service explain` says `refused` for both
+- THEN the answer to each is 403, and the service received nothing. In the test of the method, the reason for `delete` says to write the method in capitals
 
 Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=gateway::ambiguous_request_is_refused) | test(=gateway::method_is_refused_by_its_form)'`
 
@@ -140,9 +140,9 @@ The gateway MUST match each rule, and each path pattern of `upstreams`, against 
 
 #### Scenario: A hidden path
 
-- GIVEN a rule allows `/api/**`, and another one refuses `/api/tokens/**`
+- GIVEN a rule allows each method for `/api/**`, and another one refuses `/api/tokens/**`
 - WHEN a client sends `GET /api/x/%2e%2e/tokens/self`, `GET /api//tokens/self`, `GET /api%2Ftokens/self`, and `GET /api/%5Ctokens/self`
-- THEN the answer to each is 403, the service received nothing, and in the test of `explain`, `agents-bunker service explain` says `refused` for each
+- THEN the answer to each is 403, the service received nothing, and in the test of `explain`, `agents-bunker service explain` says `refused` for each, and also for `TRACE /api/items` and `delete /api/items`
 
 #### Scenario: A `;` in a path
 

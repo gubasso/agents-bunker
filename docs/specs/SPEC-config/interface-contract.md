@@ -67,11 +67,13 @@ A path can start with `~/`, `/`, or an environment variable such as `$XDG_DATA_H
 
 ## Environment variables
 
-| Variable                    | Read when                          | Default when unset                        | Rule                                           |
-| --------------------------- | ---------------------------------- | ----------------------------------------- | ---------------------------------------------- |
-| `AGENTS_BUNKER_CONFIG_FILE` | each command and the gateway start | `config.toml` in the configuration folder | `config:plain-files-on-standard-paths`         |
-| `XDG_CONFIG_HOME`           | each command and the gateway start | `~/.config`                               | `config:plain-files-on-standard-paths`         |
-| `SSH_AUTH_SOCK`             | the gateway start                  | no ssh-agent                              | `services:locked-key-comes-from-the-ssh-agent` |
+| Variable                                                  | Read when                                                                    | Default when unset                        | Rule                                           |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------- | ----------------------------------------- | ---------------------------------------------- |
+| `AGENTS_BUNKER_CONFIG_FILE`                               | each command and the gateway start                                           | `config.toml` in the configuration folder | `config:plain-files-on-standard-paths`         |
+| `XDG_CONFIG_HOME`                                         | each command and the gateway start                                           | `~/.config`                               | `config:plain-files-on-standard-paths`         |
+| `SSH_AUTH_SOCK`                                           | the gateway start                                                            | no ssh-agent                              | `services:locked-key-comes-from-the-ssh-agent` |
+| `SSL_CERT_FILE`, one file                                 | the gateway start, and each command that itself sends a request to a service | the authorities of the host               | `answers:untrusted-server-gets-no-request`     |
+| `SSL_CERT_DIR`, one or more folders with `:` between them | the gateway start, and each command that itself sends a request to a service | the authorities of the host               | `answers:untrusted-server-gets-no-request`     |
 
 ## Output of `config list` and `config get`
 
