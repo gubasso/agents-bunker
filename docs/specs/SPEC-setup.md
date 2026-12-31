@@ -46,11 +46,11 @@ Where `HOME` is unset or names no folder, `agents-bunker setup` stops with exit 
 
 #### Scenario: A wrong home folder, and a state folder in a project
 
-- GIVEN in a second test, `HOME` names a folder that does not exist, and in a third one, `HOME` is right
-- WHEN in the second test, the user runs `agents-bunker setup --yes`, and then `agents-bunker setup --check`. In the third one, the user sets `XDG_STATE_HOME` to `~/Projects/a/.state`, which does not exist, and runs `agents-bunker setup --yes`, `agents-bunker setup skills --yes`, and `agents-bunker setup --check`
-- THEN in the second test, each exit code is 78, stderr names `HOME`, and the folder still does not exist. In the third one, the first two exit codes are 78, stderr names `XDG_STATE_HOME`, the last exit code is 0, and `~/Projects/a/.state` still does not exist
+- GIVEN in each test of a wrong home folder, `HOME` names a folder that does not exist, and in the test of a state folder in a project, `HOME` is right
+- WHEN in one test of a wrong home folder, the user runs `agents-bunker setup --yes`, and in another one, `agents-bunker setup --check`. In the test of a state folder in a project, the user sets `XDG_STATE_HOME` to `~/Projects/a/.state`, which does not exist, and runs `agents-bunker setup --yes`, `agents-bunker setup skills --yes`, and `agents-bunker setup --check`
+- THEN in each test of a wrong home folder, the exit code is 78, stderr names `HOME`, and the folder still does not exist. In the test of a state folder in a project, the first two exit codes are 78, stderr names `XDG_STATE_HOME`, the last exit code is 0, and `~/Projects/a/.state` still does not exist
 
-Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=setup::setup_makes_a_host_ready) | test(=setup::setup_with_a_wrong_home_changes_nothing) | test(=setup::setup_stops_with_its_folders_in_a_project) | test(=program::state_folder_behind_a_link_to_nothing_stops_the_start)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=setup::setup_makes_a_host_ready) | test(=setup::setup_with_a_wrong_home_changes_nothing) | test(=setup::each_form_of_setup_needs_a_home) | test(=setup::setup_stops_with_its_folders_in_a_project) | test(=program::state_folder_behind_a_link_to_nothing_stops_the_start)'`
 
 ### `setup:setup-shows-its-changes-first` — Setup shows its changes first
 
@@ -116,13 +116,13 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::user_decides_where
 
 ### `setup:setup-refuses-in-the-jail` — Setup refuses inside the jail
 
-If `agents-bunker setup`, one of its subcommands, `agents-bunker uninstall`, or a command of `agents-bunker gateway` runs inside the jail, then the program MUST exit with 77 and tell the agent to ask the user, except with `--check` or `--print`, which change nothing. The user documentation says that an agent outside the jail of the program can run `setup`, as it can run any other command there.
+If `agents-bunker setup`, one of its subcommands, `agents-bunker uninstall`, or a command of `agents-bunker gateway` runs inside the jail, then the program MUST exit with 77 and tell the agent to ask the user to run this command on the host, except with `--check` or `--print`, which change nothing. The user documentation says that an agent outside the jail of the program can run `setup`, as it can run any other command there.
 
 #### Scenario: An agent runs the setup
 
 - GIVEN an agent runs in the jail
-- WHEN it runs `agents-bunker setup --yes`
-- THEN the exit code is 77, and nothing changed
+- WHEN it runs `agents-bunker setup --yes`, and then `agents-bunker gateway restart`
+- THEN each exit code is 77, stderr names that command and says to ask the user to run it on the host, and nothing changed
 
 Verify: `cargo nextest run --test acceptance -E 'test(=setup::setup_refuses_in_the_jail)'`
 
@@ -258,7 +258,7 @@ Verify: `cargo nextest run --test acceptance -E 'test(=setup::gateway_starts_wit
 
 When the program file changes, the service of the gateway MUST start again with the new program.
 
-Setup writes a path unit of systemd for this, so the gateway does not watch the file itself. A gateway whose service the user stopped stays stopped until the next login. Systemd does not see a link that gets a new target, such as after an update of a Nix profile, or a change on some network folders. The user then runs `agents-bunker gateway restart`, or their Nix configuration restarts the service. The command also starts a gateway that does not run. Each message that names the command that starts the gateway names this one. Where the service file is missing, it names two others in its place: `agents-bunker gateway run`, which starts the gateway in this terminal, and `agents-bunker setup`, which starts it at each login. In a session, which cannot run these commands, the message names `agents-bunker doctor` on the host in place of each of them. The user documentation says this. It also says that after an update with a new format of the configuration, the gateway opens no port until the user changed the file, by `config:migrate-prints-the-current-format`.
+Setup writes a path unit of systemd for this, so the gateway does not watch the file itself. A gateway whose service the user stopped stays stopped until the next login. Systemd does not see a link that gets a new target, such as after an update of a Nix profile, or a change on some network folders. The user then runs `agents-bunker gateway restart`, or their Nix configuration restarts the service. The command also starts a gateway that does not run. Each message that names the command that starts the gateway names this one. Where the service file is missing, it names two others in its place: `agents-bunker gateway run`, which starts the gateway in this terminal, and `agents-bunker setup`, which starts it at each login. In a session, which cannot run these commands, the message names `agents-bunker doctor` on the host in place of each of them, except in the refusal of one of these commands, by `setup:setup-refuses-in-the-jail`. The user documentation says this. It also says that after an update with a new format of the configuration, the gateway opens no port until the user changed the file, by `config:migrate-prints-the-current-format`.
 
 Where the program file is missing or cannot be executed, a gateway that runs goes on, and a new start fails. When a working program file is there again, the path unit, where setup wrote one, starts the gateway, unless the user stopped it. The gateway never writes its own program file, because each change starts it again.
 
