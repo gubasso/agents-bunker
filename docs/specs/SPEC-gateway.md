@@ -324,4 +324,4 @@ If a service does not answer, then the gateway MUST answer 502 and name the serv
 - WHEN a client sends an allowed read to each of them
 - THEN the answer of the fourth one passes. Each other answer is 502 and says that the service did not answer. The one for the third service comes within 15 seconds, and the first two come within 5
 
-Verify: `cargo nextest run --test acceptance -E 'test(=gateway::service_that_is_down_gives_502)'`
+Verify: `cargo nextest run --run-ignored all --test acceptance -E 'test(=gateway::service_that_is_down_gives_502) | test(=gateway::service_that_is_silent_in_tls_gives_502)'`
